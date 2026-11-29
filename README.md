@@ -1,4 +1,4 @@
-# Aria — Sonos専用ミュージックプレイヤー（iOS）
+# Sonomi — Sonos専用ミュージックプレイヤー（iOS）
 
 純正Sonosアプリの「設定・アップデート」以外の部分、つまり**音楽再生だけ**に特化したiPhoneアプリです。
 UIはダークモードの Apple Music に近い黒基調で、基本色にやわらかいラベンダー（#B4A7F5）を使っています。同じWi-Fi上のSonosスピーカーをローカルで直接操作します（クラウド経由ではありません）。
@@ -49,9 +49,9 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 
 ## ビルド方法
 
-1. `Aria.xcodeproj` を Xcode で開く
+1. `Sonomi.xcodeproj` を Xcode で開く
    - 開けない場合は [XcodeGen](https://github.com/yonaskolb/XcodeGen) で `xcodegen generate` を実行してプロジェクトを作り直してください（`project.yml` 同梱）
-2. ターゲット **Aria** の *Signing & Capabilities* で自分の Team を選び、Bundle Identifier を `com.example.aria` から自分のものに変更
+2. ターゲット **Sonomi** の *Signing & Capabilities* で自分の Team を選び、Bundle Identifier を `com.example.aria` から自分のものに変更
 3. **Apple Musicを使う場合**: [Apple Developer の Identifiers](https://developer.apple.com/account/resources/identifiers/list) で上記の Bundle ID を選び、*App Services* タブの **MusicKit** にチェックを入れて保存
    （これがないと検索・おすすめ・カタログの音質情報が取得できません。Sonosのお気に入り・プレイリスト・キュー操作は MusicKit なしで使えます）
 4. 実機を選んで Run
@@ -110,7 +110,7 @@ Apple Music の曲・アルバム・プレイリストは、**Sonos に登録さ
 - **音量の回転操作**: アプリのウインドウに `UIRotationGestureRecognizer` を取り付けているため、シートや再生画面の上でも動作します。送信は最新値だけを順に送るため、速く回してもスピーカーに負荷をかけません
 
 ```
-Aria/
+Sonomi/
 ├── App/          エントリーポイント、デッキ（画面切り替え＋ミニプレイヤー）
 ├── Sonos/        SOAPクライアント、DIDL/XMLパーサー、トポロジー、Bonjour検出、SonosStore（状態と操作）
 ├── Music/        サービス定義と Sonos 用 URI の組み立て、共有リンクの解析、MusicKit、Spotify Web API

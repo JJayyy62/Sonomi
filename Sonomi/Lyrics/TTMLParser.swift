@@ -41,7 +41,7 @@ final class TTMLParser: NSObject, XMLParserDelegate {
             .union(captures(#"\s([A-Za-z][\w.-]*):[\w.-]+\s*="#, in: xml))
         let missing = used.subtracting(declared).sorted()
         guard !missing.isEmpty else { return xml }
-        let additions = missing.map { " xmlns:\($0)=\"urn:aria:unbound:\($0)\"" }.joined()
+        let additions = missing.map { " xmlns:\($0)=\"urn:sonomi:unbound:\($0)\"" }.joined()
         let fixedTag = ttTag.hasSuffix("/>") ? ttTag : String(ttTag.dropLast()) + additions + ">"
         return xml.replacingCharacters(in: ttRange, with: fixedTag)
     }

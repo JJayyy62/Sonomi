@@ -11,6 +11,7 @@ import Security
 final class SpotifyService {
     static let shared = SpotifyService()
 
+    /// Spotify のダッシュボードに登録済みのため、アプリ名を変えても前の名前（aria-sonos）のままにする
     static let redirectURI = "aria-sonos://spotify-callback"
     static let callbackScheme = "aria-sonos"
     private static let scopes = "user-read-recently-played user-library-read playlist-read-private playlist-read-collaborative user-top-read"
@@ -327,6 +328,7 @@ private struct SPPlaylist: Decodable {
 // MARK: - Keychain
 
 enum Keychain {
+    /// 保存済みのログイン情報・API キーを読めなくならないよう、アプリ名を変えても前の名前のままにする
     private static let service = "Aria"
 
     static func save(_ value: String, for key: String) {

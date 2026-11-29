@@ -7,14 +7,14 @@
 	objects = {
 
 /* Begin PBXFileReference section */
-		A1A100000000000000000001 /* Aria.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Aria.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A1A100000000000000000001 /* Sonomi.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sonomi.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1A100000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		A1A100000000000000000010 /* Aria */ = {
+		A1A100000000000000000010 /* Sonomi */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Aria;
+			path = Sonomi;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -33,7 +33,7 @@
 		A1A100000000000000000030 = {
 			isa = PBXGroup;
 			children = (
-				A1A100000000000000000010 /* Aria */,
+				A1A100000000000000000010 /* Sonomi */,
 				A1A100000000000000000032 /* Config */,
 				A1A100000000000000000031 /* Products */,
 			);
@@ -42,7 +42,7 @@
 		A1A100000000000000000031 /* Products */ = {
 			isa = PBXGroup;
 			children = (
-				A1A100000000000000000001 /* Aria.app */,
+				A1A100000000000000000001 /* Sonomi.app */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -58,9 +58,9 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
-		A1A100000000000000000040 /* Aria */ = {
+		A1A100000000000000000040 /* Sonomi */ = {
 			isa = PBXNativeTarget;
-			buildConfigurationList = A1A100000000000000000060 /* Build configuration list for PBXNativeTarget "Aria" */;
+			buildConfigurationList = A1A100000000000000000060 /* Build configuration list for PBXNativeTarget "Sonomi" */;
 			buildPhases = (
 				A1A100000000000000000041 /* Sources */,
 				A1A100000000000000000020 /* Frameworks */,
@@ -71,13 +71,13 @@
 			dependencies = (
 			);
 			fileSystemSynchronizedGroups = (
-				A1A100000000000000000010 /* Aria */,
+				A1A100000000000000000010 /* Sonomi */,
 			);
-			name = Aria;
+			name = Sonomi;
 			packageProductDependencies = (
 			);
-			productName = Aria;
-			productReference = A1A100000000000000000001 /* Aria.app */;
+			productName = Sonomi;
+			productReference = A1A100000000000000000001 /* Sonomi.app */;
 			productType = "com.apple.product-type.application";
 		};
 /* End PBXNativeTarget section */
@@ -95,7 +95,7 @@
 					};
 				};
 			};
-			buildConfigurationList = A1A100000000000000000070 /* Build configuration list for PBXProject "Aria" */;
+			buildConfigurationList = A1A100000000000000000070 /* Build configuration list for PBXProject "Sonomi" */;
 			developmentRegion = ja;
 			hasScannedForEncodings = 0;
 			knownRegions = (
@@ -110,7 +110,7 @@
 			projectDirPath = "";
 			projectRoot = "";
 			targets = (
-				A1A100000000000000000040 /* Aria */,
+				A1A100000000000000000040 /* Sonomi */,
 			);
 		};
 /* End PBXProject section */
@@ -204,7 +204,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Aria;
+				INFOPLIST_KEY_CFBundleDisplayName = Sonomi;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -235,7 +235,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Config/Info.plist;
-				INFOPLIST_KEY_CFBundleDisplayName = Aria;
+				INFOPLIST_KEY_CFBundleDisplayName = Sonomi;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.music";
 				INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
 				INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
@@ -258,7 +258,7 @@
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
-		A1A100000000000000000060 /* Build configuration list for PBXNativeTarget "Aria" */ = {
+		A1A100000000000000000060 /* Build configuration list for PBXNativeTarget "Sonomi" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1A100000000000000000061 /* Debug */,
@@ -267,7 +267,7 @@
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;
 		};
-		A1A100000000000000000070 /* Build configuration list for PBXProject "Aria" */ = {
+		A1A100000000000000000070 /* Build configuration list for PBXProject "Sonomi" */ = {
 			isa = XCConfigurationList;
 			buildConfigurations = (
 				A1A100000000000000000071 /* Debug */,

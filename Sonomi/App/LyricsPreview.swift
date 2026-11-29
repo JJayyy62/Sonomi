@@ -2,7 +2,7 @@
 import SwiftUI
 
 /// 開発用：スピーカーなしで歌詞の画面（取得・翻訳）を確かめる。
-/// 起動引数 `-AriaLyricsPreview "曲名|アーティスト|アルバム|秒数"` を付けて起動すると、その曲の歌詞を表示する。
+/// 起動引数 `-SonomiLyricsPreview "曲名|アーティスト|アルバム|秒数"` を付けて起動すると、その曲の歌詞を表示する。
 /// リリースビルドには含まれない
 struct LyricsPreviewRequest: Identifiable {
     let title: String
@@ -11,11 +11,11 @@ struct LyricsPreviewRequest: Identifiable {
     let duration: Double
     var id: String { "\(title)|\(artist)" }
 
-    /// 歌詞を時間どおりに進める時計の起点（-AriaLyricsPreviewStart <秒> で、その位置から進める）
+    /// 歌詞を時間どおりに進める時計の起点（-SonomiLyricsPreviewStart <秒> で、その位置から進める）
     @MainActor static var clockStart: Date?
 
     static var fromLaunchArguments: LyricsPreviewRequest? {
-        guard let value = UserDefaults.standard.string(forKey: "AriaLyricsPreview") else { return nil }
+        guard let value = UserDefaults.standard.string(forKey: "SonomiLyricsPreview") else { return nil }
         let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2 else { return nil }
         return LyricsPreviewRequest(title: parts[0], artist: parts[1], album: parts.count > 2 ? parts[2] : "",
@@ -46,8 +46,8 @@ struct LyricsPreviewView: View {
         .background(Theme.ink.ignoresSafeArea())
         .task {
             if request.title == "demo" { LyricsPreviewRequest.clockStart = Date() }
-            if UserDefaults.standard.object(forKey: "AriaLyricsPreviewStart") != nil {
-                let offset = UserDefaults.standard.double(forKey: "AriaLyricsPreviewStart")
+            if UserDefaults.standard.object(forKey: "SonomiLyricsPreviewStart") != nil {
+                let offset = UserDefaults.standard.double(forKey: "SonomiLyricsPreviewStart")
                 LyricsPreviewRequest.clockStart = Date().addingTimeInterval(-offset)
             }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,

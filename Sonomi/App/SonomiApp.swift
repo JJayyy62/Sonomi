@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct AriaApp: App {
+struct SonomiApp: App {
     @State private var store = SonosStore.shared
     @State private var music = AppleMusicService.shared
     @State private var spotify = SpotifyService.shared

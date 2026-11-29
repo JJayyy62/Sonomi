@@ -600,7 +600,7 @@ final class SonosStore {
     /// シャッフル中か。Sonos アプリなどで Sonos のシャッフルモードにされているときもオンと表示する
     var isShuffleOn: Bool { playMode.shuffle || shuffleOriginal != nil }
 
-    /// Aria でシャッフルする前のキューの曲順（曲の URI）。シャッフルを解除するときに元の順へ戻すのに使う
+    /// Sonomi でシャッフルする前のキューの曲順（曲の URI）。シャッフルを解除するときに元の順へ戻すのに使う
     private(set) var shuffleOriginal: [String]?
     @ObservationIgnored private var shuffleOriginalKey: String?
     @ObservationIgnored private var reorderingQueue = false

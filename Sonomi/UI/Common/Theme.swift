@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Aria のデザイントークン
+/// Sonomi のデザイントークン
 ///
 /// ダークモードの Apple Music に近い黒基調。基本色はやわらかいラベンダー #B4A7F5 を一点だけ使う
 enum Theme {

@@ -132,8 +132,8 @@ enum LyricsTranslator {
             if !candidates.contains(discovered) { candidates.append(discovered) }
         }
         #if DEBUG
-        // 開発用：起動引数 -AriaGeminiModel <モデル名> で使うモデルを指定する
-        if let forced = UserDefaults.standard.string(forKey: "AriaGeminiModel") { candidates = [forced] }
+        // 開発用：起動引数 -SonomiGeminiModel <モデル名> で使うモデルを指定する
+        if let forced = UserDefaults.standard.string(forKey: "SonomiGeminiModel") { candidates = [forced] }
         #endif
         var busy = false
         var retired = false

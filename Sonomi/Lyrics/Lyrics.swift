@@ -288,7 +288,7 @@ enum LRCLIBClient {
         static let lrclib = Server(base: "https://lrclib.net/api", headers: [:])
         /// 単語ごとの時刻付きの歌詞だけを持つカラオケ歌詞データベース。
         /// どのアプリからの利用か分かるように X-Karalyr-Client を付ける（任意のヘッダー）
-        static let karalyr = Server(base: "https://www.karalyr.com/api", headers: ["X-Karalyr-Client": "Aria/1.0"])
+        static let karalyr = Server(base: "https://www.karalyr.com/api", headers: ["X-Karalyr-Client": "Sonomi/1.0"])
     }
 
     struct Record: Decodable {
@@ -369,7 +369,7 @@ enum LRCLIBClient {
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 10)
-        request.setValue("Aria/1.0 (Sonos music player for iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue("Sonomi/1.0 (Sonos music player for iOS)", forHTTPHeaderField: "User-Agent")
         for (field, value) in server.headers { request.setValue(value, forHTTPHeaderField: field) }
         let (data, response) = try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0

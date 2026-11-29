@@ -169,7 +169,7 @@ struct SettingsView: View {
 
                 Section("このアプリについて") {
                     LabeledContent("バージョン", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
-                    Text("AriaはSonos社とは無関係の非公式アプリです。同じネットワーク上のSonosスピーカーをローカルで操作します。")
+                    Text("SonomiはSonos社とは無関係の非公式アプリです。同じネットワーク上のSonosスピーカーをローカルで操作します。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

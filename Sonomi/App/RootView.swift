@@ -28,8 +28,8 @@ struct RootView: View {
     @Namespace private var playerTransition
     #if DEBUG
     @State private var lyricsPreview = LyricsPreviewRequest.fromLaunchArguments
-    /// 開発用：起動引数 -AriaLinkSheet <リンク> で「リンクから再生」をそのリンク入りで開く
-    @State private var linkSheetText = UserDefaults.standard.string(forKey: "AriaLinkSheet")
+    /// 開発用：起動引数 -SonomiLinkSheet <リンク> で「リンクから再生」をそのリンク入りで開く
+    @State private var linkSheetText = UserDefaults.standard.string(forKey: "SonomiLinkSheet")
     #endif
 
     /// スクロールの下端に足す余白。ドック（ミニプレーヤー 60 + 間 8 + タブ 54 + 下の余白 4 = 126pt）が

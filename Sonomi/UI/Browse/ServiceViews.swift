@@ -408,7 +408,7 @@ struct LinkPlaySheet: View {
                     // 分からないまま再生すると Sonos に「アクセスを拒否しました」と断られるので、先に案内する
                     Section {
                         Label {
-                            Text("Sonos上の\(parsed.service.displayName)のアカウントがまだ分かりません。このまま再生すると「アクセスを拒否しました」になることがあります。純正のSonosアプリで\(parsed.service.displayName)の曲を1つお気に入りに追加してから、Ariaを開き直してください。")
+                            Text("Sonos上の\(parsed.service.displayName)のアカウントがまだ分かりません。このまま再生すると「アクセスを拒否しました」になることがあります。純正のSonosアプリで\(parsed.service.displayName)の曲を1つお気に入りに追加してから、Sonomiを開き直してください。")
                                 .font(.footnote)
                         } icon: {
                             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

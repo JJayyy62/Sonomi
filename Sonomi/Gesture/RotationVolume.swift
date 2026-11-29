@@ -77,10 +77,10 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
             hudWindow = overlay
         }
         #if DEBUG
-        // 開発用：起動引数 -AriaVolumeHUDPreview <音量> で、つまみの表示だけを出す（スピーカーの音量は変えない）
-        if UserDefaults.standard.object(forKey: "AriaVolumeHUDPreview") != nil {
+        // 開発用：起動引数 -SonomiVolumeHUDPreview <音量> で、つまみの表示だけを出す（スピーカーの音量は変えない）
+        if UserDefaults.standard.object(forKey: "SonomiVolumeHUDPreview") != nil {
             hud.roomName = "Sonos Beam"
-            hud.volume = UserDefaults.standard.integer(forKey: "AriaVolumeHUDPreview")
+            hud.volume = UserDefaults.standard.integer(forKey: "SonomiVolumeHUDPreview")
             hud.visible = true
         }
         #endif
