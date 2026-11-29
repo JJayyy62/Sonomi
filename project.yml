@@ -1,16 +1,16 @@
-# Aria.xcodeproj が開けない場合の代替: `brew install xcodegen && xcodegen generate`
-name: Aria
+# Sonomi.xcodeproj が開けない場合の代替: `brew install xcodegen && xcodegen generate`
+name: Sonomi
 options:
   bundleIdPrefix: com.example
   deploymentTarget:
     iOS: "18.0"
   developmentLanguage: ja
 targets:
-  Aria:
+  Sonomi:
     type: application
     platform: iOS
     sources:
-      - path: Aria
+      - path: Sonomi
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.example.aria
@@ -20,7 +20,7 @@ targets:
         TARGETED_DEVICE_FAMILY: "1,2"
         GENERATE_INFOPLIST_FILE: YES
         INFOPLIST_FILE: Config/Info.plist
-        INFOPLIST_KEY_CFBundleDisplayName: Aria
+        INFOPLIST_KEY_CFBundleDisplayName: Sonomi
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPhone: UIInterfaceOrientationPortrait

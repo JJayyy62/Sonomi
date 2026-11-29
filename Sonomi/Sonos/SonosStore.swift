@@ -1,0 +1,1121 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// 最新値だけを順番に送る（音量ドラッグ・回転ジェスチャー用）
+@MainActor
+final class LatestValueSender {
+    private var pending: Int?
+    private var sending = false
+    private let send: @MainActor (Int) async throws -> Void
+
+    init(_ send: @escaping @MainActor (Int) async throws -> Void) {
+        self.send = send
+    }
+
+    func submit(_ value: Int) {
+        pending = value
+        guard !sending else { return }
+        sending = true
+        Task {
+            while let value = self.pending {
+                self.pending = nil
+                try? await self.send(value)
+            }
+            self.sending = false
+        }
+    }
+}
+
+enum EnqueueMode {
+    case next, end
+}
+
+@Observable @MainActor
+final class SonosStore {
+    static let shared = SonosStore()
+
+    enum ConnectionState: Equatable {
+        case searching, connected, unreachable
+    }
+
+    private enum Keys {
+        static let selected = "selectedCoordinator"
+        static let hosts = "knownHosts"
+        /// 旧バージョンの Apple Music 用キー（そのまま Apple Music の手動指定として使う）
+        static let serialOverride = "appleMusicSerialOverride"
+        static func serialOverride(_ service: StreamingService) -> String {
+            service == .appleMusic ? serialOverride : "serialOverride.\(service.rawValue)"
+        }
+    }
+
+    // MARK: Topology
+
+    private(set) var groups: [SonosGroup] = []
+    private(set) var connection: ConnectionState = .searching
+    private(set) var selectedCoordinatorID: String? = UserDefaults.standard.string(forKey: Keys.selected)
+    private(set) var knownHosts: [String] = UserDefaults.standard.stringArray(forKey: Keys.hosts) ?? []
+
+    var selectedGroup: SonosGroup? {
+        guard !groups.isEmpty else { return nil }
+        if let id = selectedCoordinatorID {
+            if let group = groups.first(where: { $0.coordinator.uuid == id }) { return group }
+            if let group = groups.first(where: { $0.contains(id) }) { return group }
+        }
+        return groups.first
+    }
+
+    var allSpeakers: [SonosSpeaker] {
+        groups.flatMap(\.members).sorted { $0.roomName.localizedStandardCompare($1.roomName) == .orderedAscending }
+    }
+
+    var artworkHost: String? { selectedGroup?.coordinator.host }
+
+    // MARK: Playback state
+
+    private(set) var track: TrackInfo?
+    private(set) var transportState: TransportState = .stopped
+    private(set) var playMode = PlayMode()
+    private(set) var groupVolume = 0
+    private(set) var groupMuted = false
+    private(set) var memberVolumes: [String: Int] = [:]
+    private(set) var queue: [DIDLItem] = []
+    private(set) var currentTrackNumber = 0
+    private(set) var mediaInfo: MediaInfo?
+    private(set) var quality: AudioQuality?
+    /// 再生中の曲の、端末の言語での表記（Sonos がローマ字で返す日本の曲名など）。なければ nil
+    private(set) var trackNames: TrackNames?
+    /// 再生中の曲の高解像度アートワーク（Apple のカタログの 1200×1200）。見つからなければ nil
+    private(set) var highResArtworkURL: URL?
+    /// Spotify Connect で再生中のときの情報（次の曲は Spotify が決め、Sonos のキューは使われない）
+    private(set) var spotifyConnect: SpotifyConnectInfo?
+
+    struct SpotifyConnectInfo: Equatable {
+        var contextName: String?
+        /// 1曲だけを再生した（アルバムやプレイリストではない）。次からは Spotify のおすすめが流れる
+        var singleTrack: Bool
+        var nextName: String?
+        var nextArtist: String?
+        var nextImageURL: URL?
+    }
+    private(set) var favorites: [DIDLItem] = []
+    private(set) var sleepTimerRemaining: Int?
+    private(set) var crossfade = false
+    /// サービスごとに自動検出した Sonos のアカウント番号
+    private(set) var detectedSerials: [StreamingService: Int] = [:]
+    /// Sonos に登録されていると分かったサービス（アカウント一覧・お気に入り・キューから推定）
+    private(set) var linkedServices: Set<StreamingService> = []
+    private(set) var toast: String?
+    let lyrics = LyricsStore()
+
+    private var positionSeconds: Double = 0
+    private var positionDate = Date()
+
+    var isPlaying: Bool { transportState == .playing || transportState == .transitioning }
+    var isPlayingQueue: Bool { mediaInfo?.currentURI.hasPrefix("x-rincon-queue:") ?? false }
+    var duration: Double { track?.duration ?? 0 }
+
+    /// 画面に出す曲名・アーティスト名・アルバム名（日本語表記が見つかればそれを使う）
+    var displayTitle: String? { trackNames?.title ?? track?.title }
+    var displayArtist: String? { trackNames?.artist ?? track?.artist }
+    var displayAlbum: String? { trackNames?.album ?? track?.album }
+    /// 画面に出すアートワーク。Sonos が渡す画像は 400×400 なので、高解像度版が見つかればそちらを使う
+    var displayArtworkURL: URL? { highResArtworkURL ?? track?.artworkURL }
+
+    /// 再生位置（ポーリングの間はローカルで補間する）
+    func position(at date: Date = Date()) -> Double {
+        var value = positionSeconds
+        if transportState == .playing { value += date.timeIntervalSince(positionDate) }
+        if duration > 0 { value = min(value, duration) }
+        return max(0, value)
+    }
+
+    /// サービスの再生に使うアカウント（手動指定 → 自動検出 → 既定値の順）
+    func account(for service: StreamingService) -> ServiceAccount {
+        let override = UserDefaults.standard.integer(forKey: Keys.serialOverride(service))
+        let serial = override > 0 ? override : (detectedSerials[service] ?? 1)
+        return ServiceAccount(serial: serial, desc: serviceDescs[service] ?? service.defaultDesc)
+    }
+
+    static func serialOverrideKey(_ service: StreamingService) -> String { Keys.serialOverride(service) }
+
+    /// 再生中の曲がどのサービスのものか
+    var currentService: StreamingService? {
+        guard let track else { return nil }
+        return StreamingService.detect(in: track.uri) ?? StreamingService.detect(in: track.rawMetadata)
+    }
+
+    // MARK: Internal bookkeeping
+
+    @ObservationIgnored private let discovery = SonosDiscovery()
+    @ObservationIgnored private var pollTask: Task<Void, Never>?
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var failureCount = 0
+    @ObservationIgnored private var seekLockUntil = Date.distantPast
+    @ObservationIgnored private var stateLockUntil = Date.distantPast
+    @ObservationIgnored private var modeLockUntil = Date.distantPast
+    @ObservationIgnored private var volumeLockUntil = Date.distantPast
+    @ObservationIgnored private var memberVolumeLocks: [String: Date] = [:]
+    @ObservationIgnored private var needsVolumeSnapshot = true
+    @ObservationIgnored private var memberSenders: [String: LatestValueSender] = [:]
+    @ObservationIgnored private var deviceCache: [String: DeviceDescription] = [:]
+    @ObservationIgnored private var serviceDescs: [StreamingService: String] = [:]
+    @ObservationIgnored private var didInitialLoad = false
+    /// 曲の始まり・再生再開の直後に音質を続けて確認する処理（次の曲に変わったら打ち切る）
+    @ObservationIgnored private var startQualityTask: Task<Void, Never>?
+    @ObservationIgnored private var groupVolumeSender: LatestValueSender!
+
+    private init() {
+        groupVolumeSender = LatestValueSender { [weak self] value in
+            guard let self, let client = self.coordinatorClient else { return }
+            if self.needsVolumeSnapshot {
+                self.needsVolumeSnapshot = false
+                try? await client.snapshotGroupVolume()
+            }
+            try await client.setGroupVolume(value)
+        }
+    }
+
+    private var coordinatorClient: SOAPClient? {
+        selectedGroup.map { SOAPClient(host: $0.coordinator.host) }
+    }
+
+    // MARK: - Lifecycle
+
+    func start() {
+        guard !started else { return }
+        started = true
+        discovery.onHostFound = { [weak self] host in self?.discovered(host) }
+        discovery.start()
+        startPolling()
+    }
+
+    func resume() {
+        guard started else { return }
+        discovery.start()
+        startPolling()
+    }
+
+    func suspend() {
+        pollTask?.cancel()
+        pollTask = nil
+        discovery.stop()
+    }
+
+    func rediscover() {
+        discovery.stop()
+        discovery.start()
+        Task { await refreshTopology() }
+    }
+
+    func addManualHost(_ input: String) async -> Bool {
+        let host = input.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return false }
+        guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty else {
+            show(message: "\(host) にSonosスピーカーが見つかりませんでした")
+            return false
+        }
+        remember(host)
+        applyTopology(found)
+        return true
+    }
+
+    private func discovered(_ host: String) {
+        remember(host)
+        let known = groups.contains { $0.members.contains { $0.host == host } }
+        if !known { Task { await refreshTopology(preferring: host) } }
+    }
+
+    private func remember(_ host: String) {
+        guard !knownHosts.contains(host) else { return }
+        knownHosts = Array(([host] + knownHosts).prefix(12))
+        UserDefaults.standard.set(knownHosts, forKey: Keys.hosts)
+    }
+
+    // MARK: - Polling
+
+    private func startPolling() {
+        pollTask?.cancel()
+        pollTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                guard let self else { return }
+                await self.poll(includeSlow: tick % 3 == 0, includeTopology: tick % 15 == 0)
+                tick &+= 1
+                try? await Task.sleep(for: .seconds(1))
+            }
+        }
+    }
+
+    private func pollImmediately() async {
+        await poll(includeSlow: true, includeTopology: false)
+    }
+
+    private func poll(includeSlow: Bool, includeTopology: Bool) async {
+        if groups.isEmpty {
+            if includeSlow { await refreshTopology() }
+            return
+        }
+        if includeTopology { await refreshTopology() }
+        guard let group = selectedGroup else { return }
+        let client = SOAPClient(host: group.coordinator.host)
+
+        do {
+            async let positionRequest = client.positionInfo()
+            async let stateRequest = client.transportState()
+            let position = try await positionRequest
+            let state = try await stateRequest
+            if includeSlow || mediaInfo == nil { await pollSlow(client: client, group: group) }
+            guard group.coordinator.uuid == selectedGroup?.coordinator.uuid else { return }
+            apply(position: position, state: state, group: group)
+            failureCount = 0
+            if connection != .connected { connection = .connected }
+        } catch {
+            failureCount += 1
+            if failureCount >= 3 {
+                connection = .unreachable
+                if failureCount % 3 == 0 { await refreshTopology() }
+            }
+        }
+    }
+
+    private func pollSlow(client: SOAPClient, group: SonosGroup) async {
+        if let media = try? await client.mediaInfo() {
+            let countChanged = media.numberOfTracks != mediaInfo?.numberOfTracks
+            if media != mediaInfo { mediaInfo = media }
+            if countChanged && isPlayingQueue { Task { await refreshQueue() } }
+        }
+        if Date() >= modeLockUntil, let mode = try? await client.playMode(), mode != playMode {
+            playMode = mode
+        }
+        if Date() >= volumeLockUntil {
+            if let volume = try? await client.groupVolume(), Date() >= volumeLockUntil, volume != groupVolume {
+                groupVolume = volume
+            }
+            if let muted = try? await client.groupMute(), muted != groupMuted { groupMuted = muted }
+        }
+        if track?.kind == .tv, let q = await homeTheaterQuality(group), q != quality {
+            quality = q
+        } else if let track, track.kind != .tv {
+            let identity = track.identity
+            let reported = await SonosLocalAPI.shared.currentTrack(host: group.coordinator.host)
+            guard self.track?.identity == identity else { return }
+            // 曲の始まりはステレオ（Lossless）で届き、少したってから Dolby Atmos に切り替わることがある。
+            // 再生中はスピーカーが報告する品質を見続けて、変わったら表示も合わせる
+            if isPlaying, let q = reported?.quality, let latest = AudioQualityDetector.fromSonos(q), latest != quality {
+                quality = latest
+            }
+            updateSpotifyConnect(reported)
+        } else {
+            updateSpotifyConnect(nil)
+        }
+    }
+
+    private func updateSpotifyConnect(_ reported: SonosLocalAPI.CurrentTrack?) {
+        guard let reported, reported.isSpotifyConnect else {
+            if spotifyConnect != nil { spotifyConnect = nil }
+            return
+        }
+        let type = reported.containerType ?? ""
+        let info = SpotifyConnectInfo(
+            contextName: reported.containerName,
+            singleTrack: !(type.contains("album") || type.contains("playlist") || type.contains("artist")),
+            nextName: reported.nextName, nextArtist: reported.nextArtist, nextImageURL: reported.nextImageURL)
+        if info != spotifyConnect { spotifyConnect = info }
+    }
+
+    private func apply(position: PositionInfo, state: TransportState, group: SonosGroup) {
+        let previousState = transportState
+        if Date() >= stateLockUntil, state != transportState { transportState = state }
+
+        let newTrack = TrackInfo.make(position: position, media: mediaInfo, host: group.coordinator.host)
+        let changed = newTrack?.identity != track?.identity
+        if newTrack != track { track = newTrack }
+        if currentTrackNumber != position.trackNumber { currentTrackNumber = position.trackNumber }
+
+        if Date() >= seekLockUntil {
+            reanchor(reported: position.position, force: changed || previousState != transportState || transportState != .playing)
+        }
+        if changed {
+            trackDidChange()
+        } else if previousState != .playing, transportState == .playing, let track {
+            // 一時停止から再生を再開したときも、始まりと同じように音質を確かめ直す
+            checkQualityAtStart(track, group: group)
+        }
+    }
+
+    /// Sonosの再生位置は秒単位で切り捨てられるので、遅れているときだけ前に合わせる
+    private func reanchor(reported: Double, force: Bool) {
+        let predicted = position()
+        if force || reported > predicted + 0.05 || predicted - reported > 1.5 {
+            positionSeconds = reported
+            positionDate = Date()
+        }
+    }
+
+    private func trackDidChange() {
+        quality = nil
+        trackNames = nil
+        highResArtworkURL = nil
+        guard let track, let group = selectedGroup else {
+            lyrics.clear()
+            return
+        }
+        switch track.kind {
+        case .track, .radio:
+            lyrics.load(title: track.title, artist: track.artist, album: track.album, duration: track.duration)
+        case .tv, .lineIn:
+            lyrics.clear()
+        }
+        learnAccounts(from: [track.uri, track.rawMetadata])
+        checkQualityAtStart(track, group: group)
+        localizeNames(track)
+        loadHighResArtwork(track)
+    }
+
+    /// 音楽配信の曲は、Apple のカタログで同じ曲を探して高解像度のアートワークを使う。
+    /// （曲名の日本語化と同じ照合を使うので、問い合わせは1曲につき1回で済む）
+    private func loadHighResArtwork(_ track: TrackInfo) {
+        guard track.kind == .track, StreamingService.detect(in: track.uri) != nil else { return }
+        let identity = track.identity
+        Task {
+            let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
+            guard let url = match?.artworkURL, self.track?.identity == identity else { return }
+            // 画像を先に読み込んでから差し替え、読み込み中に表示が消えないようにする
+            _ = await ImageLoader.shared.image(for: url)
+            guard self.track?.identity == identity else { return }
+            self.highResArtworkURL = url
+        }
+    }
+
+    /// 曲が始まった直後は、すぐと 1・2・3・5・7 秒後に音質を確認する。
+    /// 始まりは Lossless（ステレオ）で届き、少し遅れて Dolby Atmos に切り替わることがあるため。
+    /// その後は約 3 秒ごとの定期確認（pollSlow）に引き継ぐ
+    private func checkQualityAtStart(_ track: TrackInfo, group: SonosGroup) {
+        startQualityTask?.cancel()
+        let identity = track.identity
+        startQualityTask = Task {
+            for delay in [0.0, 1, 1, 1, 2, 2] {
+                if delay > 0 { try? await Task.sleep(for: .seconds(delay)) }
+                guard !Task.isCancelled, self.track?.identity == identity else { return }
+                let resolved = await self.resolveQuality(track, group: group)
+                guard !Task.isCancelled, self.track?.identity == identity else { return }
+                // 分からなかったときは、前に分かった表示を消さない
+                if let resolved, resolved != self.quality { self.quality = resolved }
+            }
+        }
+    }
+
+    /// カタログで曲を探す。回数制限などで調べられなかったときは、その曲を再生している間、少し待って調べ直す
+    private static func lookUpRetrying(_ track: TrackInfo,
+                                       stillCurrent: @escaping @MainActor () -> Bool) async -> TrackNameLocalizer.CatalogMatch? {
+        let songID = AppleMusicSonos.catalogSongID(in: track.uri)
+        for attempt in 0..<6 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
+            guard await stillCurrent() else { return nil }
+            if let match = await TrackNameLocalizer.shared.match(
+                title: track.title, artist: track.artist, album: track.album, duration: track.duration,
+                catalogSongID: songID) { return match }
+            guard await TrackNameLocalizer.shared.isPending(
+                title: track.title, artist: track.artist, album: track.album, duration: track.duration,
+                catalogSongID: songID) else { return nil }
+        }
+        return nil
+    }
+
+    /// Apple Music の曲名がローマ字なら、カタログで日本語表記を探す
+    private func localizeNames(_ track: TrackInfo) {
+        guard track.kind == .track, StreamingService.detect(in: track.uri) == .appleMusic,
+              TrackNameLocalizer.needsLookup(title: track.title, artist: track.artist) else { return }
+        let identity = track.identity
+        Task {
+            let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
+            guard let match, self.track?.identity == identity,
+                  match.title != track.title || match.artist != track.artist else { return }
+            let names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? track.album)
+            self.trackNames = names
+            // ローマ字では歌詞が見つからなかった曲は、日本語表記でもう一度探す
+            if case .notFound = self.lyrics.state {
+                self.lyrics.load(title: names.title, artist: names.artist, album: names.album ?? track.album,
+                                 duration: track.duration)
+            }
+        }
+    }
+
+    // MARK: - Topology
+
+    func refreshTopology(preferring preferred: String? = nil) async {
+        var hosts: [String] = []
+        if let preferred { hosts.append(preferred) }
+        if let group = selectedGroup { hosts.append(group.coordinator.host) }
+        hosts += groups.flatMap { $0.members.map(\.host) }
+        hosts += knownHosts
+        for host in hosts.uniqued() {
+            if let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty {
+                applyTopology(found)
+                return
+            }
+        }
+        if groups.isEmpty { connection = .searching }
+    }
+
+    private func applyTopology(_ newGroups: [SonosGroup]) {
+        let previousCoordinator = selectedGroup?.coordinator.uuid
+        if newGroups != groups { groups = newGroups }
+        newGroups.flatMap(\.members).forEach { remember($0.host) }
+
+        if let group = selectedGroup, group.coordinator.uuid != selectedCoordinatorID {
+            selectedCoordinatorID = group.coordinator.uuid
+            UserDefaults.standard.set(group.coordinator.uuid, forKey: Keys.selected)
+        }
+        connection = .connected
+
+        if selectedGroup?.coordinator.uuid != previousCoordinator {
+            resetPlaybackState()
+            Task { await self.pollImmediately() }
+        }
+        if !didInitialLoad {
+            didInitialLoad = true
+            Task {
+                await self.loadFavorites()
+                await self.detectServiceAccounts()
+            }
+        }
+    }
+
+    func select(group: SonosGroup) {
+        guard group.coordinator.uuid != selectedGroup?.coordinator.uuid else { return }
+        selectedCoordinatorID = group.coordinator.uuid
+        UserDefaults.standard.set(group.coordinator.uuid, forKey: Keys.selected)
+        resetPlaybackState()
+        Task { await pollImmediately() }
+    }
+
+    private func resetPlaybackState() {
+        track = nil
+        mediaInfo = nil
+        queue = []
+        quality = nil
+        memberVolumes = [:]
+        currentTrackNumber = 0
+        positionSeconds = 0
+        positionDate = Date()
+        needsVolumeSnapshot = true
+        lyrics.clear()
+    }
+
+    func add(_ speaker: SonosSpeaker) {
+        guard let group = selectedGroup else { return }
+        Task {
+            do {
+                try await SOAPClient(host: speaker.host).joinGroup(coordinatorUUID: group.coordinator.uuid)
+            } catch {
+                show(error)
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            await refreshTopology()
+            await refreshMemberVolumes()
+        }
+    }
+
+    func remove(_ speaker: SonosSpeaker) {
+        Task {
+            do {
+                try await SOAPClient(host: speaker.host).becomeStandalone()
+            } catch {
+                show(error)
+            }
+            try? await Task.sleep(for: .milliseconds(700))
+            await refreshTopology()
+        }
+    }
+
+    // MARK: - Transport commands
+
+    private func run(_ operation: @escaping @MainActor (SOAPClient) async throws -> Void) {
+        guard let client = coordinatorClient else {
+            show(SonosError.noGroup)
+            return
+        }
+        Task {
+            do {
+                try await operation(client)
+            } catch {
+                self.stateLockUntil = .distantPast
+                self.modeLockUntil = .distantPast
+                self.seekLockUntil = .distantPast
+                self.show(error)
+            }
+            await self.pollImmediately()
+        }
+    }
+
+    func togglePlayPause() {
+        let wasPlaying = isPlaying
+        positionSeconds = position()
+        positionDate = Date()
+        transportState = wasPlaying ? .paused : .playing
+        stateLockUntil = Date().addingTimeInterval(1.5)
+        run { client in
+            if wasPlaying {
+                do {
+                    try await client.pause()
+                } catch SonosError.upnp(let code, _) where code == 701 {
+                    try await client.stop() // 一時停止できないライブ配信
+                }
+            } else {
+                try await client.play()
+            }
+        }
+    }
+
+    func next() {
+        run { try await $0.next() }
+    }
+
+    func previous() {
+        if duration > 0, position() > 3 {
+            seek(to: 0)
+        } else {
+            run { try await $0.previous() }
+        }
+    }
+
+    /// 必ず前の曲へ（再生位置にかかわらず。ミニプレーヤーのスワイプ用）
+    func previousTrack() {
+        run { try await $0.previous() }
+    }
+
+    func seek(to seconds: Double) {
+        guard duration > 0 else { return }
+        let target = max(0, min(seconds, duration - 0.5))
+        positionSeconds = target
+        positionDate = Date()
+        seekLockUntil = Date().addingTimeInterval(2)
+        run { try await $0.seek(to: target) }
+    }
+
+    // MARK: - Shuffle
+
+    /// シャッフル中か。Sonos アプリなどで Sonos のシャッフルモードにされているときもオンと表示する
+    var isShuffleOn: Bool { playMode.shuffle || shuffleOriginal != nil }
+
+    /// Sonomi でシャッフルする前のキューの曲順（曲の URI）。シャッフルを解除するときに元の順へ戻すのに使う
+    private(set) var shuffleOriginal: [String]?
+    @ObservationIgnored private var shuffleOriginalKey: String?
+    @ObservationIgnored private var reorderingQueue = false
+
+    private var shuffleStorageKey: String? {
+        selectedGroup.map { "queueShuffleOriginal.\($0.coordinator.uuid)" }
+    }
+
+    private func saveShuffleOriginal(_ value: [String]?) {
+        shuffleOriginal = value
+        guard let key = shuffleStorageKey else { return }
+        shuffleOriginalKey = key
+        if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+    }
+
+    /// シャッフルのオン・オフ。
+    ///
+    /// Apple Music と同じように、オンにすると**キューの曲順そのもの**を並べ替える（いまの曲より後の曲だけ）。
+    /// Sonos のシャッフルモードは再生順を Sonos の中で決めるだけで、キューの一覧は元の順のまま返ってくるため、
+    /// 次に何が流れるかを表示できない。そこで Sonos のモードはシャッフルなしのまま、キューを並べ替える。
+    /// オフにすると、いまの曲より後の曲を元の順に戻す
+    func toggleShuffle() {
+        guard !reorderingQueue else { return }
+        if playMode.shuffle {
+            // Sonos アプリなどでかけられた Sonos のシャッフルモードを解除する
+            var mode = playMode
+            mode.shuffle = false
+            setPlayMode(mode)
+        } else if shuffleOriginal != nil {
+            unshuffleQueue()
+        } else {
+            shuffleQueue(keeping: isPlayingQueue ? min(currentTrackNumber, queue.count) : 0,
+                         original: queue.map { $0.resURI ?? "" })
+        }
+    }
+
+    /// 先頭から `keeping` 曲はそのままにして、それより後ろの曲をランダムに並べ替える
+    private func shuffleQueue(keeping keep: Int, original: [String]) {
+        saveShuffleOriginal(original)
+        guard queue.count - keep > 1 else { return }
+        let order = Array(0..<keep) + Array(keep..<queue.count).shuffled()
+        applyQueueOrder(order)
+    }
+
+    /// いまの曲より後ろの曲を、シャッフル前の順に戻す
+    private func unshuffleQueue() {
+        guard let original = shuffleOriginal else { return }
+        saveShuffleOriginal(nil)
+        let keep = isPlayingQueue ? min(currentTrackNumber, queue.count) : 0
+        // 各曲のシャッフル前の位置（同じ曲が複数あっても、前から順に対応させる）
+        var positions: [String: [Int]] = [:]
+        for (index, uri) in original.enumerated() { positions[uri, default: []].append(index) }
+        let rank = queue.map { item -> Int in
+            let uri = item.resURI ?? ""
+            guard var list = positions[uri], !list.isEmpty else { return Int.max }
+            let first = list.removeFirst()
+            positions[uri] = list
+            return first
+        }
+        let tail = Array(keep..<queue.count).sorted { (rank[$0], $0) < (rank[$1], $1) }
+        applyQueueOrder(Array(0..<keep) + tail)
+    }
+
+    /// キューを `order`（いまのキューの位置の並び）の順に並べ替える。
+    /// Sonos には 1 曲ずつ動かす命令しかないので、前から順に、来るべき曲をその位置へ動かす。
+    /// 動かすのは並べ替える範囲の曲だけなので、再生中の曲の位置は変わらない
+    private func applyQueueOrder(_ order: [Int]) {
+        let snapshot = queue
+        guard order.count == snapshot.count, order != Array(snapshot.indices) else { return }
+        queue = order.map { snapshot[$0] }
+        reorderingQueue = true
+        run { client in
+            defer { self.reorderingQueue = false }
+            var current = Array(snapshot.indices)
+            for (target, wanted) in order.enumerated() {
+                guard let from = current.firstIndex(of: wanted), from != target else { continue }
+                try await client.reorderQueue(start: from + 1, count: 1, insertBefore: target + 1)
+                current.remove(at: from)
+                current.insert(wanted, at: target)
+            }
+            self.reorderingQueue = false
+            await self.refreshQueue()
+        }
+    }
+
+    /// キューの中身が変わったら、シャッフル前の曲順の記録を合わせる。
+    /// 曲が追加されただけなら記録にも足し、別のキューに置き換わっていたら記録を消す（シャッフルはオフになる）
+    private func reconcileShuffle(with items: [DIDLItem]) {
+        let key = shuffleStorageKey
+        if shuffleOriginalKey != key {
+            shuffleOriginalKey = key
+            shuffleOriginal = key.flatMap { UserDefaults.standard.stringArray(forKey: $0) }
+        }
+        guard let original = shuffleOriginal else { return }
+        var remaining: [String: Int] = [:]
+        for uri in original { remaining[uri, default: 0] += 1 }
+        var added: [String] = []
+        for item in items {
+            let uri = item.resURI ?? ""
+            if let count = remaining[uri], count > 0 { remaining[uri] = count - 1 } else { added.append(uri) }
+        }
+        if remaining.values.contains(where: { $0 > 0 }) || items.isEmpty {
+            saveShuffleOriginal(nil)
+        } else if !added.isEmpty {
+            saveShuffleOriginal(original + added)
+        }
+    }
+
+    func cycleRepeat() {
+        var mode = playMode
+        switch mode.repeatMode {
+        case .off: mode.repeatMode = .all
+        case .all: mode.repeatMode = .one
+        case .one: mode.repeatMode = .off
+        }
+        setPlayMode(mode)
+    }
+
+    private func setPlayMode(_ mode: PlayMode) {
+        playMode = mode
+        modeLockUntil = Date().addingTimeInterval(2)
+        run { try await $0.setPlayMode(mode.sonosValue) }
+    }
+
+    // MARK: - Volume
+
+    /// 音量操作の開始時に呼ぶ（グループ内の音量バランスを記録し直す）
+    func beginVolumeChange() {
+        needsVolumeSnapshot = true
+        volumeLockUntil = Date().addingTimeInterval(2)
+    }
+
+    func setGroupVolume(_ value: Int) {
+        let volume = max(0, min(100, value))
+        volumeLockUntil = Date().addingTimeInterval(2)
+        guard volume != groupVolume else { return }
+        groupVolume = volume
+        groupVolumeSender.submit(volume)
+    }
+
+    func toggleMute() {
+        let muted = !groupMuted
+        groupMuted = muted
+        run { try await $0.setGroupMute(muted) }
+    }
+
+    func setMemberVolume(_ speaker: SonosSpeaker, _ value: Int) {
+        let volume = max(0, min(100, value))
+        memberVolumes[speaker.uuid] = volume
+        memberVolumeLocks[speaker.uuid] = Date().addingTimeInterval(2)
+        needsVolumeSnapshot = true
+        let sender = memberSenders[speaker.uuid] ?? LatestValueSender { value in
+            try await SOAPClient(host: speaker.host).setVolume(value)
+        }
+        memberSenders[speaker.uuid] = sender
+        sender.submit(volume)
+    }
+
+    func refreshMemberVolumes() async {
+        guard let group = selectedGroup else { return }
+        for member in group.members {
+            guard let volume = try? await SOAPClient(host: member.host).volume() else { continue }
+            if Date() >= memberVolumeLocks[member.uuid, default: .distantPast] {
+                memberVolumes[member.uuid] = volume
+            }
+        }
+        if Date() >= volumeLockUntil, let client = coordinatorClient, let volume = try? await client.groupVolume() {
+            groupVolume = volume
+        }
+    }
+
+    // MARK: - Queue
+
+    func refreshQueue() async {
+        guard let client = coordinatorClient, !reorderingQueue else { return }
+        var items: [DIDLItem] = []
+        var start = 0
+        while start < 1000 {
+            guard let result = try? await client.browse("Q:0", start: start, count: 100) else { break }
+            items += result.items
+            start += result.items.count
+            if result.items.isEmpty || start >= result.total { break }
+        }
+        guard !reorderingQueue else { return }
+        if items != queue { queue = items }
+        reconcileShuffle(with: items)
+    }
+
+    func playQueueItem(at index: Int) {
+        guard let group = selectedGroup else { return }
+        let needsQueue = !isPlayingQueue
+        let queueURI = "x-rincon-queue:\(group.coordinator.uuid)#0"
+        run { client in
+            if needsQueue { try await client.setAVTransportURI(queueURI, metadata: "") }
+            try await client.seek(trackNumber: index + 1)
+            try await client.play()
+        }
+    }
+
+    func removeQueueItems(at offsets: IndexSet) {
+        let positions = offsets.sorted(by: >).map { $0 + 1 }
+        queue.remove(atOffsets: offsets)
+        run { client in
+            for position in positions { try await client.removeTrackFromQueue(position: position) }
+            await self.refreshQueue()
+        }
+    }
+
+    func moveQueueItem(from source: IndexSet, to destination: Int) {
+        guard source.count == 1, let from = source.first else { return }
+        queue.move(fromOffsets: source, toOffset: destination)
+        run { client in
+            try await client.reorderQueue(start: from + 1, count: 1, insertBefore: destination + 1)
+            await self.refreshQueue()
+        }
+    }
+
+    func clearQueue() {
+        queue = []
+        run { try await $0.removeAllTracksFromQueue() }
+    }
+
+    // MARK: - Playing content
+
+    nonisolated static let streamPrefixes = [
+        "x-sonosapi-stream:", "x-sonosapi-radio:", "x-rincon-mp3radio:", "x-sonosapi-hls:",
+        "x-sonosapi-hls-static:", "aac:", "hls-radio:", "x-sonos-htastream:", "x-rincon-stream:", "x-rincon:",
+    ]
+
+    nonisolated static func isStreamURI(_ uri: String) -> Bool {
+        streamPrefixes.contains { uri.hasPrefix($0) }
+    }
+
+    /// キューを置き換えて再生（Apple Musicの「再生」と同じ動き）
+    func replaceQueueAndPlay(candidates: [(uri: String, metadata: String)], startTrack: Int = 1, shuffle: Bool? = nil) {
+        guard let group = selectedGroup else {
+            show(SonosError.noGroup)
+            return
+        }
+        let queueURI = "x-rincon-queue:\(group.coordinator.uuid)#0"
+        run { client in
+            try await client.removeAllTracksFromQueue()
+            var lastError: Error?
+            var added = false
+            for candidate in candidates {
+                do {
+                    try await client.addURIToQueue(candidate.uri, metadata: candidate.metadata, position: 0, asNext: false)
+                    added = true
+                    break
+                } catch {
+                    lastError = error
+                }
+            }
+            if !added, let lastError { throw lastError }
+            try await client.setAVTransportURI(queueURI, metadata: "")
+            // 新しいキューなので、前のシャッフルの記録は使わない
+            self.saveShuffleOriginal(nil)
+            if shuffle != nil, self.playMode.shuffle {
+                // シャッフルは Sonos のモードではなくキューの並べ替えで行う（toggleShuffle を参照）
+                var mode = self.playMode
+                mode.shuffle = false
+                try await client.setPlayMode(mode.sonosValue)
+                self.playMode = mode
+            }
+            if shuffle == true {
+                // ランダムに選んだ 1 曲を先頭に動かしてすぐ再生し、残りの曲はそのあとで並べ替える
+                await self.refreshQueue()
+                let original = self.queue.map { $0.resURI ?? "" }
+                if self.queue.count > 1 {
+                    let first = Int.random(in: 0..<self.queue.count)
+                    if first > 0 { try await client.reorderQueue(start: first + 1, count: 1, insertBefore: 1) }
+                }
+                try await client.play()
+                await self.refreshQueue()
+                self.shuffleQueue(keeping: 1, original: original)
+                return
+            }
+            if startTrack > 1 { try await client.seek(trackNumber: startTrack) }
+            try await client.play()
+            await self.refreshQueue()
+        }
+    }
+
+    func enqueue(candidates: [(uri: String, metadata: String)], mode: EnqueueMode) {
+        let nextPosition = isPlayingQueue && currentTrackNumber > 0 ? currentTrackNumber + 1 : 0
+        run { client in
+            var lastError: Error?
+            for candidate in candidates {
+                do {
+                    try await client.addURIToQueue(candidate.uri, metadata: candidate.metadata,
+                                                   position: mode == .next ? nextPosition : 0, asNext: mode == .next)
+                    self.show(message: mode == .next ? "次に再生に追加しました" : "キューの最後に追加しました")
+                    await self.refreshQueue()
+                    return
+                } catch {
+                    lastError = error
+                }
+            }
+            if let lastError { throw lastError }
+        }
+    }
+
+    private func setTransportAndPlay(uri: String, metadata: String) {
+        run { client in
+            try await client.setAVTransportURI(uri, metadata: metadata)
+            try await client.play()
+        }
+    }
+
+    func playFavorite(_ favorite: DIDLItem) {
+        guard let uri = favorite.resURI else { return }
+        let metadata = favorite.resMD ?? ""
+        if Self.isStreamURI(uri) {
+            setTransportAndPlay(uri: uri, metadata: metadata)
+        } else {
+            replaceQueueAndPlay(candidates: [(uri, metadata)])
+        }
+    }
+
+    /// ライブラリ / プレイリスト内のアイテムを再生。container を渡すと、その位置からコンテナ全体を再生する
+    func play(_ item: DIDLItem, in container: DIDLItem? = nil, index: Int = 0, shuffle: Bool? = nil) {
+        if item.isFavorite {
+            playFavorite(item)
+            return
+        }
+        if let container, let containerURI = container.resURI, !item.isContainer {
+            replaceQueueAndPlay(candidates: [(containerURI, DIDL.metadata(for: container))], startTrack: index + 1, shuffle: shuffle)
+            return
+        }
+        guard let uri = item.resURI else { return }
+        if Self.isStreamURI(uri) {
+            setTransportAndPlay(uri: uri, metadata: DIDL.metadata(for: item))
+        } else {
+            replaceQueueAndPlay(candidates: [(uri, DIDL.metadata(for: item))], shuffle: shuffle)
+        }
+    }
+
+    func enqueue(_ item: DIDLItem, mode: EnqueueMode) {
+        guard let uri = item.resURI else { return }
+        if Self.isStreamURI(uri) {
+            show(message: "ラジオ局はキューに追加できません")
+            return
+        }
+        enqueue(candidates: [(uri, DIDL.metadata(for: item))], mode: mode)
+    }
+
+    func playAppleMusic(_ content: AppleMusicSonos.Content, startIndex: Int = 0, shuffle: Bool? = nil) {
+        play(content.serviceContent, startIndex: startIndex, shuffle: shuffle)
+    }
+
+    func enqueueAppleMusic(_ content: AppleMusicSonos.Content, mode: EnqueueMode) {
+        enqueue(content.serviceContent, mode: mode)
+    }
+
+    /// Apple Music / Spotify の曲・アルバム・プレイリストを、Sonosに登録済みのアカウントで再生する
+    func play(_ content: ServiceContent, startIndex: Int = 0, shuffle: Bool? = nil) {
+        if content.service == .spotify {
+            playSpotify(content)
+            return
+        }
+        let candidates = SonosServiceURI.candidates(for: content, account: account(for: content.service))
+        replaceQueueAndPlay(candidates: candidates, startTrack: startIndex + 1, shuffle: shuffle)
+    }
+
+    /// Spotify は、Sonos が UPnP での追加を拒否する（純正アプリが保存したお気に入りでも「アクセスを拒否」）ため、
+    /// 純正 Sonos アプリと同じローカル API で再生する。再生は Spotify Connect で行われ、キューは置き換わる
+    private func playSpotify(_ content: ServiceContent) {
+        guard let group = selectedGroup else {
+            show(SonosError.noGroup)
+            return
+        }
+        let type: String
+        switch content.kind {
+        case .track: type = "TRACK"
+        case .album: type = "ALBUM"
+        case .playlist: type = "PLAYLIST"
+        }
+        let serial = account(for: .spotify).serial
+        let objectID = "spotify:\(content.kind.rawValue):\(content.id)"
+        Task {
+            do {
+                try await SonosLocalAPI.shared.loadContent(host: group.coordinator.host, type: type,
+                                                           serviceID: StreamingService.spotify.sonosServiceID,
+                                                           objectID: objectID, accountSerial: serial)
+            } catch {
+                self.show(error)
+            }
+            await self.pollImmediately()
+        }
+    }
+
+    func enqueue(_ content: ServiceContent, mode: EnqueueMode) {
+        if content.service == .spotify {
+            // Sonos のこの API には「キューに追加」がないため、Spotify は再生（置き換え）だけに対応する
+            show(message: "Spotifyは「次に再生」「最後に追加」に対応していません。「再生」を使ってください")
+            return
+        }
+        enqueue(candidates: SonosServiceURI.candidates(for: content, account: account(for: content.service)), mode: mode)
+    }
+
+    // MARK: - Browse
+
+    func browse(_ objectID: String, start: Int = 0, count: Int = 200) async throws -> BrowseResult {
+        guard let client = coordinatorClient else { throw SonosError.noGroup }
+        return try await client.browse(objectID, start: start, count: count)
+    }
+
+    func loadFavorites() async {
+        guard let result = try? await browse("FV:2", count: 200) else { return }
+        favorites = result.items
+        learnAccounts(from: result.items.flatMap { [$0.resURI ?? "", $0.resMD ?? ""] })
+    }
+
+    /// お気に入りをサービスで絞り込む（nil はすべて）
+    func favorites(for service: StreamingService?) -> [DIDLItem] {
+        guard let service else { return favorites }
+        return favorites.filter { StreamingService.detect($0) == service }
+    }
+
+    private func detectServiceAccounts() async {
+        guard let client = coordinatorClient else { return }
+        if let accounts = try? await client.accounts() {
+            for service in StreamingService.allCases {
+                if let account = accounts.first(where: { $0.type == service.sonosServiceType }) {
+                    linkedServices.insert(service)
+                    if detectedSerials[service] == nil { detectedSerials[service] = account.serial }
+                }
+            }
+        }
+        if queue.isEmpty { await refreshQueue() }
+        learnAccounts(from: favorites.flatMap { [$0.resURI ?? "", $0.resMD ?? ""] } + queue.map { $0.resURI ?? "" })
+    }
+
+    /// お気に入りや再生中の URI から、サービスごとのアカウント番号と desc を覚える
+    private func learnAccounts(from texts: [String]) {
+        for text in texts where !text.isEmpty {
+            guard let service = StreamingService.detect(in: text) else { continue }
+            linkedServices.insert(service)
+            if detectedSerials[service] == nil, let serial = service.serial(in: text) {
+                detectedSerials[service] = serial
+            }
+            if serviceDescs[service] == nil, let desc = service.desc(in: text) {
+                serviceDescs[service] = desc
+            }
+        }
+    }
+
+    // MARK: - Settings-ish
+
+    func refreshPlaybackOptions() async {
+        guard let client = coordinatorClient else { return }
+        crossfade = (try? await client.crossfadeMode()) ?? false
+        sleepTimerRemaining = try? await client.remainingSleepTimer()
+    }
+
+    func setCrossfade(_ on: Bool) {
+        crossfade = on
+        run { try await $0.setCrossfadeMode(on) }
+    }
+
+    func setSleepTimer(minutes: Int?) {
+        sleepTimerRemaining = minutes.map { $0 * 60 }
+        run { client in
+            try await client.configureSleepTimer(seconds: minutes.map { $0 * 60 })
+            self.show(message: minutes.map { "\($0)分後に停止します" } ?? "スリープタイマーをオフにしました")
+        }
+    }
+
+    // MARK: - Quality
+
+    private func resolveQuality(_ track: TrackInfo, group: SonosGroup) async -> AudioQuality? {
+        if track.kind == .tv { return await homeTheaterQuality(group) }
+        // 純正 Sonos アプリと同じ情報（スピーカーが実際に受け取っている音源の品質）
+        if let reported = await SonosLocalAPI.shared.currentTrack(host: group.coordinator.host)?.quality,
+           let sonos = AudioQualityDetector.fromSonos(reported) {
+            return sonos
+        }
+        let streamQuality = AudioQualityDetector.fromStream(track)
+        if streamQuality?.badge != nil { return streamQuality }
+        if let songID = AppleMusicSonos.catalogSongID(in: track.uri) {
+            let traits = await AppleMusicService.shared.audioTraits(type: .songs, id: songID)
+            let atmos = await supportsAtmos(group.coordinator)
+            if let catalog = AudioQualityDetector.fromAppleMusic(traits: traits, speakerSupportsAtmos: atmos) {
+                return catalog
+            }
+        }
+        return streamQuality
+    }
+
+    private func homeTheaterQuality(_ group: SonosGroup) async -> AudioQuality? {
+        guard let info = try? await SOAPClient(host: group.coordinator.host).zoneInfo(),
+              let code = Int(info["HTAudioIn"] ?? "") else { return nil }
+        return AudioQualityDetector.fromHomeTheater(code: code)
+    }
+
+    private func supportsAtmos(_ speaker: SonosSpeaker) async -> Bool {
+        if let cached = deviceCache[speaker.uuid] { return cached.supportsAtmos }
+        guard let description = try? await SOAPClient(host: speaker.host).deviceDescription() else { return false }
+        deviceCache[speaker.uuid] = description
+        return description.supportsAtmos
+    }
+
+    // MARK: - Toast
+
+    func show(_ error: Error) {
+        if error is CancellationError { return }
+        if let urlError = error as? URLError, urlError.code == .cancelled { return }
+        show(message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+    }
+
+    func show(message: String) {
+        toast = message
+        Task {
+            try? await Task.sleep(for: .seconds(2.5))
+            if self.toast == message { self.toast = nil }
+        }
+    }
+}

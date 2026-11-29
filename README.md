@@ -1,4 +1,4 @@
-# Aria — Sonos専用ミュージックプレイヤー（iOS）
+# Sonomi — Sonos専用ミュージックプレイヤー（iOS）
 
 純正Sonosアプリの「設定・アップデート」以外の部分、つまり**音楽再生だけ**に特化したiPhoneアプリです。
 UIはダークモードの Apple Music に近い黒基調で、基本色にやわらかいラベンダー（#B4A7F5）を使っています。同じWi-Fi上のSonosスピーカーをローカルで直接操作します（クラウド経由ではありません）。
@@ -18,19 +18,28 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | 2本指の回転で音量 | 画面のどこでも、つまみを回すように2本指でひねると音量が変わります（時計回りで上がる）。中央に音量ダイヤルが表示され、1段ごとに触覚フィードバックがあります。設定で感度変更・オフにできます |
 | キュー | 表示、タップで再生、スワイプで削除、並べ替え、全消去、「次に再生」「最後に追加」 |
 | スピーカー / グループ | ルームの切り替え、グループへの追加・解除、グループ音量と各ルームの音量 |
-| 音楽サービスの併用 | Apple Music・Spotify・Amazon Music を切り替えて使えます。ホームと検索の上部のチップでサービスを選ぶと、そのサービスのお気に入り・棚・検索結果だけを表示します（「すべて」でまとめて表示）。再生中の曲やお気に入りには、どのサービスのものかを色付きのラベルで表示します |
+| 音楽サービスの併用 | Apple Music・Spotify を切り替えて使えます。ホームと検索の上部のチップでサービスを選ぶと、そのサービスのお気に入り・棚・検索結果だけを表示します（「すべて」でまとめて表示）。再生中の曲やお気に入りには、どのサービスのものかを色付きのラベルで表示します |
 | ブラウズ | Sonosお気に入り、Sonosプレイリスト、ミュージックライブラリ（NAS等）、Apple Musicの検索・おすすめ・最近再生した項目・アルバム・プレイリスト・アーティスト、Spotifyの検索・最近再生した項目・保存したアルバム・プレイリスト・アーティスト |
-| リンクから再生 | Apple Music・Spotify・Amazon Music の共有リンク（「共有 > リンクをコピー」）を貼り付けて、再生・次に再生・最後に追加ができます（各サービスの曲を1つ Sonos のお気に入りに追加しておく必要があります。下記「アカウント番号」） |
+| リンクから再生 | Apple Music・Spotify の共有リンク（「共有 > リンクをコピー」）を貼り付けて、再生・次に再生・最後に追加ができます（各サービスの曲を1つ Sonos のお気に入りに追加しておく必要があります。下記「アカウント番号」） |
 
 ### 音源品質の判定方法
 
-純正Sonosアプリの再生画面には「Lossless」「Dolby Atmos」が表示されるので、スピーカーか音楽サービスのどこかにこの情報はあります。ただ、Aria が使っている従来の UPnP API（ポート 1400）では、いまのところ該当する項目を確認できていません（純正アプリはポート 1443 の新しい API を使っていると推測されますが、未調査です）。そのため現状は次の順で判定しています。
+純正 Sonos アプリと同じく、スピーカーが**実際に受け取っている音源の品質**を Sonos 自身から取得しています。従来の UPnP API（ポート 1400）にはこの情報がないため、純正アプリが使っている新しいローカル API（`https://<スピーカー>:1443/api/v1`）を使います。
+
+- 取得先: `GET /groups/{groupId}/playbackMetadata` の `currentItem.track.quality`（`groupId` は `GET /players/local/info` で取得）
+- 返ってくる項目: `bitDepth`（ビット深度）、`sampleRate`（サンプルレート）、`lossless`（ロスレスか）、`immersive`（Dolby Atmos などの空間オーディオか）
+  - 例（Apple Music のロスレス曲）: `{"bitDepth": 24, "sampleRate": 48000, "lossless": true, "immersive": false}`
+- ヘッダー `X-Sonos-Api-Key` に Sonos がローカル連携向けに公開しているキーを付けます。スピーカーは自己署名の証明書を使うので、接続先がローカルネットワークのアドレスのときだけ証明書を受け入れます
+- 曲の再生開始直後はロスレス（ステレオ）で届き、少し遅れて Dolby Atmos に切り替わることがあるため、曲の開始から 0・1・2・3・5・7 秒後に確認し、その後も約 3 秒ごとに確認しています
+
+判定の順番は次のとおりです。
 
 1. **テレビ（HDMI / 光）入力**: サウンドバーの `HTAudioIn` から Dolby Atmos / Dolby Digital Plus / マルチチャンネル PCM などを判定（実際の入力形式です）
-2. **Sonosが受信しているストリームの情報**: トラックの `protocolInfo`（MIMEタイプ）、ビット深度、サンプルレート、チャンネル数、URI から FLAC / ALAC などのロスレスやハイレゾを判定
-3. **Apple Musicのカタログ情報**: 再生中の曲が Apple Music の場合、Apple Music API の `audioTraits` からその曲が対応する形式（Dolby Atmos / Lossless / Hi-Res Lossless）を取得。スピーカーが Dolby Atmos に対応しているか（Arc / Arc Ultra / Era 300 / Beam 第2世代）も考慮します
+2. **Sonos が報告する品質（上記の新しい API）**: `immersive` が true なら Dolby Atmos、`lossless` が true ならロスレス（48kHz を超えればハイレゾロスレス）。詳細画面にはビット深度とサンプルレートも表示します
+3. **Sonos が受信しているストリームの情報**: 上記で分からないとき、トラックの `protocolInfo`（MIME タイプ）、ビット深度、サンプルレート、チャンネル数、URI から FLAC / ALAC などのロスレスやハイレゾを判定
+4. **Apple Music のカタログ情報**: それでも分からない Apple Music の曲は、Apple Music API の `audioTraits` からその曲が対応する形式（Dolby Atmos / Lossless / Hi-Res Lossless）を取得。スピーカーが Dolby Atmos に対応しているか（Arc / Arc Ultra / Era 300 / Beam 第2世代）も考慮します
 
-3のカタログ由来のバッジは右上に小さな点が付き、詳細画面に「Sonosが実際に受信している形式とは異なる場合があります」と表示されます。
+4 のカタログ由来のバッジは右上に小さな点が付き、詳細画面に「Sonosが実際に受信している形式とは異なる場合があります」と表示されます。
 
 ## 動作環境
 
@@ -40,9 +49,9 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 
 ## ビルド方法
 
-1. `Aria.xcodeproj` を Xcode で開く
+1. `Sonomi.xcodeproj` を Xcode で開く
    - 開けない場合は [XcodeGen](https://github.com/yonaskolb/XcodeGen) で `xcodegen generate` を実行してプロジェクトを作り直してください（`project.yml` 同梱）
-2. ターゲット **Aria** の *Signing & Capabilities* で自分の Team を選び、Bundle Identifier を `com.example.aria` から自分のものに変更
+2. ターゲット **Sonomi** の *Signing & Capabilities* で自分の Team を選び、Bundle Identifier を `com.example.aria` から自分のものに変更
 3. **Apple Musicを使う場合**: [Apple Developer の Identifiers](https://developer.apple.com/account/resources/identifiers/list) で上記の Bundle ID を選び、*App Services* タブの **MusicKit** にチェックを入れて保存
    （これがないと検索・おすすめ・カタログの音質情報が取得できません。Sonosのお気に入り・プレイリスト・キュー操作は MusicKit なしで使えます）
 4. 実機を選んで Run
@@ -58,7 +67,6 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | --- | --- | --- |
 | Apple Music | MusicKit（上記の MusicKit の有効化が必要）。使えない場合も曲・アルバム・アーティストは簡易検索で探せます | 検索結果・ライブラリ・お気に入り・リンク |
 | Spotify | Spotify Web API（下記の Client ID の設定が必要） | 検索結果・お気に入り・リンク |
-| Amazon Music | なし（公開された検索APIがないため） | お気に入り・リンク |
 
 ### Spotify の設定
 
@@ -102,7 +110,7 @@ Apple Music の曲・アルバム・プレイリストは、**Sonos に登録さ
 - **音量の回転操作**: アプリのウインドウに `UIRotationGestureRecognizer` を取り付けているため、シートや再生画面の上でも動作します。送信は最新値だけを順に送るため、速く回してもスピーカーに負荷をかけません
 
 ```
-Aria/
+Sonomi/
 ├── App/          エントリーポイント、デッキ（画面切り替え＋ミニプレイヤー）
 ├── Sonos/        SOAPクライアント、DIDL/XMLパーサー、トポロジー、Bonjour検出、SonosStore（状態と操作）
 ├── Music/        サービス定義と Sonos 用 URI の組み立て、共有リンクの解析、MusicKit、Spotify Web API
@@ -119,6 +127,5 @@ Aria/
 - Better Lyrics API はキャッシュ済みの曲だけが API キーなしで取得できます（キーは第三者に配布されていません）。キャッシュにない曲や混雑時（401 / 429 / 5xx）は LRCLIB の行単位の歌詞になります
 - 歌詞の翻訳は、速くて無料枠の回数が多い Gemini Flash-Lite を使い、使えないときは Flash に切り替えます。無料枠には 1 日あたりの回数制限があり（Flash は 1 日 20 回ほど）、超えるとしばらく翻訳されません（原文だけ表示）。一度訳した曲は端末に保存するので回数を使いません
 - 歌詞はコミュニティデータのため、曲によっては見つからない・タイミングがずれることがあります（再生画面の「…」メニューか設定で補正できます）
-- Spotify・Amazon Music の再生用 URI は、Sonos コミュニティで知られている形式から組み立てています（形式が合わない場合に備えて複数の候補を順に試します）。まだ実機の Spotify / Amazon Music アカウントでは確認していません
-- Amazon Music はアプリ内で検索できません（共有リンクとお気に入りから再生）
-- 上記3サービス以外（YouTube Music、Deezer など）は、Sonosのお気に入り・プレイリスト経由で再生できます
+- Spotify の曲・アルバム・プレイリストは、Sonos がキューへの追加を受け付けないため、Sonos のローカル API で再生します（キューは置き換わり、「次に再生」「最後に追加」はできません）
+- 上記2サービス以外（Amazon Music、YouTube Music、Deezer など）は、Sonosのお気に入り・プレイリスト経由で再生できます
