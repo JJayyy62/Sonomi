@@ -256,17 +256,18 @@ struct PlayerMoreMenu: View {
     var body: some View {
         Menu {
             Button("サウンド設定（EQ・バランスなど）", systemImage: "slider.vertical.3", action: openSound)
-            Section("スリープタイマー") {
+            // 項目が多くメニューが長くなるので、時間の選択は 1 段下に折りたたむ
+            Menu {
                 ForEach([15, 30, 45, 60, 90], id: \.self) { minutes in
                     Button("\(minutes)分") { store.setSleepTimer(minutes: minutes) }
                 }
                 Button("オフ") { store.setSleepTimer(minutes: nil) }
+            } label: {
+                Label("スリープタイマー", systemImage: "moon.zzz")
             }
-            Section("歌詞のタイミング") {
-                Button("0.5秒 早く", systemImage: "backward") { store.lyrics.setOffset(store.lyrics.offset + 0.5) }
-                Button("0.5秒 遅く", systemImage: "forward") { store.lyrics.setOffset(store.lyrics.offset - 0.5) }
-                if store.lyrics.offset != 0 {
-                    Button("リセット（現在 \(String(format: "%+.1f", store.lyrics.offset))秒）") { store.lyrics.setOffset(0) }
+            if store.lyrics.canRetranslate {
+                Section("歌詞の翻訳") {
+                    Button("翻訳をやり直す", systemImage: "arrow.clockwise") { store.lyrics.retranslate() }
                 }
             }
             Button(store.groupMuted ? "ミュート解除" : "ミュート",

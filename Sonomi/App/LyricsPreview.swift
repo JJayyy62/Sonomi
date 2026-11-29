@@ -50,12 +50,44 @@ struct LyricsPreviewView: View {
                 let offset = UserDefaults.standard.double(forKey: "SonomiLyricsPreviewStart")
                 LyricsPreviewRequest.clockStart = Date().addingTimeInterval(-offset)
             }
+            if UserDefaults.standard.bool(forKey: "SonomiCompareTranslation") { compareTranslation() }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
                               duration: request.duration)
         }
     }
 }
 extension LyricsPreviewView {
+    /// 開発用：-SonomiCompareTranslation YES で、歌詞を以前の頼み方（Flash-Lite のみ）と今の頼み方の両方で訳し、並べてコンソールに出す
+    /// （端末に保存した訳は使わず、保存もしない）
+    func compareTranslation() {
+        Task { @MainActor in
+            // 再生中の曲の歌詞に置き換わらないよう、歌詞は直接取る
+            let (state, _) = await LyricsService.lookup(title: request.title, artist: request.artist,
+                                                        album: request.album, duration: request.duration)
+            guard case .synced(let lines) = state, let key = LyricsTranslator.apiKey else {
+                print("[Compare] lyrics or API key unavailable"); return
+            }
+            let texts = lines.filter { !$0.isInterlude && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }.map(\.text)
+            let language = LyricsTranslator.targetLanguage
+            let song = "\"\(request.title)\" by \(request.artist)"
+            do {
+                let old = try await LyricsTranslator.translate(
+                    texts, to: language, apiKey: key,
+                    options: .init(lineFlow: false, models: ["gemini-flash-lite-latest"]))
+                let new = try await LyricsTranslator.translate(texts, to: language, apiKey: key, options: .init())
+                print("[Compare] \(song) old=\(old.model) new=\(new.model)")
+                for (index, text) in texts.enumerated() {
+                    print("[Compare] \(index + 1). \(text)")
+                    print("[Compare]    前: \(old.lines[index])")
+                    print("[Compare]    新: \(new.lines[index])")
+                }
+                print("[Compare] done")
+            } catch {
+                print("[Compare] failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
     /// 単語ごとに時間を割り振った、確認用の歌詞
     static var demoLines: [LyricLine] {
         let phrases: [[String]] = [

@@ -17,6 +17,9 @@ enum LyricsTranslator {
     ///   （Flash は無料枠が 1 日 20 回ほどしかなく、考える処理が重くて 1 分以上かかることもある）
     /// - 使えなければ Flash を使う
     /// - どちらも廃止されていたら、API で使えるモデルの一覧を取って選ぶ
+    /// Flash-Lite を先に使い、使えないときは Flash を使う。
+    /// Flash を先にすると質は上がる見込みだが、考える処理を最小にできず（"minimal" は受け付けない）、
+    /// 1 曲分の下訳と仕上げに 60 秒以上かかって間に合わなかったため
     private static let models = ["gemini-flash-lite-latest", "gemini-flash-latest"]
     private static let discoveredModelKey = "geminiDiscoveredModel"
 
@@ -126,9 +129,144 @@ enum LyricsTranslator {
     }
 
     /// 歌詞の各行を訳す
+    /// 翻訳の頼み方
+    enum PromptStyle: String, Sendable {
+        /// 曲全体を文脈に、意味・雰囲気・言葉遊びが伝わるように訳す
+        case standard
+        /// Apple Music の歌詞の訳のような、話し言葉として自然な訳（直訳より自然さを優先し、意味は足さない）
+        case natural
+        /// 下訳（.standard の訳）を、言語の専門家のように原文と照らして直し、感情・ニュアンス・表現を整える
+        case review
+        /// 下訳と仕上げを 1 回の問い合わせでまとめて行う（各行について下訳 → 仕上げの訳を順に書いてもらう）
+        case draftAndEdit
+    }
+
+    /// 頼み方と曲の情報（深い関数まで引数で渡さずに済むよう、この翻訳の処理の間だけ有効な値として持つ）
+    struct PromptOptions: Sendable {
+        /// 既定は Apple Music の訳のような自然な訳。.standard は比べるために残している
+        var style: PromptStyle = .natural
+        /// 曲名とアーティスト名。ふだんは渡さない：歌詞と曲名が食い違うと、Gemini が送った歌詞を訳さずに
+        /// その曲の原詞を覚えている範囲で書き出すことがあった
+        var song: String?
+        /// Apple Music と同じ流れで訳すか：② 機械翻訳で下訳を作り → ③ 専門家の目で直して整える。
+        /// 下訳と仕上げを 1 回の問い合わせでまとめて頼む。false なら style の頼み方で訳す
+        var pipeline = true
+        /// pipeline のとき、下訳と仕上げを別々の問い合わせ（2 回）にする（比べるため）
+        var twoRequests = false
+        /// 行をまたぐ文を、続けて読んだときに自然な語順になるよう訳す。
+        /// 試したところ Flash-Lite では意味がずれる行が出たので、既定ではオフ
+        var lineFlow = false
+        /// 使うモデルを指定する（比べるため）
+        var models: [String]?
+        /// .review のときの下訳
+        var draft: [String]?
+    }
+    @TaskLocal static var promptOptions = PromptOptions()
+
+    /// 下訳（②）と仕上げ（③）を 1 回で頼む。各行について、先に下訳を書かせてから仕上げを書かせることで、
+    /// 2 回に分けて頼んだときと同じように「原文と照らして直す」手順を踏ませる
+    private static func draftAndEditPrompt(_ texts: [String], language: String, languageName: String) -> String {
+        let numbered = texts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
+        return """
+        You are a professional lyric translator and native \(languageName) editor translating a song into \(languageName) (\(language)) for a music app. Work in two steps for every line:
+        1. "draft": a faithful translation that keeps the full meaning of the original line. Translate idioms by what they mean in context.
+        2. "final": the edited translation. Compare the draft with the original, fix anything mistranslated, lost or added, then polish it into natural, everyday \(languageName) that a native speaker would actually say, carrying the emotion, nuance and cultural feel of the original. Let feelings come through in sentence endings and word choice rather than literal wording, and simplify wording when that reads more naturally. Never change the meaning.
+        Rules for "final":
+        - Keep everything the draft says, including asides addressed to the listener such as "you know" or "baby". Change the wording, never the content.
+        - Read the whole song as one piece: keep the narrator's voice, pronouns and tone consistent, and translate repeated lines the same way.
+        - Keep images and metaphors as images. Do not explain them, and do not add ideas that are not in the original.
+        - Keep lines short and easy to read while the song plays. Leave out filler words that only exist for the melody.\(promptOptions.lineFlow ? lineFlowRule(languageName) : "")
+        - Only use quotation marks where the original line has them.
+        - Use an empty string for a line that is only sounds or vocalizations, or is already written in \(languageName).
+        Return a JSON array of exactly \(texts.count) objects, one per line in the same order, each with "draft" and "final". No line numbers, notes or romanization.
+
+        \(numbered)
+        """
+    }
+
+    /// 歌詞は 1 つの文が何行かに分かれていることが多い。1 行ずつ訳すと日本語の語順では不自然になるので、
+    /// 続けて読んだときに自然な 1 文になるよう、行の間で言葉を入れ替えてよいことにする（行の数と順番は変えない）
+    private static func lineFlowRule(_ languageName: String) -> String {
+        """
+
+        - Lyrics often split one sentence across several lines. When a sentence continues onto the next line, translate those lines together so that, read in order, they form one natural \(languageName) sentence. You may move words between those lines to fit \(languageName) word order, but keep one translation per line, in the same order, and do not merge or drop lines.
+        """
+    }
+
+    /// ③ 言語の専門家による調整の頼み方。原文と下訳を 1 行ずつ並べて渡す
+    private static func reviewPrompt(_ texts: [String], draft: [String], language: String,
+                                     languageName: String) -> String {
+        let pairs = texts.enumerated().map { index, text in
+            "\(index + 1). Original: \(text)\n   Draft: \(index < draft.count ? draft[index] : "")"
+        }.joined(separator: "\n")
+        return """
+        You are a professional lyric translator and native \(languageName) editor finishing the \(languageName) (\(language)) translation of a song for a music app.
+        Each line below shows the original lyric and a machine-translated draft. Edit the draft into the final translation:
+        - First check each draft against its original. Fix mistranslations, and restore meaning that was lost or remove meaning that was added. Translate idioms by what they mean in context.
+        - Then polish it into natural, everyday \(languageName) that a native speaker would actually say, carrying the emotion, nuance and cultural feel of the original. Let feelings come through in sentence endings and word choice rather than literal wording, and simplify wording when that reads more naturally.
+        - Read the whole song as one piece: keep the narrator's voice, pronouns and tone consistent, and keep repeated lines translated the same way.
+        - Keep images and metaphors as images. Do not explain them, and do not add ideas that are not in the original.
+        - Keep lines short and easy to read while the song plays. Leave out filler words that only exist for the melody.
+        - Only use quotation marks where the original line has them.
+        - Return an empty string for a line that is only sounds or vocalizations, or is already written in \(languageName).
+        - Return a JSON array of exactly \(texts.count) strings, one per line, in the same order, with no line numbers, notes or romanization.
+
+        \(pairs)
+        """
+    }
+
+
+    static func translate(_ texts: [String], to language: String, apiKey: String,
+                          options: PromptOptions) async throws -> Translation {
+        try await $promptOptions.withValue(options) {
+            try await translate(texts, to: language, apiKey: apiKey)
+        }
+    }
+
+    /// 歌詞を訳す。Apple Music の歌詞の訳と同じ流れにする：
+    /// ① 原文の歌詞（取得済み）→ ② 機械翻訳で原文に忠実な下訳を作る → ③ 言語の専門家のように、原文と照らして
+    /// 誤訳を直し、感情・文化的なニュアンス・表現を整える → ④ 原文と対応付けて保存・表示（LyricsStore）。
+    /// ③ に失敗したときは ② の下訳を使う
     static func translate(_ texts: [String], to language: String, apiKey: String) async throws -> Translation {
-        var candidates = models
-        if let discovered = UserDefaults.standard.string(forKey: discoveredModelKey) {
+        let options = promptOptions
+        guard options.pipeline else { return try await translateOnce(texts, to: language, apiKey: apiKey) }
+        guard options.twoRequests else {
+            // 下訳と仕上げを 1 回の問い合わせで行う：各行について、まず原文に忠実な下訳を書き、
+            // それを専門家の目で直した仕上げの訳を続けて書いてもらう（仕上げだけを表示に使う）
+            var oneShot = options
+            oneShot.style = .draftAndEdit
+            oneShot.pipeline = false
+            return try await $promptOptions.withValue(oneShot) {
+                try await translateOnce(texts, to: language, apiKey: apiKey)
+            }
+        }
+
+        var draftOptions = options
+        draftOptions.style = .standard
+        draftOptions.pipeline = false
+        let draft = try await $promptOptions.withValue(draftOptions) {
+            try await translateOnce(texts, to: language, apiKey: apiKey)
+        }
+
+        var reviewOptions = options
+        reviewOptions.style = .review
+        reviewOptions.pipeline = false
+        reviewOptions.draft = draft.lines
+        do {
+            return try await $promptOptions.withValue(reviewOptions) {
+                try await translateOnce(texts, to: language, apiKey: apiKey)
+            }
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return draft
+        }
+    }
+
+    /// 1 回訳す（使えるモデルを順に試す）
+    private static func translateOnce(_ texts: [String], to language: String, apiKey: String) async throws -> Translation {
+        var candidates = promptOptions.models ?? models
+        if promptOptions.models == nil, let discovered = UserDefaults.standard.string(forKey: discoveredModelKey) {
             if !candidates.contains(discovered) { candidates.append(discovered) }
         }
         #if DEBUG
@@ -240,9 +378,34 @@ enum LyricsTranslator {
                                   model: String, thinking: [String: Any]?) async throws -> Translation {
         let languageName = Locale(identifier: "en").localizedString(forIdentifier: language) ?? language
         let numbered = texts.enumerated().map { "\($0.offset + 1). \($0.element)" }.joined(separator: "\n")
-        let prompt = """
+        let options = promptOptions
+        let guidance: String
+        switch options.style {
+        case .standard:
+            guidance = """
+            - Translate line by line, using the whole song as context so the meaning, tone and wordplay come through naturally.
+            """
+        case .natural:
+            guidance = """
+            - Write it the way a professional lyric translator would for a music app: natural, everyday \(languageName) that a native speaker would actually say, not a word-for-word translation.
+            - Use the whole song as context, and keep the narrator's voice, pronouns and tone consistent from line to line.
+            - Prefer the natural phrasing over the literal one. It is fine to simplify wording (e.g. "the palm of your hand" can just be "your hand") or to use the passive or another construction if that sounds more natural.
+            - Let the emotion come through in the sentence endings and word choice, the way spoken \(languageName) does.
+            - Natural wording must not change the meaning. Translate idioms by what they mean in context (e.g. "leave it at that" means to stop there and say no more), and never turn a line into a different statement.
+            - Keep the meaning of each line. Do not add ideas, explanations or images that are not in the original, and do not drop meaning.
+            - Keep punctuation faithful to each line: only use quotation marks where the original line has them.
+            - Keep lines short and easy to read while the song plays. Leave out filler words that only exist for the melody.
+            """
+        case .review, .draftAndEdit:
+            guidance = ""
+        }
+        let songLine = options.song.map { "Song: \($0)\n" } ?? ""
+        let prompt = options.style == .draftAndEdit ? draftAndEditPrompt(texts, language: language,
+                                                                         languageName: languageName)
+            : options.style == .review ? reviewPrompt(texts, draft: options.draft ?? [], language: language,
+                                                      languageName: languageName) : """
         Translate these song lyrics into \(languageName) (\(language)).
-        - Translate line by line, using the whole song as context so the meaning, tone and wordplay come through naturally.
+        \(songLine)\(guidance)
         - Return a JSON array of exactly \(texts.count) strings, one per input line, in the same order.
         - If a line is already written in \(languageName), or is only sounds or vocalizations, return an empty string for it.
         - Return only the translation, with no line numbers, notes or romanization.
@@ -254,7 +417,12 @@ enum LyricsTranslator {
         var generationConfig: [String: Any] = [
             "maxOutputTokens": 8192,
             "responseMimeType": "application/json",
-            "responseSchema": ["type": "ARRAY", "items": ["type": "STRING"]],
+            "responseSchema": options.style == .draftAndEdit
+                ? ["type": "ARRAY", "items": ["type": "OBJECT",
+                                              "properties": ["draft": ["type": "STRING"], "final": ["type": "STRING"]],
+                                              "required": ["draft", "final"],
+                                              "propertyOrdering": ["draft", "final"]]]
+                : ["type": "ARRAY", "items": ["type": "STRING"]],
         ]
         if let thinking { generationConfig["thinkingConfig"] = thinking }
         let body: [String: Any] = [
@@ -264,7 +432,8 @@ enum LyricsTranslator {
         var request = URLRequest(url: URL(string:
             "https://generativelanguage.googleapis.com/v1beta/models/\(model):generateContent")!)
         request.httpMethod = "POST"
-        request.timeoutInterval = 90
+        // Flash が遅いときは早めに Flash-Lite に切り替える
+        request.timeoutInterval = 60
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue(apiKey, forHTTPHeaderField: "x-goog-api-key")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
@@ -309,9 +478,12 @@ enum LyricsTranslator {
         }
         let reply = try? JSONDecoder().decode(Reply.self, from: data)
         let text = reply?.candidates?.first?.content?.parts?.compactMap(\.text).joined() ?? ""
-        guard let json = text.data(using: .utf8),
-              let lines = try? JSONDecoder().decode([String].self, from: json),
-              lines.count == texts.count else { throw TranslationError.badResponse }
+        guard let json = text.data(using: .utf8) else { throw TranslationError.badResponse }
+        struct DraftAndEdit: Decodable { let draft: String?; let final: String? }
+        let decoded: [String]? = options.style == .draftAndEdit
+            ? (try? JSONDecoder().decode([DraftAndEdit].self, from: json))?.map { $0.final ?? "" }
+            : try? JSONDecoder().decode([String].self, from: json)
+        guard let lines = decoded, lines.count == texts.count else { throw TranslationError.badResponse }
         return Translation(lines: lines.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) },
                            model: reply?.modelVersion ?? model)
     }

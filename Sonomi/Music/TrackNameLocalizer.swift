@@ -39,6 +39,51 @@ actor TrackNameLocalizer {
     }
     private var albumCache: [String: AlbumTracks] = [:]
 
+    /// アーティストごとの全曲一覧（米国のストア、最大 200 曲）。
+    /// 米国のストアは、検索・アルバム一覧・アルバムの曲目に出てこない曲があっても、全曲一覧には入っていることが多い
+    /// （例：神聖かまってちゃんの「Kessen No Hi」は検索で 0 件、アルバム「Tsundere」の曲目も 0 曲だが、全曲一覧にはある）
+    private var artistSongsCache: [Int: [Song]] = [:]
+    /// アーティストごとの全曲一覧（端末の地域のストア・表記）
+    private var localArtistSongsCache: [Int: [Song]] = [:]
+
+    /// 曲名が日本語・アーティスト名がローマ字の曲を、アーティストの地域のストアでの全曲一覧から曲名と長さで探す
+    private func localArtistLookup(title: String, artist: String, album: String?, duration: Double) async -> Outcome {
+        guard takeRequestSlot() else { return .retryLater }
+        guard let found = await request("search", ["term": Self.primaryArtist(artist), "entity": "musicArtist",
+                                                   "limit": "5", "country": "us", "media": "music"])
+        else { return .retryLater }
+        guard let artistID = found.first(where: { $0.artistName.map { Self.sharesArtist($0, artist) } ?? false })?.artistId
+        else { return .notFound }
+        var songs = localArtistSongsCache[artistID]
+        if songs == nil {
+            guard takeRequestSlot() else { return .retryLater }
+            guard let list = await request("lookup", ["id": String(artistID), "entity": "song", "limit": "200",
+                                                      "country": Self.country,
+                                                      "lang": Self.prefersJapanese ? "ja_jp" : "en_us"])
+            else { return .retryLater }
+            songs = list.filter { $0.kind == "song" && $0.trackId != nil }
+            localArtistSongsCache[artistID] = songs
+        }
+        let wanted = Self.normalized(title)
+        let candidates = (songs ?? []).filter { song in
+            guard song.trackName.map(Self.normalized) == wanted else { return false }
+            guard duration > 0, let millis = song.trackTimeMillis else { return true }
+            return abs(Double(millis) / 1000 - duration) <= 3
+        }
+        let pick = candidates.first { Self.sameAlbum($0, album) } ?? candidates.first
+        return pick.map(Self.outcome) ?? .notFound
+    }
+
+    private func artistSongs(_ artistID: Int) async -> [Song]? {
+        if let cached = artistSongsCache[artistID] { return cached }
+        guard takeRequestSlot(),
+              let songs = await request("lookup", ["id": String(artistID), "entity": "song", "limit": "200",
+                                                   "country": "us"]) else { return nil }
+        let list = songs.filter { $0.kind == "song" && $0.trackId != nil }
+        artistSongsCache[artistID] = list
+        return list
+    }
+
     private static func albumKey(artist: String, album: String?) -> String? {
         guard let album, !normalized(album).isEmpty else { return nil }
         return normalized(primaryArtist(artist)) + "|" + normalized(album)
@@ -66,7 +111,12 @@ actor TrackNameLocalizer {
     /// 曲名を日本語表記にする必要があるか（端末の言語が日本語で、元の表記がすべて英数字のとき）
     static func needsLookup(title: String, artist: String) -> Bool {
         guard prefersJapanese, !title.isEmpty else { return false }
-        return (title + artist).unicodeScalars.allSatisfy(\.isASCII)
+        // 曲名とアーティスト名のどちらかが英数字だけなら調べる。Sonos は曲名だけ日本語で、
+        // アーティスト名はローマ字のことがある（例：「ロックンロールは鳴り止まないっ / Shinsei kamattechan」）
+        func isRomanized(_ text: String) -> Bool {
+            !text.isEmpty && text.unicodeScalars.allSatisfy(\.isASCII)
+        }
+        return isRomanized(title) || isRomanized(artist)
     }
 
     /// 端末の言語での曲名・アーティスト名。元の表記と同じなら nil
@@ -141,6 +191,11 @@ actor TrackNameLocalizer {
            let song = Self.track(in: tracks, title: title, duration: duration) {
             return Self.outcome(song)
         }
+        // 曲名がすでに端末の言語の表記（日本語）で、アーティスト名だけローマ字のとき：
+        // 米国のストアの曲名はローマ字なので照合できない。アーティストの、端末の地域のストアでの全曲一覧から探す
+        if songID == nil, !title.unicodeScalars.allSatisfy(\.isASCII) {
+            return await localArtistLookup(title: title, artist: artist, album: album, duration: duration)
+        }
         if songID == nil {
             guard takeRequestSlot() else { return .retryLater }
             let query = ["term": "\(title) \(Self.primaryArtist(artist))", "entity": "song", "limit": "15",
@@ -182,13 +237,28 @@ actor TrackNameLocalizer {
             }
         }
         guard let songID, takeRequestSlot() else { return .retryLater }
-        let query = ["id": songID, "country": Self.country, "lang": Self.prefersJapanese ? "ja_jp" : "en_us",
-                     "media": "music"]
+        // 同じ曲の別の版（同じアーティスト・同じ曲名）も一緒に引く。選んだ版が端末の地域のストアにないとき
+        // （例：「… (International Version)」）でも、別の版から地域の表記の曲名・アーティスト名が分かる
+        let alternates = usSong.map { chosen in
+            ((chosen.artistId.flatMap { artistSongsCache[$0] }) ?? [])
+                .filter { $0.trackId != chosen.trackId && $0.trackName.map(Self.normalized) == chosen.trackName.map(Self.normalized) }
+                .compactMap(\.trackId).prefix(4).map(String.init)
+        } ?? []
+        let query = ["id": ([songID] + alternates).joined(separator: ","), "country": Self.country,
+                     "lang": Self.prefersJapanese ? "ja_jp" : "en_us", "media": "music"]
         guard let results = await request("lookup", query) else { return .retryLater }
-        // 同じ曲でも、地域によってストアにない版がある（例：STAY のクリーン版は日本のストアにない）。
-        // そのときは米国のストアで見つけた情報を使う（曲名は Sonos と同じ英語表記、アートワークは高画質）
-        guard let found = results.first(where: { $0.kind == "song" }) ?? usSong else { return .notFound }
-        return Self.outcome(found)
+        let localSongs = results.filter { $0.kind == "song" }
+        if let found = localSongs.first(where: { $0.trackId.map(String.init) == songID }) {
+            return Self.outcome(found)
+        }
+        // 選んだ版が地域のストアにない：米国のストアの情報を使い（アートワークはその版のもの）、
+        // 名前だけは別の版の地域の表記を使う。別の版もなければ米国の表記のまま
+        guard let us = usSong else { return localSongs.first.map(Self.outcome) ?? .notFound }
+        guard let other = localSongs.first, let title = other.trackName, let artistName = other.artistName else {
+            return Self.outcome(us)
+        }
+        return .found(CatalogMatch(title: title, artist: artistName, album: us.collectionName,
+                                   artworkURL: Self.largeArtwork(us.artworkUrl100)))
     }
 
     private static func outcome(_ song: Song) -> Outcome {
@@ -261,6 +331,30 @@ actor TrackNameLocalizer {
             artistID = found?.first { $0.artistName.map { Self.sharesArtist($0, artist) } ?? false }?.artistId
         }
         guard let artistID else { return .notFound }
+
+        // まず全曲一覧から探す（アーティストごとに 1 回の問い合わせで、ほかの曲にも使い回せる）
+        var otherVersion: Song?
+        if let songs = await artistSongs(artistID) {
+            if let same = Self.bestMatch(in: songs, title: title, artist: artist, duration: duration, album: album) {
+                return .found(same, sameAlbum: true)
+            }
+            // 同じアルバムの版がなければ、別の版を候補に残し、アルバムの曲目でも探す
+            otherVersion = Self.bestMatch(in: songs, title: title, artist: artist, duration: duration)
+        }
+        switch await albumFallback(artistID: artistID, title: title, artist: artist, album: album, duration: duration) {
+        case .found(let song, let isSameAlbum):
+            if !isSameAlbum, let otherVersion { return .found(otherVersion, sameAlbum: false) }
+            return .found(song, sameAlbum: isSameAlbum)
+        case .notFound:
+            return otherVersion.map { .found($0, sameAlbum: false) } ?? .notFound
+        case .retryLater:
+            return otherVersion.map { .found($0, sameAlbum: false) } ?? .retryLater
+        }
+    }
+
+    /// アーティストのアルバム一覧から、Sonos が示すアルバム（なければアルバムをまとめて）の曲目を引いて探す
+    private func albumFallback(artistID: Int, title: String, artist: String, album: String?,
+                               duration: Double) async -> FallbackResult {
         guard takeRequestSlot() else { return .retryLater }
         guard let albums = await request("lookup", ["id": String(artistID), "entity": "album", "limit": "200",
                                                     "country": "us"])?.filter({ $0.collectionId != nil && $0.kind == nil })
@@ -334,6 +428,8 @@ actor TrackNameLocalizer {
     func removeAll() {
         cache.removeAll()
         albumCache.removeAll()
+        artistSongsCache.removeAll()
+        localArtistSongsCache.removeAll()
     }
 
     private func takeRequestSlot() -> Bool {

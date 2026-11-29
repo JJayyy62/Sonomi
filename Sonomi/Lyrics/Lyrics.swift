@@ -473,6 +473,8 @@ final class LyricsStore {
 
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var translationTask: Task<Void, Never>?
+    /// 次の翻訳だけ、保存した訳を使わない
+    @ObservationIgnored private var skipSavedTranslation = false
     /// 翻訳を付ける前の歌詞（設定を変えたときに付け直すため）
     @ObservationIgnored private var untranslatedLines: [LyricLine]?
     @ObservationIgnored private var cache: [String: (State, LyricsSource?)] = [:]
@@ -555,6 +557,20 @@ final class LyricsStore {
         translateIfNeeded()
     }
 
+    /// 保存した訳を使わずに、いまの曲をもう一度訳す（再生画面の「…」メニューから）
+    func retranslate() {
+        skipSavedTranslation = true
+        refreshTranslation()
+    }
+
+    /// 訳し直せる状態か（翻訳が表示されている、または失敗している）
+    var canRetranslate: Bool {
+        switch translationStatus {
+        case .translated, .failed: return true
+        case .none, .translating: return false
+        }
+    }
+
     /// 翻訳に失敗していたら、もう一度試す（歌詞の画面を開いたとき）
     func retryTranslationIfFailed() {
         if case .failed = translationStatus { refreshTranslation() }
@@ -573,9 +589,11 @@ final class LyricsStore {
 
         untranslatedLines = lines
         // 歌詞の本文も鍵に含める（歌詞が取り直されて変わったら訳し直す）
-        let cacheKey = "v2|\(language)|\(key)|\(texts.joined(separator: "\n"))"
+        let cacheKey = "v6|\(language)|\(key)|\(texts.joined(separator: "\n"))"
         translationTask = Task { [weak self] in
-            var translated = await LyricsDiskCache.shared.loadTranslation(cacheKey)
+            let useSaved = !(self?.skipSavedTranslation ?? false)
+            self?.skipSavedTranslation = false
+            var translated = useSaved ? await LyricsDiskCache.shared.loadTranslation(cacheKey) : nil
             if translated == nil {
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
                 self.translationStatus = .translating
