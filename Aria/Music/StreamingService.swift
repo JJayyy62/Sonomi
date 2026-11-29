@@ -233,3 +233,59 @@ enum ServiceLink {
         return detector?.firstMatch(in: text, range: range)?.url
     }
 }
+
+// MARK: - Link preview
+
+/// 共有リンクの曲・アルバム・プレイリストの名前とジャケット写真（「リンクから再生」の確認表示に使う）
+struct LinkPreview: Equatable, Sendable {
+    var title: String
+    var artworkURL: URL?
+
+    /// - Spotify：公開されている oEmbed（ログイン不要）から名前と画像を取る
+    /// - Apple Music：共有ページの meta タグ（apple:title と og:image）から取る。og:image は横長に切り抜かれているので、
+    ///   Apple の画像サーバーの指定を正方形（600×600 の中央切り抜き）に変える
+    static func load(for url: URL, service: StreamingService) async -> LinkPreview? {
+        switch service {
+        case .spotify: return await spotify(url)
+        case .appleMusic: return await appleMusic(url)
+        }
+    }
+
+    private static func spotify(_ url: URL) async -> LinkPreview? {
+        var components = URLComponents(string: "https://open.spotify.com/oembed")!
+        components.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)]
+        guard let endpoint = components.url,
+              let (data, response) = try? await URLSession.shared.data(from: endpoint),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        struct OEmbed: Decodable { let title: String?; let thumbnail_url: String? }
+        guard let embed = try? JSONDecoder().decode(OEmbed.self, from: data), let title = embed.title else { return nil }
+        return LinkPreview(title: title, artworkURL: embed.thumbnail_url.flatMap(URL.init(string:)))
+    }
+
+    private static func appleMusic(_ url: URL) async -> LinkPreview? {
+        var request = URLRequest(url: url)
+        request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let html = String(decoding: data, as: UTF8.self)
+        guard let title = meta(in: html, attribute: "name", key: "apple:title") else { return nil }
+        let artwork = meta(in: html, attribute: "property", key: "og:image").flatMap { image -> URL? in
+            // 例: …/xxx.jpg/1200x630wp-60.jpg → …/xxx.jpg/600x600cc.jpg
+            let base = image.components(separatedBy: "?")[0]
+            guard let slash = base.range(of: "/", options: .backwards) else { return URL(string: image) }
+            return URL(string: base[..<slash.lowerBound] + "/600x600cc.jpg")
+        }
+        return LinkPreview(title: title, artworkURL: artwork)
+    }
+
+    private static func meta(in html: String, attribute: String, key: String) -> String? {
+        guard let start = html.range(of: "<meta \(attribute)=\"\(key)\" content=\"") else { return nil }
+        let rest = html[start.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let value = String(rest[..<end])
+            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
+        return value.isEmpty ? nil : value
+    }
+}

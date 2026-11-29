@@ -28,6 +28,8 @@ struct RootView: View {
     @Namespace private var playerTransition
     #if DEBUG
     @State private var lyricsPreview = LyricsPreviewRequest.fromLaunchArguments
+    /// 開発用：起動引数 -AriaLinkSheet <リンク> で「リンクから再生」をそのリンク入りで開く
+    @State private var linkSheetText = UserDefaults.standard.string(forKey: "AriaLinkSheet")
     #endif
 
     /// スクロールの下端に足す余白。ドック（ミニプレーヤー 60 + 間 8 + タブ 54 + 下の余白 4 = 126pt）が
@@ -55,6 +57,9 @@ struct RootView: View {
         }
         #if DEBUG
         .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0) }
+        .sheet(isPresented: Binding(get: { linkSheetText != nil }, set: { if !$0 { linkSheetText = nil } })) {
+            LinkPlaySheet(initialText: linkSheetText ?? "").presentationDetents([.large])
+        }
         #endif
         .sonosToast()
         // つまみ（2本指の回転）で音量を変えている間は、指の下のボタンが押されないようにする

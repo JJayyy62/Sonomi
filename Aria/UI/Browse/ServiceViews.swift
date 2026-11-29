@@ -365,11 +365,25 @@ struct LinkPlaySheet: View {
     @Environment(SonosStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     var preferred: StreamingService?
+    /// 最初から入れておくリンク
+    var initialText = ""
 
     @State private var text = ""
-    @State private var title = ""
+    @State private var preview: LinkPreview?
+    @State private var loadingPreview = false
 
     private var parsed: ServiceContent? { ServiceLink.parse(text) }
+
+    /// リンクの URL（spotify:track:… の形式は open.spotify.com の URL に直す）
+    private var linkURL: URL? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let url = URL(string: trimmed), url.host != nil { return url }
+        if let parsed, parsed.service == .spotify {
+            return URL(string: "https://open.spotify.com/\(parsed.kind.rawValue)/\(parsed.id)")
+        }
+        return trimmed.components(separatedBy: .whitespacesAndNewlines)
+            .first { $0.hasPrefix("http") }.flatMap(URL.init(string:))
+    }
 
     var body: some View {
         NavigationStack {
@@ -403,12 +417,23 @@ struct LinkPlaySheet: View {
                 }
                 if let parsed {
                     Section("再生する内容") {
-                        HStack {
-                            ServiceTag(service: parsed.service, size: 11)
-                            Spacer()
-                            Text(kindLabel(parsed.kind)).foregroundStyle(Theme.textSecondary)
+                        // ジャケット写真と名前
+                        VStack(spacing: 10) {
+                            ArtworkView(url: preview?.artworkURL, cornerRadius: 12, seed: preview?.title ?? parsed.id)
+                                .frame(width: 180, height: 180)
+                                .overlay { if loadingPreview && preview == nil { ProgressView() } }
+                                .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+                            Text(preview?.title ?? (loadingPreview ? "読み込み中…" : "名前を取得できませんでした"))
+                                .font(.headline)
+                                .multilineTextAlignment(.center)
+                                .foregroundStyle(preview == nil ? Theme.textSecondary : .white)
+                            HStack(spacing: 8) {
+                                ServiceTag(service: parsed.service, size: 11)
+                                Text(kindLabel(parsed.kind)).font(.caption).foregroundStyle(Theme.textSecondary)
+                            }
                         }
-                        TextField("名前（任意・キューに表示されます）", text: $title)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
                         Button {
                             store.play(content(parsed))
                             dismiss()
@@ -438,10 +463,12 @@ struct LinkPlaySheet: View {
                 ToolbarItem(placement: .cancellationAction) { Button("閉じる") { dismiss() } }
             }
             .onAppear {
+                if text.isEmpty, !initialText.isEmpty { text = initialText }
                 if text.isEmpty, let string = UIPasteboard.general.string, ServiceLink.parse(string) != nil {
                     text = string
                 }
             }
+            .task(id: parsed.map { "\($0.service.rawValue)|\($0.kind.rawValue)|\($0.id)" }) { await loadPreview() }
         }
     }
 
@@ -461,10 +488,20 @@ struct LinkPlaySheet: View {
         }
     }
 
+    private func loadPreview() async {
+        preview = nil
+        guard let parsed, let url = linkURL else { return }
+        loadingPreview = true
+        let loaded = await LinkPreview.load(for: url, service: parsed.service)
+        guard !Task.isCancelled else { return }
+        loadingPreview = false
+        preview = loaded
+    }
+
+    /// 再生する内容。名前が取れていれば、それを項目の名前として Sonos に渡す（取れなければサービス名のまま）
     private func content(_ parsed: ServiceContent) -> ServiceContent {
         var content = parsed
-        let name = title.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty { content.title = name }
+        if let name = preview?.title, !name.isEmpty { content.title = name }
         return content
     }
 }

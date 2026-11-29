@@ -289,7 +289,7 @@ struct KaraokeRenderer: TextRenderer {
     private static let liftHeight: CGFloat = 2
     private static let liftDuration: Double = 1.0
     /// 歌い始めの何秒前から浮き始めるか
-    private static let liftLead: Double = 0.3
+    private static let liftLead: Double = 0.1
 
     /// 歌い始めてからの時間に対する浮き上がりの高さ（なめらかな S 字の曲線）
     static func lift(sinceStart elapsed: Double) -> CGFloat {
