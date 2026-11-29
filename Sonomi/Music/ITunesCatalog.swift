@@ -26,7 +26,7 @@ enum ITunesCatalog {
             tracks: songItems.compactMap(\.track),
             albums: albumItems.compactMap(\.album),
             playlists: [],
-            artists: artistItems.compactMap(\.artist))
+            artists: await localizedArtists(artistItems.compactMap(\.artist), from: songItems + albumItems))
 
         // この検索は Explicit（E マーク）の曲・アルバムを返さない。アーティストのアルバム一覧と曲目には含まれるので、
         // 検索に出てきた上位のアーティストについて、検索語に合う Explicit の曲・アルバムを足す
@@ -38,6 +38,54 @@ enum ITunesCatalog {
         result.tracks = explicit.tracks.filter { !knownTracks.contains($0.serviceID) } + result.tracks
         result.albums = explicit.albums.filter { !knownAlbums.contains($0.serviceID) } + result.albums
         return result
+    }
+
+    /// アーティスト名を、端末の言語（日本語）の表記にする。
+    ///
+    /// Apple のカタログでは、日本のアーティストでもアーティスト自体の名前はローマ字で登録されていることがある
+    /// （例：神聖かまってちゃん は日本のストアでも "Shinsei Kamattechan"）。一方、そのアーティストの曲やアルバムに付いている
+    /// アーティスト名は日本語になっているので、そちらの表記を使う。
+    /// - 同じ検索結果の曲・アルバムから、そのアーティストの名前で一番多いものを使う（共演名に引っぱられないため）
+    /// - 検索結果に曲・アルバムがないアーティストは、曲を数曲だけまとめて引いて調べる
+    /// - ローマ字（英数字だけ）の名前を、日本語を含む名前に置き換えるときだけ変える（英語の正式名を勝手に変えないため）
+    private static func localizedArtists(_ artists: [CatalogArtist], from items: [Item]) async -> [CatalogArtist] {
+        guard language == "ja_jp" else { return artists }
+        let needsName = artists.filter { $0.name.unicodeScalars.allSatisfy(\.isASCII) }
+        guard !needsName.isEmpty else { return artists }
+
+        var namesByArtist: [String: [String]] = [:]
+        func collect(_ items: [Item]) {
+            for item in items {
+                guard let id = item.artistId, let name = item.artistName else { continue }
+                namesByArtist[String(id), default: []].append(name)
+            }
+        }
+        collect(items)
+        let missing = needsName.map(\.serviceID).filter { namesByArtist[$0] == nil }
+        if !missing.isEmpty,
+           let songs = try? await request("lookup", ["id": missing.prefix(10).joined(separator: ","),
+                                                     "entity": "song", "limit": "5"]) {
+            collect(songs.filter { $0.wrapperType == "track" })
+        }
+
+        return artists.map { artist in
+            guard artist.name.unicodeScalars.allSatisfy(\.isASCII),
+                  let names = namesByArtist[artist.serviceID] else { return artist }
+            // 共演の表記（「A & B」「A×B」「feat.」など）は除き、単独の名前だけから選ぶ
+            var counts: [String: Int] = [:]
+            for name in names where !isCollaboration(name) { counts[name, default: 0] += 1 }
+            guard let best = counts.max(by: { $0.value < $1.value || ($0.value == $1.value && $0.key.count > $1.key.count) })?.key,
+                  !best.unicodeScalars.allSatisfy(\.isASCII) else { return artist }
+            var localized = artist
+            localized.name = best
+            return localized
+        }
+    }
+
+    private static func isCollaboration(_ name: String) -> Bool {
+        let lowered = name.lowercased()
+        return [" & ", "×", " x ", "feat", "ft.", ", ", "、", " / ", "+", " and ", " with "]
+            .contains { lowered.contains($0) }
     }
 
     /// Explicit の曲を探すアーティスト（最大 3 人）。
