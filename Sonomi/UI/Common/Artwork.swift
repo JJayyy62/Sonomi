@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import UIKit
 
@@ -17,14 +18,21 @@ actor ImageLoader {
 
     func removeAll() {
         cache.removeAllObjects()
+        ArtworkDiskCache.removeAll()
     }
 
     func image(for url: URL) async -> UIImage? {
         if let cached = cache.object(forKey: url as NSURL) { return cached }
         if let task = inflight[url] { return await task.value }
-        let task = Task<UIImage?, Never> {
-            guard let result = try? await URLSession.shared.data(from: url),
-                  let image = UIImage(data: result.0) else { return nil }
+        // ファイルの読み書きと画像の展開で ImageLoader を止めないよう、別のタスクで行う
+        let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
+            if let data = ArtworkDiskCache.load(url), let image = UIImage(data: data) {
+                return await image.byPreparingForDisplay() ?? image
+            }
+            guard let (data, response) = try? await URLSession.shared.data(from: url),
+                  (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
+                  let image = UIImage(data: data) else { return nil }
+            ArtworkDiskCache.save(data, for: url)
             return await image.byPreparingForDisplay() ?? image
         }
         inflight[url] = task
@@ -35,6 +43,89 @@ actor ImageLoader {
             cache.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
         }
         return image
+    }
+}
+
+// MARK: - Disk cache
+
+/// アートワークを端末（Library/Caches/Artwork）に保存して、アプリを開き直しても通信せずに表示する。
+///
+/// - 保存するのは https の画像だけ。Sonos スピーカーが返す http の画像（/getaa）は、
+///   同じ URL でも曲によって中身が変わることがあるので保存しない
+/// - 30 日で期限切れにする（URL が同じまま画像が差し替わることへの備え）
+/// - 合計 200MB を超えたら、最後に使った日時が古いものから 150MB まで消す
+/// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
+enum ArtworkDiskCache {
+    private static let lifetime: TimeInterval = 30 * 24 * 60 * 60
+    private static let maxBytes = 200 * 1024 * 1024
+    private static let trimmedBytes = 150 * 1024 * 1024
+    /// 何回保存するごとに合計サイズを確かめるか
+    private static let trimInterval = 25
+    nonisolated(unsafe) private static var savesSinceTrim = 0
+    private static let lock = NSLock()
+
+    static let directory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        return base.appendingPathComponent("Artwork", isDirectory: true)
+    }()
+
+    private static func fileURL(for url: URL) -> URL? {
+        guard url.scheme == "https" else { return nil }
+        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
+        return directory.appendingPathComponent(hash)
+    }
+
+    static func load(_ url: URL) -> Data? {
+        guard let file = fileURL(for: url),
+              let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate else { return nil }
+        guard Date().timeIntervalSince(created) < lifetime else {
+            try? FileManager.default.removeItem(at: file)
+            return nil
+        }
+        guard let data = try? Data(contentsOf: file) else { return nil }
+        // 最後に使った日時（古いものから消すときの順番に使う）
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        return data
+    }
+
+    static func save(_ data: Data, for url: URL) {
+        guard let file = fileURL(for: url) else { return }
+        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try? data.write(to: file, options: .atomic)
+        lock.lock()
+        savesSinceTrim += 1
+        let shouldTrim = savesSinceTrim >= trimInterval
+        if shouldTrim { savesSinceTrim = 0 }
+        lock.unlock()
+        if shouldTrim { trim() }
+    }
+
+    /// 合計が上限を超えていたら、最後に使った日時が古いものから消す
+    static func trim() {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+        else { return }
+        var entries = files.compactMap { file -> (url: URL, size: Int, used: Date)? in
+            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
+            return (file, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
+        }
+        var total = entries.reduce(0) { $0 + $1.size }
+        guard total > maxBytes else { return }
+        entries.sort { $0.used < $1.used }
+        for entry in entries where total > trimmedBytes {
+            try? FileManager.default.removeItem(at: entry.url)
+            total -= entry.size
+        }
+    }
+
+    /// 保存してある画像の合計サイズ（バイト）
+    static func usage() -> Int {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+    }
+
+    static func removeAll() {
+        try? FileManager.default.removeItem(at: directory)
     }
 }
 
