@@ -223,7 +223,7 @@ final class LyricsStore {
     private(set) var translationStatus: TranslationStatus = .none
     /// 常にかける基準の補正（秒）。Sonos の再生位置の取得遅れを見込んで歌詞を少し早めに進める。
     /// 画面に出す補正値はこれを 0.0 として表す
-    static let baseOffset = 0.6
+    static let baseOffset = 0.4
 
     /// 利用者が設定する補正（秒、基準からの差）。プラスで歌詞が早く進む
     private(set) var offset: Double = LyricsStore.loadOffset()
