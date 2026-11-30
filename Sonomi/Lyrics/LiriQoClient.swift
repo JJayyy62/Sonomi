@@ -23,8 +23,8 @@ enum LiriQoClient {
         let upstreamProvider: String?
         let syncLevel: String?
         let duration: Double?
-        let plain: String?
-        let timed: [TimedLine]?
+        var plain: String?
+        var timed: [TimedLine]?
     }
 
     struct TimedLine: Decodable {
@@ -64,7 +64,8 @@ enum LiriQoClient {
             default: return .failed
             }
             let body = try JSONDecoder().decode(Response.self, from: data)
-            guard body.error == nil, let track = pickBest(body.tracks ?? [], duration: duration) else { return .notFound }
+            let tracks = (body.tracks ?? []).map { cleaned($0, title: title) }
+            guard body.error == nil, let track = pickBest(tracks, duration: duration) else { return .notFound }
             return state(from: track)
         } catch is CancellationError {
             return .idle
@@ -73,7 +74,10 @@ enum LiriQoClient {
         }
     }
 
-    /// 単語単位 > 行単位 > 時刻なし の順に、曲の長さが合う候補を選ぶ
+    private static let appleMusic = "apple_music_liriqo"
+
+    /// 曲の長さが合う候補から選ぶ。Apple Music の時刻付きの歌詞を最優先し、
+    /// なければ 単語単位 > 行単位 > 時刻なし の順
     static func pickBest(_ tracks: [Track], duration: Double) -> Track? {
         func rank(_ track: Track) -> Int {
             switch track.syncLevel {
@@ -83,16 +87,88 @@ enum LiriQoClient {
             default: return 0
             }
         }
-        let usable = tracks.filter { track in
+        var usable = tracks.filter { track in
             guard rank(track) > 0 else { return false }
             guard duration > 0, let d = track.duration, d > 0 else { return true }
             return abs(d - duration) <= 10
         }
-        // 同じ順位なら API が並べた順（品質順）を保つ
+        // ほかの候補がほぼ中国語でないのに、ほとんどの行が中国語だけの候補は、
+        // 中国語訳か、中国語のカバーなどの別の曲（例：Lemon → 「Lemon·柠檬气息」）とみなして外す
+        if usable.contains(where: { chineseRatio($0) < 0.1 }) {
+            usable.removeAll { chineseRatio($0) > 0.3 }
+        }
+        // Apple Music の時刻付きの歌詞があれば、ほかの取得元に単語単位があっても優先する
+        // （PetitLyrics などは利用者の投稿で、聞き取りの誤りがあることがある）
+        if let apple = usable.first(where: { $0.provider == appleMusic && rank($0) >= 2 }) { return apple }
+        // それ以外は、同じ順位なら API が並べた順（品質順）を保つ
         return usable.enumerated().max { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
             return ra != rb ? ra < rb : a.offset > b.offset
         }?.element
+    }
+
+    // MARK: 中国語の混入を取り除く
+
+    /// 中国の配信サービス（Kuwo・NetEase・QQ Music など）の歌詞に入っている、歌詞ではない行を取り除く
+    /// - 中国語訳の行：Kuwo は原文の行のあいだに、長さ 0 の訳の行を挟む
+    /// - クレジットの行：「词：…」「编曲: …」「Lyrics by：…」など
+    /// - 見出しの行：先頭の「曲名 - アーティスト」、「以下歌词翻译由…提供」
+    static func cleaned(_ track: Track, title: String) -> Track {
+        var track = track
+        if var timed = track.timed {
+            let wordSynced = timed.contains { $0.words?.isEmpty == false }
+            timed.removeAll { line in
+                (wordSynced && line.words?.isEmpty != false && line.end.map { $0 <= line.start } ?? false)
+                    || isNonLyric(line.text)
+            }
+            if let first = timed.first, isHeading(first.text, title: title) { timed.removeFirst() }
+            track.timed = timed
+        }
+        if let plain = track.plain {
+            var lines = plain.components(separatedBy: .newlines).filter { !isNonLyric($0) }
+            if let first = lines.first(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }),
+               isHeading(first, title: title), let index = lines.firstIndex(of: first) {
+                lines.remove(at: index)
+            }
+            track.plain = lines.joined(separator: "\n")
+        }
+        return track
+    }
+
+    private static let creditPattern = try! NSRegularExpression(pattern:
+        #"^\s*(作?词|作?曲|词曲|编曲|編曲|作詞|作曲|監製|监制|制作人?|製作|出品|发行|混音|混缩|母带|和声|吉他|贝斯|鼓|键盘|弦乐|录音|配唱|OP|SP|Lyrics|Lyricist|Written|Words|Music|Composed|Composer|Arranged|Arranger|Produced|Producer|Mixed|Mastered|Recorded)[^：:\n]{0,15}[：:]"#,
+        options: [.caseInsensitive])
+
+    /// クレジットや翻訳者の表記など、歌詞ではない行か
+    static func isNonLyric(_ text: String) -> Bool {
+        let range = NSRange(text.startIndex..., in: text)
+        if creditPattern.firstMatch(in: text, range: range) != nil { return true }
+        return text.contains("翻译") && text.contains("提供")
+    }
+
+    /// 先頭の「曲名 - アーティスト」の行か
+    private static func isHeading(_ text: String, title: String) -> Bool {
+        guard text.contains(" - ") else { return false }
+        let fold: (String) -> String = {
+            $0.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        let head = fold(text), song = fold(LyricsQuery.clean(title))
+        return !song.isEmpty && head.contains(song)
+    }
+
+    /// 漢字だけで、かなを含まない（中国語とみられる）行の割合
+    static func chineseRatio(_ track: Track) -> Double {
+        let texts = track.timed.map { $0.map(\.text) } ?? track.plain?.components(separatedBy: .newlines) ?? []
+        let lines = texts.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        guard !lines.isEmpty else { return 0 }
+        let chinese = lines.filter { text in
+            let scalars = text.unicodeScalars
+            let hasHan = scalars.contains { (0x4E00...0x9FFF).contains($0.value) || (0x3400...0x4DBF).contains($0.value) }
+            let hasKana = scalars.contains { (0x3040...0x30FF).contains($0.value) }
+            let latin = scalars.filter { $0.properties.isAlphabetic && $0.isASCII }.count
+            return hasHan && !hasKana && latin < 3
+        }
+        return Double(chinese.count) / Double(lines.count)
     }
 
     private static func hasWords(_ track: Track) -> Bool {
