@@ -9,9 +9,10 @@ import Foundation
 /// 1. User-Agent にアプリ名・リンク・連絡先メールを入れる（`userAgent`）
 /// 2. 歌詞を表示する場所で lrc.red をクレジットしてリンクする（歌詞の下の「歌詞提供」）
 enum LrcRedClient {
-    // TODO: 公開前に、実際のアプリのページと連絡先メールに差し替える（lrc.red の利用規約で必須）
-    static let contactURL = "https://example.com/sonomi"
-    static let contactEmail = "contact@example.com"
+    /// lrc.red の利用規約で必須の、アプリのページと連絡先
+    static let contactURL = "https://github.com/JJayyy62/Sonomi"
+    /// 公開リポジトリから収集されてスパムが届かないよう、ソースでは分けて書いて実行時につなぐ
+    static let contactEmail = ["jayyywork0602", "gmail.com"].joined(separator: "@")
     static let userAgent = "Sonomi/1.0 (Sonos music player for iOS; +\(contactURL); \(contactEmail))"
 
     private static let base = "https://lrc.red"
