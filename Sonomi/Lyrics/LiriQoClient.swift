@@ -24,22 +24,22 @@ enum LiriQoClient {
         let syncLevel: String?
         let duration: Double?
         let plain: String?
-        let timed: [TimedLine]?
+        var timed: [TimedLine]?
     }
 
     struct TimedLine: Decodable {
         let text: String
-        let start: Double
-        let end: Double?
-        let words: [Word]?
+        var start: Double
+        var end: Double?
+        var words: [Word]?
         let agent: String?
         let isInstrumental: Bool?
     }
 
     struct Word: Decodable {
         let text: String
-        let start: Double
-        let end: Double
+        var start: Double
+        var end: Double
     }
 
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> LyricsStore.State {
@@ -64,13 +64,67 @@ enum LiriQoClient {
             default: return .failed
             }
             let body = try JSONDecoder().decode(Response.self, from: data)
-            guard body.error == nil, let track = pickBest(body.tracks ?? [], duration: duration) else { return .notFound }
-            return state(from: track)
+            let tracks = body.tracks ?? []
+            guard body.error == nil, let track = pickBest(tracks, duration: duration) else { return .notFound }
+            return state(from: aligned(track, among: tracks))
         } catch is CancellationError {
             return .idle
         } catch {
             return .failed
         }
+    }
+
+    // MARK: タイミングの補正
+
+    /// Apple Music 以外の取得元の歌詞は、曲によって 0.1〜0.9 秒ほど遅れていたり早かったりする
+    /// （同じ取得元でも曲ごとにずれ方が違う）。アプリの補正（`LyricsStore.baseOffset`）は、
+    /// Apple Music（lrc.red も同じ）のタイミングに合わせてあるので、
+    /// 候補に Apple Music の歌詞があれば、同じ文の行どうしの時刻の差を測って、選んだ歌詞をそれに合わせてずらす
+    static func aligned(_ track: Track, among tracks: [Track]) -> Track {
+        guard track.provider != "apple_music_liriqo", let timed = track.timed, !timed.isEmpty,
+              let apple = tracks.first(where: { $0.provider == "apple_music_liriqo" && !($0.timed ?? []).isEmpty }),
+              let shift = offset(of: timed, from: apple.timed ?? []) else { return track }
+        var track = track
+        track.timed = timed.map { line in
+            var line = line
+            line.start += shift
+            line.end = line.end.map { $0 + shift }
+            line.words = line.words?.map { word in
+                var word = word
+                word.start += shift
+                word.end += shift
+                return word
+            }
+            return line
+        }
+        return track
+    }
+
+    /// `lines` を `reference` に合わせるために足す時間（ミリ秒）。
+    /// 同じ文の行（それぞれ最初に出てくるもの）の時刻の差の中央値。
+    /// 差がばらばら（別の録音や取り違え）、または 0.1 秒未満のときは nil
+    static func offset(of lines: [TimedLine], from reference: [TimedLine]) -> Double? {
+        func key(_ text: String) -> String {
+            text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        var referenceStart: [String: Double] = [:]
+        for line in reference where !key(line.text).isEmpty && referenceStart[key(line.text)] == nil {
+            referenceStart[key(line.text)] = line.start
+        }
+        var seen = Set<String>()
+        var differences: [Double] = []
+        for line in lines {
+            let k = key(line.text)
+            guard !k.isEmpty, seen.insert(k).inserted, let start = referenceStart[k] else { continue }
+            differences.append(start - line.start)
+        }
+        guard differences.count >= 5 else { return nil }
+        let sorted = differences.sorted()
+        let median = sorted[sorted.count / 2]
+        // 7 割以上の行が中央値から 0.5 秒以内に収まるときだけ、全体がそれだけずれているとみなす
+        let consistent = differences.filter { abs($0 - median) <= 500 }.count
+        guard Double(consistent) >= Double(differences.count) * 0.7, abs(median) >= 100 else { return nil }
+        return median
     }
 
     /// 単語単位 > 行単位 > 時刻なし の順に、曲の長さが合う候補を選ぶ
