@@ -83,6 +83,7 @@ enum LiriQoClient {
     static func aligned(_ track: Track, among tracks: [Track]) -> Track {
         guard track.provider != "apple_music_liriqo", let timed = track.timed, !timed.isEmpty,
               let apple = tracks.first(where: { $0.provider == "apple_music_liriqo" && !($0.timed ?? []).isEmpty }),
+              isSameSong(apple, as: tracks),
               let shift = offset(of: timed, from: apple.timed ?? []) else { return track }
         var track = track
         track.timed = timed.map { line in
@@ -127,7 +128,14 @@ enum LiriQoClient {
         return median
     }
 
-    /// 単語単位 > 行単位 > 時刻なし の順に、曲の長さが合う候補を選ぶ
+    /// 優先する取得元（前ほど優先）。時刻付きの歌詞があれば、ほかの取得元に単語単位があってもこちらを使う
+    private static let preferredProviders = ["apple_music_liriqo", "petitlyrics"]
+
+    /// 曲の長さが合う候補から選ぶ。
+    /// 1. Apple Music の時刻付きの歌詞（行単位でも）
+    /// 2. PetitLyrics の時刻付きの歌詞
+    ///    （1・2 とも、ほかの候補と歌詞が食い違う〈別の曲に当たった〉ときは使わない）
+    /// 3. それ以外は 単語単位 > 行単位 > 時刻なし の順（同じなら API が並べた順）
     static func pickBest(_ tracks: [Track], duration: Double) -> Track? {
         func rank(_ track: Track) -> Int {
             switch track.syncLevel {
@@ -142,11 +150,35 @@ enum LiriQoClient {
             guard duration > 0, let d = track.duration, d > 0 else { return true }
             return abs(d - duration) <= 10
         }
+        for provider in preferredProviders {
+            if let track = usable.first(where: { $0.provider == provider && rank($0) >= 2 && !($0.timed ?? []).isEmpty }),
+               isSameSong(track, as: usable) {
+                return track
+            }
+        }
         // 同じ順位なら API が並べた順（品質順）を保つ
         return usable.enumerated().max { a, b in
             let (ra, rb) = (rank(a.element), rank(b.element))
             return ra != rb ? ra < rb : a.offset > b.offset
         }?.element
+    }
+
+    /// 優先する取得元の候補が、ほかの候補と同じ曲の歌詞か。
+    /// LiriQo は別の曲に当たることがある（例：Lemon で Apple Music の候補が中国語のカバー「Lemon·柠檬气息」）。
+    /// ほかの候補のどれとも歌詞がほとんど重ならなければ別の曲とみなす。比べる候補が無ければ同じ曲とみなす
+    static func isSameSong(_ track: Track, as candidates: [Track]) -> Bool {
+        let profile = LyricsSimilarity.Profile(lines(of: track))
+        let others = candidates.filter { $0.provider != track.provider }
+            .map { LyricsSimilarity.Profile(lines(of: $0)) }
+            .filter { !$0.pairs.isEmpty }
+        guard !others.isEmpty else { return true }
+        return others.contains { profile.similarity(to: $0) >= 0.5 }
+    }
+
+    /// 候補の歌詞の行（時刻付きの行、なければ時刻なしの歌詞）
+    private static func lines(of track: Track) -> [String] {
+        if let timed = track.timed, !timed.isEmpty { return timed.map(\.text) }
+        return track.plain?.components(separatedBy: .newlines) ?? []
     }
 
     private static func hasWords(_ track: Track) -> Bool {
@@ -244,6 +276,37 @@ enum LiriQoClient {
                 cursor = text.index(cursor, offsetBy: gap.count)
             }
             return LyricWord(start: word.start / 1000, end: word.end / 1000, text: piece)
+        }
+    }
+}
+
+/// 歌詞どうしがどれだけ同じかを測る（別の曲に当たっていないかを確かめるため）。
+/// 大文字小文字・全角半角・繁体字と簡体字・記号や空白の違いは無視し、行の中の 2 文字ずつの組の
+/// 重なり（Dice 係数、同じ組は 1 回と数える）で比べる。行の順番や分け方が違っても、同じ歌詞なら 1 に近くなる
+enum LyricsSimilarity {
+    struct Profile {
+        let pairs: Set<String>
+
+        init(_ lines: [String]) {
+            var pairs = Set<String>()
+            let separators = CharacterSet(charactersIn: "()（）[]【】「」,，、")
+            for line in lines {
+                var text = line.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: nil)
+                text = text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+                for part in text.components(separatedBy: separators) {
+                    let characters = Array(part.filter { $0.isLetter || $0.isNumber })
+                    guard characters.count >= 2 else { continue }
+                    for index in 0..<(characters.count - 1) {
+                        pairs.insert(String([characters[index], characters[index + 1]]))
+                    }
+                }
+            }
+            self.pairs = pairs
+        }
+
+        func similarity(to other: Profile) -> Double {
+            guard !pairs.isEmpty, !other.pairs.isEmpty else { return 0 }
+            return 2 * Double(pairs.intersection(other.pairs).count) / Double(pairs.count + other.pairs.count)
         }
     }
 }
