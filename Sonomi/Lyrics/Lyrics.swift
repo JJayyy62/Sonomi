@@ -29,10 +29,12 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     var side: Side
     /// 翻訳（Apple Music のように原文の下に小さく出す）
     var translation: String?
+    /// 取得元の歌詞に付いていた翻訳の言語（lrc.red の TTML の "en-US" など）。分からなければ nil
+    var translationLanguage: String?
 
     init(id: Int, time: Double, text: String, endTime: Double? = nil, words: [LyricWord] = [],
          background: [LyricWord] = [], backgroundText: String = "", side: Side = .leading,
-         translation: String? = nil) {
+         translation: String? = nil, translationLanguage: String? = nil) {
         self.id = id
         self.time = time
         self.text = text
@@ -42,6 +44,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         self.backgroundText = backgroundText
         self.side = side
         self.translation = translation
+        self.translationLanguage = translationLanguage
     }
 
     /// 「原文^翻訳」のように1行に続けて入っている翻訳を、原文と翻訳に分ける。
@@ -66,7 +69,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         }
         var line = LyricLine(id: id, time: time, text: original, endTime: endTime, words: keptWords,
                              background: background, backgroundText: backgroundText, side: side,
-                             translation: translation)
+                             translation: translation, translationLanguage: translationLanguage)
         if line.translation == nil, !inline.isEmpty { line.translation = inline }
         return line
     }
@@ -107,7 +110,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         return result.enumerated().map { offset, line in
             LyricLine(id: offset, time: line.time, text: line.text, endTime: line.endTime, words: line.words,
                       background: line.background, backgroundText: line.backgroundText, side: line.side,
-                      translation: line.translation)
+                      translation: line.translation, translationLanguage: line.translationLanguage)
         }
     }
 }
@@ -259,9 +262,9 @@ final class LyricsStore {
     }
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
-    /// （v3-new: lrc.red・LiriQo だけで探すようにしたので、以前の取得元で保存した歌詞は使わない）
+    /// （v4: 取得元の翻訳に言語を記録するようにしたので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v3-new|\(key)"
+        "v4|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
@@ -303,11 +306,33 @@ final class LyricsStore {
         }
     }
 
+    /// 取得したままの時間同期の歌詞（取得元の翻訳を含む）。翻訳の設定を変えたときに付け直すため
+    @ObservationIgnored private var fetchedLines: [LyricLine]?
+
     /// 歌詞を表示し、必要なら翻訳を始める
     private func show(_ newState: State, source: LyricsSource?) {
-        state = newState
+        if case .synced(let lines) = newState {
+            fetchedLines = lines
+            state = .synced(Self.keepingTargetTranslations(lines))
+        } else {
+            fetchedLines = nil
+            state = newState
+        }
         self.source = source
         translateIfNeeded()
+    }
+
+    /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
+    /// 外した曲は、翻訳がオンなら Gemini で翻訳先の言語に訳す
+    private static func keepingTargetTranslations(_ lines: [LyricLine]) -> [LyricLine] {
+        let target = LyricsTranslator.targetLanguage
+        return lines.map { line in
+            guard let language = line.translationLanguage,
+                  !LyricsTranslator.isSameLanguage(language, target) else { return line }
+            var line = line
+            line.translation = nil
+            return line
+        }
     }
 
     private func resetTranslation() {
@@ -321,7 +346,11 @@ final class LyricsStore {
     func refreshTranslation() {
         let lines = untranslatedLines
         resetTranslation()
-        if let lines { state = .synced(lines) }
+        if let fetchedLines {
+            state = .synced(Self.keepingTargetTranslations(fetchedLines))
+        } else if let lines {
+            state = .synced(lines)
+        }
         translateIfNeeded()
     }
 
