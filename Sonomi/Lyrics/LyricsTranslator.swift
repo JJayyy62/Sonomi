@@ -57,6 +57,15 @@ enum LyricsTranslator {
         return languages.contains(chosen) ? chosen : deviceLanguage
     }
 
+    /// 同じ言語か（"en-US" と "en"、"zh-CN" と "zh-Hans" は同じ。"zh-Hans" と "zh-Hant" は違う）
+    static func isSameLanguage(_ a: String, _ b: String) -> Bool {
+        let first = Locale.Language(identifier: a).maximalIdentifier
+        let second = Locale.Language(identifier: b).maximalIdentifier
+        let (x, y) = (Locale.Language(identifier: first), Locale.Language(identifier: second))
+        guard let code = x.languageCode, code == y.languageCode else { return false }
+        return x.script == nil || y.script == nil || x.script == y.script
+    }
+
     /// 言語の表示名（端末の言語で）
     static func displayName(_ language: String) -> String {
         Locale.current.localizedString(forIdentifier: language) ?? language

@@ -12,11 +12,17 @@ struct SettingsView: View {
     @State private var manualHost = ""
     @State private var showLink = false
     @State private var lyricsCacheUsage: (count: Int, bytes: Int)?
+    @State private var artworkCacheBytes: Int?
     @State private var confirmClearCache = false
     @AppStorage(LyricsTranslator.enabledKey) private var translationEnabled = true
     @AppStorage(LyricsTranslator.languageKey) private var translationLanguage = ""
     @State private var geminiKeyDraft = LyricsTranslator.apiKey ?? ""
     @State private var hasGeminiKey = LyricsTranslator.apiKey != nil
+
+    private func refreshCacheUsage() async {
+        lyricsCacheUsage = await LyricsDiskCache.shared.usage()
+        artworkCacheBytes = await Task.detached(priority: .utility) { ArtworkDiskCache.usage() }.value
+    }
 
     var body: some View {
         NavigationStack {
@@ -95,7 +101,7 @@ struct SettingsView: View {
                 } header: {
                     Text("歌詞")
                 } footer: {
-                    Text("歌詞は、単語ごとに光る歌詞を優先して、Better Lyrics → Karalyr → LRCLIB の順に自動で探します。どこから取れたかは歌詞の画面の一番下に表示されます。歌詞が音より遅れる場合は時間補正をプラスにしてください。")
+                    Text("歌詞は lrc.red → LiriQo の順に探します（実験中）。どこから取れたかは歌詞の画面の一番下に表示されます。歌詞が音より遅れる場合は時間補正をプラスにしてください。")
                 }
 
                 Section {
@@ -159,13 +165,16 @@ struct SettingsView: View {
                     LabeledContent("保存した歌詞", value: lyricsCacheUsage.map {
                         "\($0.count)曲・\(ByteCountFormatter.string(fromByteCount: Int64($0.bytes), countStyle: .file))"
                     } ?? "確認中…")
+                    LabeledContent("保存したアートワーク", value: artworkCacheBytes.map {
+                        ByteCountFormatter.string(fromByteCount: Int64($0), countStyle: .file)
+                    } ?? "確認中…")
                     Button("キャッシュを削除", role: .destructive) { confirmClearCache = true }
                 } header: {
                     Text("キャッシュ")
                 } footer: {
-                    Text("一度表示した歌詞は端末に保存し、次からは通信せずに表示します（見つかった歌詞は30日、見つからなかった結果は1日で取り直します）。削除すると、保存した歌詞と翻訳、アートワーク・曲名の日本語表記の一時データを消して、次に表示するときに取り直します。")
+                    Text("一度表示した歌詞・翻訳・アートワーク・曲名の日本語表記は端末に保存し、次からは通信せずに表示します（30日で取り直します。見つからなかった結果は1日。アートワークは200MBを超えると古いものから消します）。削除すると、これらをすべて消して、次に表示するときに取り直します。")
                 }
-                .task { lyricsCacheUsage = await LyricsDiskCache.shared.usage() }
+                .task { await refreshCacheUsage() }
 
                 Section("このアプリについて") {
                     LabeledContent("バージョン", value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "-")
@@ -182,12 +191,12 @@ struct SettingsView: View {
                         await ImageLoader.shared.removeAll()
                         await TrackNameLocalizer.shared.removeAll()
                         await store.lyrics.clearAllCaches()
-                        lyricsCacheUsage = await LyricsDiskCache.shared.usage()
+                        await refreshCacheUsage()
                         store.show(message: "キャッシュを削除しました")
                     }
                 }
             } message: {
-                Text("保存した歌詞はすべて消え、次に表示するときにインターネットから取り直します。")
+                Text("保存した歌詞・翻訳・アートワーク・曲名の日本語表記はすべて消え、次に表示するときにインターネットから取り直します。")
             }
             .navigationTitle("設定")
             .navigationBarTitleDisplayMode(.inline)

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Apple Music形式のTTML（Better Lyrics APIが返す）を解析する。
+/// Apple Music形式のTTML（lrc.red が返す）を解析する。
 ///
 /// 想定する構造:
 /// ```
@@ -198,11 +198,14 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         }
     }
 
-    /// 端末の言語の翻訳を優先し、なければ最初の言語の翻訳を使う
-    private var preferredTranslations: [String: String] {
-        let device = Locale.current.language.languageCode?.identifier ?? "ja"
-        let language = translationLanguages.first { $0.lowercased().hasPrefix(device) } ?? translationLanguages.first
-        return language.flatMap { translations[$0] } ?? [:]
+    /// 設定の「翻訳先の言語」の翻訳を優先し、なければ最初の言語の翻訳を使う。
+    /// 翻訳先と違う言語の翻訳は、表示するときに外す（`LyricsStore`）
+    private var preferredTranslation: (language: String, lines: [String: String])? {
+        let target = LyricsTranslator.targetLanguage
+        guard let language = translationLanguages.first(where: { LyricsTranslator.isSameLanguage($0, target) })
+                ?? translationLanguages.first,
+              let lines = translations[language] else { return nil }
+        return (language, lines)
     }
 
     // MARK: Helpers
@@ -235,7 +238,8 @@ final class TTMLParser: NSObject, XMLParserDelegate {
             if let agent = pending.agent, agentTypes[agent] == nil, !order.contains(agent) { order.append(agent) }
         }
         let isDuet = order.count >= 2
-        let translated = preferredTranslations
+        let preferred = preferredTranslation
+        let translated = preferred?.lines ?? [:]
 
         let result = lines.compactMap { pending -> LyricLine? in
             var words = pending.words
@@ -255,7 +259,8 @@ final class TTMLParser: NSObject, XMLParserDelegate {
             return LyricLine(id: 0, time: pending.begin, text: text, endTime: pending.end,
                              words: words, background: pending.background,
                              backgroundText: backgroundText, side: side,
-                             translation: pending.key.flatMap { translated[$0] })
+                             translation: pending.key.flatMap { translated[$0] },
+                             translationLanguage: preferred.flatMap { $0.language == "und" ? nil : $0.language })
         }
         return LyricLine.finalize(result)
     }
