@@ -47,12 +47,13 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | 順番 | 取得元 | 内容 |
 | --- | --- | --- |
 | 1 | [lrc.red](https://lrc.red/api) | 曲名とアーティスト名で検索し、曲の長さ（±4 秒）と曲名・アーティスト名が合う曲の TTML（単語・音節単位、歌い手、バックコーラス、翻訳付き）を取得。アーティスト名が英語表記（例: Kenshi Yonezu）なので、当たらないときは曲名だけで探し直して長さで絞ります |
-| 2 | [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) | Apple Music・NetEase・PetitLyrics・Kuwo・QQ Music・LRCLIB・YouTube Music などをまとめて探す API。曲の長さ（±10 秒）が合う候補から、単語単位 → 行単位 → 時刻なしの順に選びます |
+| 2 | [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) | Apple Music・NetEase・PetitLyrics・Kuwo・QQ Music・LRCLIB・YouTube Music などをまとめて探す API。曲の長さ（±10 秒）が合う候補から、① Apple Music の時刻付きの歌詞（行単位でも）→ ② PetitLyrics の時刻付きの歌詞 → ③ それ以外を単語単位 → 行単位 → 時刻なしの順に選びます。①②は、ほかの候補と歌詞がほとんど重ならない（別の曲に当たった）ときは使いません |
 
 - lrc.red に単語単位の歌詞があればそれを使い、LiriQo には問い合わせません
-- lrc.red が行単位だけのときは LiriQo にも問い合わせ、単語単位の歌詞があればそちらを、なければ lrc.red の行単位を使います
+- lrc.red が行単位だけのときは LiriQo にも問い合わせ、LiriQo が単語単位の歌詞を選んだときはそちらを、それ以外は lrc.red の行単位を使います
 - lrc.red に無い（または通信エラーの）ときは LiriQo の歌詞を使います。どちらにも無ければ「見つからない」になります
 - **タイミング**: lrc.red のタイミングは Apple Music と同じで、アプリの補正（0.6 秒）はこれに合わせてあります。LiriQo の Apple Music 以外の取得元は曲ごとに 0.1〜0.9 秒ずれていることがあるため、LiriQo が Apple Music の歌詞も返したときは、同じ文の行どうしの時刻の差の中央値だけずらして合わせます（差が 0.1 秒未満、または行ごとの差がばらばらのときはずらしません）
+- **カラオケ表示**: 単語ごとに光る表示は Apple Music（lrc.red）の粒度（1 単位 0.4 秒・2〜3 文字ほど）に合わせてあります。LiriQo の PetitLyrics などは英語も 1 文字ずつ時刻が付いているため、英語は単語ごとにまとめ、日本語の小さいかな・長音符・句読点は前の文字にまとめ、長さがほとんど無い単位は次の単語とまとめてから表示します
 - **lrc.red の利用規約**: リクエストの User-Agent にアプリ名・リンク・連絡先を入れること、歌詞を表示する場所で lrc.red をクレジットしてリンクすることが求められています。User-Agent は `LrcRedClient.swift` で設定し、歌詞の下に「歌詞提供: lrc.red」をリンク付きで表示しています。フォークして配布する場合は、連絡先を自分のものに変えてください
 
 ## 動作環境
