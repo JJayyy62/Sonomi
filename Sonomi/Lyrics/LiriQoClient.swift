@@ -162,7 +162,7 @@ enum LiriQoClient {
             let lines = timed.compactMap { line -> LyricLine? in
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !text.isEmpty, line.isInstrumental != true else { return nil }
-                let words = wordSynced ? spaced(line.words ?? [], in: text) : []
+                let words = wordSynced ? karaokeWords(spaced(line.words ?? [], in: text)) : []
                 var side = LyricLine.Side.leading
                 if agents.count >= 2, let agent = line.agent, let index = agents.firstIndex(of: agent), index % 2 == 1 {
                     side = .trailing
@@ -177,6 +177,58 @@ enum LiriQoClient {
             return .plain(plain.components(separatedBy: .newlines))
         }
         return .notFound
+    }
+
+    /// LiriQo の単語単位の歌詞を、カラオケ風の表示（`KaraokeRenderer`）が前提にしている
+    /// Apple Music・lrc.red と同じ粒度にそろえる。
+    ///
+    /// - PetitLyrics などは英語も 1 文字ずつ時刻が付いている（1 文字 0.05 秒ほど）。そのままだと文字ごとに
+    ///   浮き上がって跳ねて見えるので、続いている英数字の 1 文字ずつの単位を 1 単語にまとめる
+    /// - 日本語は 1 文字ずつのままにするが、小さいかな・長音符・句読点は前の文字にまとめる
+    /// - 空白だけの単位は、前の単語の後ろの空白にする
+    /// - 長さがほとんど無い単位（Kuwo・PetitLyrics に多い）は塗りが一瞬で切り替わるので、次の単語とまとめる
+    static func karaokeWords(_ input: [LyricWord]) -> [LyricWord] {
+        func merged(_ a: LyricWord, _ b: LyricWord) -> LyricWord {
+            LyricWord(start: min(a.start, b.start), end: max(a.end, b.end), text: a.text + b.text)
+        }
+        func isLatin(_ character: Character?) -> Bool {
+            guard let character else { return false }
+            return character.isASCII && (character.isLetter || character.isNumber || character == "'")
+                || "’-".contains(character)
+        }
+        /// 小さいかな・長音符・句読点は、前の文字と一緒に光らせる（Apple Music の「メディ·ア」のように）
+        func attachesToPrevious(_ text: String) -> Bool {
+            "ぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶーゕゖ、。，．！？!?,.…・」』）)".contains(text)
+        }
+        var words: [LyricWord] = []
+        for word in input {
+            let body = word.text.trimmingCharacters(in: .whitespaces)
+            if body.isEmpty {
+                if let last = words.indices.last, !words[last].text.hasSuffix(" ") { words[last].text += " " }
+                continue
+            }
+            if let last = words.last, !last.text.hasSuffix(" "), body.count == 1,
+               (isLatin(last.text.last) && isLatin(body.first)) || attachesToPrevious(body) {
+                words[words.count - 1] = merged(last, word)
+            } else {
+                words.append(word)
+            }
+        }
+        var result: [LyricWord] = []
+        var pending: LyricWord?
+        for word in words {
+            let word = pending.map { merged($0, word) } ?? word
+            pending = nil
+            if word.end - word.start < 0.03 {
+                pending = word
+            } else {
+                result.append(word)
+            }
+        }
+        if let pending {
+            if let last = result.indices.last { result[last] = merged(result[last], pending) } else { result.append(pending) }
+        }
+        return result
     }
 
     /// LiriQo の単語には間の空白が入っていないので、行の文字列と突き合わせて
