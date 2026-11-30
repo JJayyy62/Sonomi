@@ -249,7 +249,7 @@ enum LyricsService {
     /// 歌詞を探す順番（実験中）
     /// 1. lrc.red（単語・音節単位の TTML）
     /// 2. LiriQo（複数の取得元をまとめた API）
-    /// 3. どちらにも無ければ、以前の順番（下の lookupLegacy）
+    /// 3. どちらにも無ければ、以前の順番（下の lookupLegacy）。いまは `usesLegacySources` で止めている
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
         var lrcRedLines: [LyricLine]?
         switch await LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration) {
@@ -272,11 +272,21 @@ enum LyricsService {
         default: break
         }
         if Task.isCancelled { return (.idle, nil) }
+        guard usesLegacySources else {
+            switch liriqo {
+            case .plain, .instrumental: return (liriqo, .liriqo)
+            default: return (liriqo, nil)
+            }
+        }
         let (legacy, source) = await lookupLegacy(title: title, artist: artist, album: album, duration: duration)
         // 以前の取得元で時刻付きの歌詞が無ければ、LiriQo の時刻なしの歌詞を使う
         if case .plain = liriqo, !legacy.isSynced { return (liriqo, .liriqo) }
         return (legacy, source)
     }
+
+    /// lrc.red と LiriQo の実験中は、以前の取得元（Better Lyrics・Karalyr・LRCLIB）を使わない。
+    /// true に戻すと、どちらにも無い曲で以前の順番に探す
+    static let usesLegacySources = false
 
     /// 以前の順番（単語ごとの時刻がある歌詞を優先する）
     /// 1. Better Lyrics の単語単位の歌詞
@@ -536,9 +546,10 @@ final class LyricsStore {
     }
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
-    /// （v3: lrc.red・LiriQo を先に探すようにしたので、以前に保存した歌詞は使わない）
+    /// （v3: lrc.red・LiriQo を先に探すようにしたので、以前に保存した歌詞は使わない。
+    /// 以前の取得元を止めている間の「見つからない」を、戻したあとに使わないよう分ける）
     private static func diskKey(_ key: String) -> String {
-        "v3|\(key)"
+        LyricsService.usesLegacySources ? "v3|\(key)" : "v3-new|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
