@@ -1,0 +1,113 @@
+import Foundation
+
+/// lrc.red（https://lrc.red/api）の無料API。実験的に歌詞の第一の取得元として使う。
+///
+/// - `GET /search.json?q=曲名 アーティスト` → `{"hits": [{isrc, title, artist, album, duration, byModel?}], "next": …}`
+/// - `GET /s/{isrc}.ttml` → 行・単語・音節単位の時刻付き TTML（歌い手・バックコーラス付き）
+///
+/// 利用規約で次の2点が求められている:
+/// 1. User-Agent にアプリ名・リンク・連絡先メールを入れる（`userAgent`）
+/// 2. 歌詞を表示する場所で lrc.red をクレジットしてリンクする（歌詞の下の「歌詞提供」）
+enum LrcRedClient {
+    // TODO: 公開前に、実際のアプリのページと連絡先メールに差し替える（lrc.red の利用規約で必須）
+    static let contactURL = "https://example.com/sonomi"
+    static let contactEmail = "contact@example.com"
+    static let userAgent = "Sonomi/1.0 (Sonos music player for iOS; +\(contactURL); \(contactEmail))"
+
+    private static let base = "https://lrc.red"
+
+    private struct SearchResponse: Decodable {
+        let hits: [Hit]
+    }
+
+    struct Hit: Decodable {
+        let isrc: String
+        let title: String
+        let artist: String
+        let album: String?
+        let duration: Double?
+        /// 人ではなくモデルが時刻を付けた歌詞
+        let byModel: Bool?
+    }
+
+    static func lookup(title: String, artist: String, album: String, duration: Double) async -> LyricsStore.State {
+        do {
+            guard let hit = try await findTrack(title: title, artist: artist, duration: duration) else { return .notFound }
+            guard let data = try await request("/s/\(hit.isrc).ttml", query: [:]),
+                  let xml = String(data: data, encoding: .utf8) else { return .notFound }
+            let lines = TTMLParser.parse(xml)
+            return lines.contains { !$0.isInterlude } ? .synced(lines) : .notFound
+        } catch is CancellationError {
+            return .idle
+        } catch {
+            return .failed
+        }
+    }
+
+    /// 「曲名 アーティスト」で探し、見つからなければ曲名だけで探して長さで絞る。
+    /// lrc.red はアーティスト名が英語表記（例: Kenshi Yonezu）なので、日本語表記だと前者では当たらないことがある
+    private static func findTrack(title: String, artist: String, duration: Double) async throws -> Hit? {
+        let cleanTitle = LRCLIBClient.clean(title)
+        let mainArtist = LRCLIBClient.primaryArtist(artist)
+        var queries = ["\(cleanTitle) \(mainArtist)", cleanTitle]
+        if cleanTitle != title { queries.append(title) }
+        for query in queries {
+            let hits = try await search(query)
+            if let best = pickBest(hits, title: cleanTitle, artist: mainArtist, duration: duration) { return best }
+        }
+        return nil
+    }
+
+    private static func search(_ query: String) async throws -> [Hit] {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty,
+              let data = try await request("/search.json", query: ["q": query]) else { return [] }
+        return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.hits ?? []
+    }
+
+    static func pickBest(_ hits: [Hit], title: String, artist: String, duration: Double) -> Hit? {
+        let wantTitle = normalize(title)
+        let wantArtist = normalize(artist)
+        func score(_ hit: Hit) -> Double? {
+            let hitTitle = normalize(LRCLIBClient.clean(hit.title))
+            let titleMatches = hitTitle == wantTitle
+            let artistMatches = !wantArtist.isEmpty && normalize(hit.artist).contains(wantArtist)
+            var s = 0.0
+            if duration > 0, let d = hit.duration {
+                let diff = abs(d - duration)
+                // 長さが大きく違うものは別の録音とみなす
+                guard diff <= 4 else { return nil }
+                s -= diff * 5
+                // 長さだけ合っていても、曲名もアーティストも違えば別の曲
+                guard titleMatches || artistMatches else { return nil }
+            } else {
+                guard titleMatches else { return nil }
+            }
+            if titleMatches { s += 50 }
+            if artistMatches { s += 30 }
+            if hit.byModel == true { s -= 10 }
+            return s
+        }
+        return hits.compactMap { hit in score(hit).map { (hit, $0) } }.max { $0.1 < $1.1 }?.0
+    }
+
+    private static func normalize(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func request(_ path: String, query: [String: String]) async throws -> Data? {
+        guard var components = URLComponents(string: base + path) else { return nil }
+        if !query.isEmpty {
+            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        }
+        guard let url = components.url else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 10)
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await URLSession.shared.data(for: request)
+        let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if status == 404 { return nil }
+        guard status == 200 else { throw URLError(.badServerResponse) }
+        return data
+    }
+}

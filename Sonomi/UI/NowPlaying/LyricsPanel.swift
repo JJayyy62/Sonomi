@@ -127,7 +127,7 @@ struct LyricsScroller: View {
                     if source != nil || translationNote != nil {
                         VStack(alignment: .leading, spacing: 4) {
                             if let source {
-                                Text("歌詞提供: \(source.rawValue)")
+                                LyricsCredit(source: source)
                             }
                             if let note = translationNote {
                                 Text(note)
@@ -372,13 +372,29 @@ struct PlainLyricsView: View {
                 }
                 // 時間同期の歌詞と同じく、最後に取得元を出す
                 if let source {
-                    Text("歌詞提供: \(source.rawValue)")
+                    LyricsCredit(source: source)
                         .font(.caption)
                         .foregroundStyle(.white.opacity(0.4))
                         .padding(.top, 12)
                 }
                 Color.clear.frame(height: 120)
             }
+        }
+    }
+}
+
+/// 歌詞の取得元の表示。リンクがある取得元（lrc.red）はタップで開けるようにする
+struct LyricsCredit: View {
+    let source: LyricsSource
+
+    var body: some View {
+        if let link = source.link {
+            Link(destination: link) {
+                Text("歌詞提供: \(source.rawValue)").underline()
+            }
+            .tint(.white.opacity(0.6))
+        } else {
+            Text("歌詞提供: \(source.rawValue)")
         }
     }
 }

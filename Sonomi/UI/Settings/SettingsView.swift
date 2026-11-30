@@ -95,7 +95,7 @@ struct SettingsView: View {
                 } header: {
                     Text("歌詞")
                 } footer: {
-                    Text("歌詞は、単語ごとに光る歌詞を優先して、Better Lyrics → Karalyr → LRCLIB の順に自動で探します。どこから取れたかは歌詞の画面の一番下に表示されます。歌詞が音より遅れる場合は時間補正をプラスにしてください。")
+                    Text("歌詞は lrc.red → LiriQo の順に探し、見つからなければ Better Lyrics → Karalyr → LRCLIB を使います（実験中）。どこから取れたかは歌詞の画面の一番下に表示されます。歌詞が音より遅れる場合は時間補正をプラスにしてください。")
                 }
 
                 Section {

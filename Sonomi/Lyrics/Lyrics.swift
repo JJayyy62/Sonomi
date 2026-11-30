@@ -223,9 +223,19 @@ enum LRCParser {
 // MARK: - Sources
 
 enum LyricsSource: String, Sendable, Codable {
+    case lrcRed = "lrc.red"
+    case liriqo = "LiriQo"
     case betterLyrics = "Better Lyrics"
     case lrclib = "LRCLIB"
     case karalyr = "Karalyr"
+
+    /// 歌詞の下のクレジットに付けるリンク（lrc.red は利用規約でリンクが必須）
+    var link: URL? {
+        switch self {
+        case .lrcRed: return URL(string: "https://lrc.red")
+        default: return nil
+        }
+    }
 }
 
 enum LyricsService {
@@ -236,13 +246,45 @@ enum LyricsService {
         }
     }
 
-    /// 歌詞を探す順番（単語ごとの時刻がある歌詞を優先する）
+    /// 歌詞を探す順番（実験中）
+    /// 1. lrc.red（単語・音節単位の TTML）
+    /// 2. LiriQo（複数の取得元をまとめた API）
+    /// 3. どちらにも無ければ、以前の順番（下の lookupLegacy）
+    static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
+        var lrcRedLines: [LyricLine]?
+        switch await LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration) {
+        case .synced(let lines) where lines.contains(where: \.isWordSynced): return (.synced(lines), .lrcRed)
+        case .synced(let lines): lrcRedLines = lines
+        case .idle: return (.idle, nil)
+        default: break
+        }
+        if Task.isCancelled { return (.idle, nil) }
+        let liriqo = await LiriQoClient.lookup(title: title, artist: artist, album: album, duration: duration)
+        if Task.isCancelled { return (.idle, nil) }
+        // lrc.red が行単位だけのときは、LiriQo に単語単位があればそちらを使う
+        if let lrcRedLines {
+            if case .synced(let lines) = liriqo, lines.contains(where: \.isWordSynced) { return (liriqo, .liriqo) }
+            return (.synced(lrcRedLines), .lrcRed)
+        }
+        switch liriqo {
+        case .synced: return (liriqo, .liriqo)
+        case .idle: return (.idle, nil)
+        default: break
+        }
+        if Task.isCancelled { return (.idle, nil) }
+        let (legacy, source) = await lookupLegacy(title: title, artist: artist, album: album, duration: duration)
+        // 以前の取得元で時刻付きの歌詞が無ければ、LiriQo の時刻なしの歌詞を使う
+        if case .plain = liriqo, !legacy.isSynced { return (liriqo, .liriqo) }
+        return (legacy, source)
+    }
+
+    /// 以前の順番（単語ごとの時刻がある歌詞を優先する）
     /// 1. Better Lyrics の単語単位の歌詞
     /// 2. Karalyr の単語単位の歌詞（Karalyr は単語単位の歌詞だけを持つ）
     /// 3. Better Lyrics の行単位の歌詞
     /// 4. LRCLIB（行単位、時刻なしの歌詞も）
     /// Better Lyrics と Karalyr は同時に問い合わせて、待ち時間を増やさない
-    static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
+    private static func lookupLegacy(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
         async let better: [LyricLine]? = betterLyrics(title, artist, album, duration)
         async let karaoke: [LyricLine]? = karalyr(title, artist, album, duration)
 
@@ -434,6 +476,11 @@ final class LyricsStore {
         case synced([LyricLine])
         case plain([String])
         case instrumental, notFound, failed
+
+        var isSynced: Bool {
+            if case .synced = self { return true }
+            return false
+        }
     }
 
     private(set) var state: State = .idle
@@ -481,10 +528,7 @@ final class LyricsStore {
     @ObservationIgnored private var currentKey: String?
     @ObservationIgnored private var lastRequest: (title: String, artist: String, album: String, duration: Double)?
 
-    var hasSyncedLyrics: Bool {
-        if case .synced = state { return true }
-        return false
-    }
+    var hasSyncedLyrics: Bool { state.isSynced }
 
     func setOffset(_ value: Double) {
         offset = (value * 10).rounded() / 10
@@ -492,8 +536,9 @@ final class LyricsStore {
     }
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
+    /// （v3: lrc.red・LiriQo を先に探すようにしたので、以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v2|\(key)"
+        "v3|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
