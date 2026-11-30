@@ -47,8 +47,8 @@ enum LrcRedClient {
     /// 「曲名 アーティスト」で探し、見つからなければ曲名だけで探して長さで絞る。
     /// lrc.red はアーティスト名が英語表記（例: Kenshi Yonezu）なので、日本語表記だと前者では当たらないことがある
     private static func findTrack(title: String, artist: String, duration: Double) async throws -> Hit? {
-        let cleanTitle = LRCLIBClient.clean(title)
-        let mainArtist = LRCLIBClient.primaryArtist(artist)
+        let cleanTitle = LyricsQuery.clean(title)
+        let mainArtist = LyricsQuery.primaryArtist(artist)
         var queries = ["\(cleanTitle) \(mainArtist)", cleanTitle]
         if cleanTitle != title { queries.append(title) }
         for query in queries {
@@ -68,7 +68,7 @@ enum LrcRedClient {
         let wantTitle = normalize(title)
         let wantArtist = normalize(artist)
         func score(_ hit: Hit) -> Double? {
-            let hitTitle = normalize(LRCLIBClient.clean(hit.title))
+            let hitTitle = normalize(LyricsQuery.clean(hit.title))
             let titleMatches = hitTitle == wantTitle
             let artistMatches = !wantArtist.isEmpty && normalize(hit.artist).contains(wantArtist)
             var s = 0.0

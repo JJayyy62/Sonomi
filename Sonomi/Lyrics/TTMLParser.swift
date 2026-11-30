@@ -1,6 +1,6 @@
 import Foundation
 
-/// Apple Music形式のTTML（Better Lyrics APIが返す）を解析する。
+/// Apple Music形式のTTML（lrc.red が返す）を解析する。
 ///
 /// 想定する構造:
 /// ```
