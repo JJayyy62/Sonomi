@@ -1,9 +1,9 @@
 import Foundation
 
-/// LiriQo（https://github.com/AlFarrizi-Studio/LiriQo）の公開API。実験的に歌詞の第二の取得元として使う。
+/// LiriQo（https://github.com/AlFarrizi-Studio/LiriQo）の公開API。
 ///
 /// Apple Music・NetEase・PetitLyrics・KuGou・QQ Music・LRCLIB などをまとめて探し、
-/// 時刻を揃えた形で返す。
+/// 時刻を揃えた形で返す。このアプリでは Apple Music・Unison・PetitLyrics の候補だけを使う（`allowedProviders`）。
 /// - `GET /v1/lyrics?title=&artist=&album=&duration=&full=1`
 /// - `tracks[]`: 取得元ごとの候補。`syncLevel` は syllable / word / character / line / plain
 /// - `timed[]`: 行（`start` / `end` はミリ秒）。単語単位なら `words[]`（同じくミリ秒、単語間の空白は含まない）
@@ -42,7 +42,15 @@ enum LiriQoClient {
         var end: Double
     }
 
-    static func lookup(title: String, artist: String, album: String, duration: Double) async -> LyricsStore.State {
+    enum Fetch {
+        case found([Track])
+        case notFound
+        case failed
+        case cancelled
+    }
+
+    /// 候補をすべて取ってくる（選ぶのは `select`）
+    static func fetch(title: String, artist: String, album: String, duration: Double) async -> Fetch {
         guard var components = URLComponents(string: endpoint) else { return .failed }
         var items = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "full", value: "1")]
         if !artist.isEmpty { items.append(URLQueryItem(name: "artist", value: artist)) }
@@ -64,27 +72,112 @@ enum LiriQoClient {
             default: return .failed
             }
             let body = try JSONDecoder().decode(Response.self, from: data)
-            let tracks = body.tracks ?? []
-            guard body.error == nil, let track = pickBest(tracks, duration: duration) else { return .notFound }
-            return state(from: aligned(track, among: tracks))
+            guard body.error == nil, let tracks = body.tracks, !tracks.isEmpty else { return .notFound }
+            return .found(tracks)
         } catch is CancellationError {
-            return .idle
+            return .cancelled
         } catch {
             return .failed
         }
     }
 
+    // MARK: 選び方
+
+    static let appleMusic = "apple_music_liriqo"
+    static let unison = "unison_community"
+    static let petitLyrics = "petitlyrics"
+    static let lrclib = "lrclib"
+    static let youtubeMusic = "ytm_line"
+    /// 使う取得元。これ以外（Kuwo・NetEase・QQ Music など）は使わない
+    static let allowedProviders = [appleMusic, unison, petitLyrics, lrclib, youtubeMusic]
+
+    /// 歌詞の下の「歌詞提供」に出す取得元
+    static func source(of track: Track) -> LyricsSource {
+        switch track.provider {
+        case appleMusic: return .liriqoAppleMusic
+        case unison: return .liriqoUnison
+        case petitLyrics: return .liriqoPetitLyrics
+        case lrclib: return .liriqoLRCLIB
+        case youtubeMusic: return .liriqoYouTubeMusic
+        default: return .liriqo
+        }
+    }
+
+    /// lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
+    ///
+    /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
+    ///    どちらにもある、またはどちらも行単位のときは Apple Music
+    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison・PetitLyrics の時刻付きの歌詞
+    ///    （単語単位がある方。同じなら Unison）。時刻は Apple Music か lrc.red に合わせてずらす
+    /// 3. それも無ければ、最後の手段として LRCLIB → YouTube Music の時刻付きの歌詞。
+    ///    時刻を 2 と同じく合わせ、合わせられないほどずれている（別の版の）ものは使わない
+    /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music の時刻なしの歌詞
+    ///
+    /// 曲の長さが ±10 秒以上違う候補と、ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
+    /// 何も無ければ nil
+    static func select(lrcRed: [LyricLine]?, tracks: [Track], duration: Double) -> (LyricsStore.State, LyricsSource)? {
+        let lrcRed = lrcRed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil }
+        let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) }
+        let usable = tracks.filter { track in
+            guard allowedProviders.contains(track.provider) else { return false }
+            guard duration > 0, let d = track.duration, d > 0 else { return true }
+            return abs(d - duration) <= 10
+        }
+        func isTimed(_ track: Track) -> Bool { track.syncLevel != "plain" && !(track.timed ?? []).isEmpty }
+        func sameSong(_ track: Track) -> Bool { isSameSong(track, as: usable, references: redText.map { [$0] } ?? []) }
+
+        // 1. lrc.red と Apple Music
+        let apple = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }
+        if let lrcRed, let apple {
+            if lrcRed.contains(where: \.isWordSynced) && !hasWords(apple) { return (.synced(lrcRed), .lrcRed) }
+            return (state(from: apple), source(of: apple))
+        }
+        if let apple { return (state(from: apple), source(of: apple)) }
+        if let lrcRed { return (.synced(lrcRed), .lrcRed) }
+
+        // 時刻を合わせる基準：Apple Music の歌詞（時刻なしでも、ここまで来たのは時刻付きが無いとき）、
+        // 無ければ lrc.red の歌詞（どちらも Apple Music のタイミング）
+        let reference: [TimedLine] = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }?.timed
+            ?? (lrcRed ?? []).filter { !$0.isInterlude }.map {
+                TimedLine(text: $0.text, start: $0.time * 1000, end: $0.endTime.map { $0 * 1000 }, words: nil,
+                          agent: nil, isInstrumental: nil)
+            }
+
+        // 2. Unison・PetitLyrics の時刻付きの歌詞
+        let secondary = [unison, petitLyrics].compactMap { provider in
+            usable.first { $0.provider == provider && isTimed($0) && sameSong($0) }
+        }
+        if let pick = secondary.first(where: hasWords) ?? secondary.first {
+            return (state(from: aligned(pick, to: reference)), source(of: pick))
+        }
+
+        // 3. 最後の手段：LRCLIB → YouTube Music の時刻付きの歌詞
+        for provider in [lrclib, youtubeMusic] {
+            if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }),
+               timingMatches(track.timed ?? [], reference) {
+                return (state(from: aligned(track, to: reference)), source(of: track))
+            }
+        }
+
+        // 4. 時刻なしの歌詞
+        for provider in allowedProviders {
+            if let track = usable.first(where: { $0.provider == provider && !lines(of: $0).isEmpty && sameSong($0) }),
+               case .plain(let text) = state(from: track) {
+                return (.plain(text), source(of: track))
+            }
+        }
+        return nil
+    }
+
     // MARK: タイミングの補正
 
-    /// Apple Music 以外の取得元の歌詞は、曲によって 0.1〜0.9 秒ほど遅れていたり早かったりする
-    /// （同じ取得元でも曲ごとにずれ方が違う）。アプリの補正（`LyricsStore.baseOffset`）は、
-    /// Apple Music（lrc.red も同じ）のタイミングに合わせてあるので、
-    /// 候補に Apple Music の歌詞があれば、同じ文の行どうしの時刻の差を測って、選んだ歌詞をそれに合わせてずらす
-    static func aligned(_ track: Track, among tracks: [Track]) -> Track {
-        guard track.provider != "apple_music_liriqo", let timed = track.timed, !timed.isEmpty,
-              let apple = tracks.first(where: { $0.provider == "apple_music_liriqo" && !($0.timed ?? []).isEmpty }),
-              isSameSong(apple, as: tracks),
-              let shift = offset(of: timed, from: apple.timed ?? []) else { return track }
+    /// Unison・PetitLyrics・LRCLIB・YouTube Music の歌詞は、曲によって 0.1〜0.9 秒ほど遅れていたり早かったりする
+    /// （同じ取得元でも曲ごとにずれ方が違う）。アプリの補正（`LyricsStore.baseOffset`）は
+    /// Apple Music（lrc.red も同じ）のタイミングに合わせてあるので、Apple Music か lrc.red の歌詞があれば、
+    /// 同じ文の行どうしの時刻の差を測って、選んだ歌詞をそれに合わせてずらす
+    static func aligned(_ track: Track, to reference: [TimedLine]) -> Track {
+        guard let timed = track.timed, !timed.isEmpty, !reference.isEmpty,
+              let shift = offset(of: timed, from: reference) else { return track }
         var track = track
         track.timed = timed.map { line in
             var line = line
@@ -101,10 +194,19 @@ enum LiriQoClient {
         return track
     }
 
-    /// `lines` を `reference` に合わせるために足す時間（ミリ秒）。
-    /// 同じ文の行（それぞれ最初に出てくるもの）の時刻の差の中央値。
-    /// 差がばらばら（別の録音や取り違え）、または 0.1 秒未満のときは nil
-    static func offset(of lines: [TimedLine], from reference: [TimedLine]) -> Double? {
+    /// 時刻を基準に合わせられるか。同じ文の行の時刻の差が、7 割以上で中央値から 0.5 秒以内に揃い、
+    /// 中央値が 3 秒以内なら合わせられる。基準が無い、または比べられる行が 5 行未満なら確かめずに使う。
+    /// YouTube Music には、同じ歌詞でも前奏の長さが違う別の版（行の時刻が 90 秒ずれていた）があるため
+    static func timingMatches(_ lines: [TimedLine], _ reference: [TimedLine]) -> Bool {
+        let differences = startDifferences(of: lines, from: reference)
+        guard differences.count >= 5 else { return true }
+        let median = differences.sorted()[differences.count / 2]
+        let consistent = differences.filter { abs($0 - median) <= 500 }.count
+        return Double(consistent) >= Double(differences.count) * 0.7 && abs(median) <= 3000
+    }
+
+    /// 同じ文の行（それぞれ最初に出てくるもの）の、基準の時刻との差（ミリ秒）
+    private static func startDifferences(of lines: [TimedLine], from reference: [TimedLine]) -> [Double] {
         func key(_ text: String) -> String {
             text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
         }
@@ -119,6 +221,14 @@ enum LiriQoClient {
             guard !k.isEmpty, seen.insert(k).inserted, let start = referenceStart[k] else { continue }
             differences.append(start - line.start)
         }
+        return differences
+    }
+
+    /// `lines` を `reference` に合わせるために足す時間（ミリ秒）。
+    /// 同じ文の行（それぞれ最初に出てくるもの）の時刻の差の中央値。
+    /// 差がばらばら（別の録音や取り違え）、または 0.1 秒未満のときは nil
+    static func offset(of lines: [TimedLine], from reference: [TimedLine]) -> Double? {
+        let differences = startDifferences(of: lines, from: reference)
         guard differences.count >= 5 else { return nil }
         let sorted = differences.sorted()
         let median = sorted[sorted.count / 2]
@@ -128,48 +238,13 @@ enum LiriQoClient {
         return median
     }
 
-    /// 優先する取得元（前ほど優先）。時刻付きの歌詞があれば、ほかの取得元に単語単位があってもこちらを使う
-    private static let preferredProviders = ["apple_music_liriqo", "petitlyrics"]
-
-    /// 曲の長さが合う候補から選ぶ。
-    /// 1. Apple Music の時刻付きの歌詞（行単位でも）
-    /// 2. PetitLyrics の時刻付きの歌詞
-    ///    （1・2 とも、ほかの候補と歌詞が食い違う〈別の曲に当たった〉ときは使わない）
-    /// 3. それ以外は 単語単位 > 行単位 > 時刻なし の順（同じなら API が並べた順）
-    static func pickBest(_ tracks: [Track], duration: Double) -> Track? {
-        func rank(_ track: Track) -> Int {
-            switch track.syncLevel {
-            case "syllable", "word", "character": return hasWords(track) ? 3 : 2
-            case "line": return 2
-            case "plain": return track.plain?.isEmpty == false ? 1 : 0
-            default: return 0
-            }
-        }
-        let usable = tracks.filter { track in
-            guard rank(track) > 0 else { return false }
-            guard duration > 0, let d = track.duration, d > 0 else { return true }
-            return abs(d - duration) <= 10
-        }
-        for provider in preferredProviders {
-            if let track = usable.first(where: { $0.provider == provider && rank($0) >= 2 && !($0.timed ?? []).isEmpty }),
-               isSameSong(track, as: usable) {
-                return track
-            }
-        }
-        // 同じ順位なら API が並べた順（品質順）を保つ
-        return usable.enumerated().max { a, b in
-            let (ra, rb) = (rank(a.element), rank(b.element))
-            return ra != rb ? ra < rb : a.offset > b.offset
-        }?.element
-    }
-
-    /// 優先する取得元の候補が、ほかの候補と同じ曲の歌詞か。
+    /// 候補が、ほかの候補（と lrc.red の歌詞）と同じ曲の歌詞か。
     /// LiriQo は別の曲に当たることがある（例：Lemon で Apple Music の候補が中国語のカバー「Lemon·柠檬气息」）。
-    /// ほかの候補のどれとも歌詞がほとんど重ならなければ別の曲とみなす。比べる候補が無ければ同じ曲とみなす
-    static func isSameSong(_ track: Track, as candidates: [Track]) -> Bool {
+    /// どれとも歌詞がほとんど重ならなければ別の曲とみなす。比べる相手が無ければ同じ曲とみなす
+    static func isSameSong(_ track: Track, as candidates: [Track], references: [[String]] = []) -> Bool {
         let profile = LyricsSimilarity.Profile(lines(of: track))
-        let others = candidates.filter { $0.provider != track.provider }
-            .map { LyricsSimilarity.Profile(lines(of: $0)) }
+        let others = (candidates.filter { $0.provider != track.provider }.map { lines(of: $0) } + references)
+            .map { LyricsSimilarity.Profile($0) }
             .filter { !$0.pairs.isEmpty }
         guard !others.isEmpty else { return true }
         return others.contains { profile.similarity(to: $0) >= 0.5 }

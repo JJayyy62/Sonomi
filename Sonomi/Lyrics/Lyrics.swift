@@ -119,13 +119,20 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
 
 enum LyricsSource: String, Sendable, Codable {
     case lrcRed = "lrc.red"
+    /// LiriQo 経由の歌詞は、どの取得元のものかも表示する
+    case liriqoAppleMusic = "LiriQo(Apple Music)"
+    case liriqoUnison = "LiriQo(Unison)"
+    case liriqoPetitLyrics = "LiriQo(PetitLyrics)"
+    case liriqoLRCLIB = "LiriQo(LRCLIB)"
+    case liriqoYouTubeMusic = "LiriQo(YouTube Music)"
+    /// 以前に保存した歌詞（取得元が分からないもの）を読むために残す
     case liriqo = "LiriQo"
 
     /// 歌詞の下のクレジットに付けるリンク（lrc.red は利用規約でリンクが必須）
     var link: URL? {
         switch self {
         case .lrcRed: return URL(string: "https://lrc.red")
-        case .liriqo: return nil
+        default: return nil
         }
     }
 }
@@ -138,29 +145,25 @@ enum LyricsService {
         }
     }
 
-    /// 歌詞を探す順番
-    /// 1. lrc.red（単語・音節単位の TTML）
-    /// 2. LiriQo（Apple Music・NetEase・LRCLIB などをまとめた API）
+    /// 歌詞を探す（選び方は `LiriQoClient.select`）
+    /// - lrc.red と LiriQo（Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music）に同時に問い合わせる。
+    ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
-        var lrcRedLines: [LyricLine]?
-        switch await LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration) {
-        case .synced(let lines) where lines.contains(where: \.isWordSynced): return (.synced(lines), .lrcRed)
-        case .synced(let lines): lrcRedLines = lines
-        case .idle: return (.idle, nil)
-        default: break
-        }
+        async let red = LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration)
+        async let liriqo = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration)
+        let (redState, liriqoResult) = await (red, liriqo)
         if Task.isCancelled { return (.idle, nil) }
-        let liriqo = await LiriQoClient.lookup(title: title, artist: artist, album: album, duration: duration)
-        if Task.isCancelled { return (.idle, nil) }
-        // lrc.red が行単位だけのときは、LiriQo に単語単位があればそちらを使う
-        if let lrcRedLines {
-            if case .synced(let lines) = liriqo, lines.contains(where: \.isWordSynced) { return (liriqo, .liriqo) }
-            return (.synced(lrcRedLines), .lrcRed)
+
+        var redLines: [LyricLine]?
+        if case .synced(let lines) = redState { redLines = lines }
+        var tracks: [LiriQoClient.Track] = []
+        if case .found(let found) = liriqoResult { tracks = found }
+        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration) {
+            return (state, source)
         }
-        switch liriqo {
-        case .synced, .plain, .instrumental: return (liriqo, .liriqo)
-        default: return (liriqo, nil)
-        }
+        // どちらも通信エラーなら「失敗」（保存せず、次に開いたときに取り直す）。それ以外は「見つからない」
+        if case .failed = liriqoResult, redState == .failed { return (.failed, nil) }
+        return (.notFound, nil)
     }
 }
 
@@ -262,9 +265,10 @@ final class LyricsStore {
     }
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
-    /// （v4: 取得元の翻訳に言語を記録するようにしたので、それ以前に保存した歌詞は使わない）
+    /// （v6: lrc.red・Apple Music・Unison・PetitLyrics、最後に LRCLIB・YouTube Music から選ぶようにしたので、
+    /// それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v4|\(key)"
+        "v6|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
