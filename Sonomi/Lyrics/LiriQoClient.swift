@@ -34,6 +34,10 @@ enum LiriQoClient {
         var words: [Word]?
         let agent: String?
         let isInstrumental: Bool?
+        /// Apple Music のバックコーラス。本編の行とは別の行として、同じ `key`（"L9" など）で続けて返ってくる
+        var isBackground: Bool? = nil
+        /// 行のキー（Apple Music の itunes:key）。バックコーラスを本編の行に結び付けるのに使う
+        var key: String? = nil
     }
 
     struct Word: Decodable {
@@ -143,7 +147,9 @@ enum LiriQoClient {
 
         // 時刻を合わせる基準：Apple Music の歌詞（時刻なしでも、ここまで来たのは時刻付きが無いとき）、
         // 無ければ lrc.red の歌詞（どちらも Apple Music のタイミング）
-        let reference: [TimedLine] = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }?.timed
+        // （バックコーラスの行はほかの取得元の行と比べられないので外す）
+        let reference: [TimedLine] = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }?
+            .timed?.filter { $0.isBackground != true }
             ?? (lrcRed ?? []).filter { !$0.isInterlude }.map {
                 TimedLine(text: $0.text, start: $0.time * 1000, end: $0.endTime.map { $0 * 1000 }, words: nil,
                           agent: nil, isInstrumental: nil)
@@ -298,17 +304,41 @@ enum LiriQoClient {
             let wordSynced = timed.contains { $0.words?.isEmpty == false }
             var agents: [String] = []
             for line in timed { if let agent = line.agent, !agents.contains(agent) { agents.append(agent) } }
-            let lines = timed.compactMap { line -> LyricLine? in
+            var lines: [LyricLine] = []
+            /// 本編の行の、`lines` での位置とキー（バックコーラスを結び付ける先を探すため）
+            var mains: [(index: Int, key: String?)] = []
+            for line in timed {
                 let text = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
-                guard !text.isEmpty, line.isInstrumental != true else { return nil }
+                guard !text.isEmpty, line.isInstrumental != true else { continue }
                 let words = wordSynced ? karaokeWords(spaced(line.words ?? [], in: text)) : []
-                var side = LyricLine.Side.leading
-                if agents.count >= 2, let agent = line.agent, let index = agents.firstIndex(of: agent), index % 2 == 1 {
-                    side = .trailing
-                }
                 // 行単位の歌詞の終わりは推定値（開始 + 5秒）なので使わない
                 let end = wordSynced ? line.end.map { $0 / 1000 } : nil
-                return LyricLine(id: 0, time: line.start / 1000, text: text, endTime: end, words: words, side: side)
+                let start = line.start / 1000
+
+                // Apple Music のバックコーラスは別の行で返ってくるので、本編の行の小さい文字として付ける
+                // （TTML の x-bg と同じ形）。同じキーの本編の行、なければ歌っている間に始まる直前の本編の行に付ける
+                if line.isBackground == true {
+                    let target = mains.last(where: { line.key != nil && $0.key == line.key })?.index
+                        ?? mains.last.map(\.index).flatMap { index in
+                            let main = lines[index]
+                            return main.time <= start && start <= (main.endTime ?? .infinity) ? index : nil
+                        }
+                    if let target {
+                        var main = lines[target]
+                        main.background += words
+                        main.backgroundText = [main.backgroundText, text].filter { !$0.isEmpty }.joined(separator: " ")
+                        if let end, let mainEnd = main.endTime { main.endTime = max(mainEnd, end) }
+                        lines[target] = main
+                        continue
+                    }
+                    // 結び付ける本編の行が無ければ、バックコーラスだけの行にする
+                    lines.append(LyricLine(id: 0, time: start, text: "", endTime: end,
+                                           background: words, backgroundText: text, side: side(of: line, agents)))
+                    continue
+                }
+                mains.append((lines.count, line.key))
+                lines.append(LyricLine(id: 0, time: start, text: text, endTime: end, words: words,
+                                       side: side(of: line, agents)))
             }
             if lines.contains(where: { !$0.isInterlude }) { return .synced(LyricLine.finalize(lines)) }
         }
@@ -316,6 +346,12 @@ enum LiriQoClient {
             return .plain(plain.components(separatedBy: .newlines))
         }
         return .notFound
+    }
+
+    /// 2人以上の歌い手がいるときは、2人目以降を交互に右寄せ（Apple Musicのデュエット表示）
+    private static func side(of line: TimedLine, _ agents: [String]) -> LyricLine.Side {
+        guard agents.count >= 2, let agent = line.agent, let index = agents.firstIndex(of: agent) else { return .leading }
+        return index % 2 == 1 ? .trailing : .leading
     }
 
     /// LiriQo の単語単位の歌詞を、カラオケ風の表示（`KaraokeRenderer`）が前提にしている

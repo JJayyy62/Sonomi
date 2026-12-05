@@ -267,8 +267,9 @@ final class LyricsStore {
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
     /// （v7: 最後の手段に KuGou を足したので、それ以前に保存した歌詞〈特に「見つからない」〉は使わない）
+    /// （v8: Apple Music のバックコーラスが本編の行になっていたのを直したので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v7|\(key)"
+        "v8|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
