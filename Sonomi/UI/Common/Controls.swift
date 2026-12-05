@@ -76,6 +76,8 @@ struct TransportButtonStyle: ButtonStyle {
 struct PanelToggleButton: View {
     let symbol: String
     let isOn: Bool
+    /// 右上に小さく重ねる記号（キューのボタンでシャッフル・リピート中を知らせる）
+    var badgeSymbols: [String] = []
     let action: () -> Void
 
     var body: some View {
@@ -85,9 +87,36 @@ struct PanelToggleButton: View {
                 .foregroundStyle(isOn ? Theme.onAccent : Color.white.opacity(0.75))
                 .frame(width: 40, height: 34)
                 .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.clear)))
+                .overlay(alignment: .topTrailing) {
+                    if !badgeSymbols.isEmpty {
+                        // Apple Music と同じく、バッジの左下がアイコンの右上の角に接する位置に置く。
+                        // 右端をそろえるので、記号が 2 つになると左（アイコン側）へ広がる
+                        badge
+                            .offset(x: 10, y: -10.5)
+                            .transition(.scale.combined(with: .opacity))
+                    }
+                }
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.2), value: isOn)
+        .animation(.spring(response: 0.3, dampingFraction: 0.7), value: badgeSymbols)
+    }
+
+    private var badge: some View {
+        HStack(spacing: 2) {
+            ForEach(badgeSymbols, id: \.self) { name in
+                Image(systemName: name)
+            }
+        }
+        .font(.system(size: 11, weight: .bold))
+        .foregroundStyle(Theme.onAccent)
+        .padding(.horizontal, 4)
+        .frame(minWidth: 20, minHeight: 20)
+        // パネルを開いてボタンがラベンダーになっても見分けられるよう、そのときは白にする
+        .background(Capsule().fill(isOn ? Color.white : Theme.accent))
+        // ボタンの枠に合わせて縮められず、記号 2 つ分の幅に広がるようにする
+        .fixedSize()
+        .accessibilityHidden(true)
     }
 }
 

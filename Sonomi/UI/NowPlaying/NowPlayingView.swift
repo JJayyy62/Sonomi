@@ -304,10 +304,22 @@ struct PlayerControls: View {
             }
             .buttonStyle(.plain)
             Spacer()
-            PanelToggleButton(symbol: "list.bullet", isOn: panel == .queue) {
+            PanelToggleButton(symbol: "list.bullet", isOn: panel == .queue, badgeSymbols: queueBadgeSymbols) {
                 toggle(.queue)
             }
         }
+    }
+
+    /// Apple Music と同じく、シャッフル・リピート中はキューのボタンに記号を重ねる
+    private var queueBadgeSymbols: [String] {
+        var symbols: [String] = []
+        if store.isShuffleOn { symbols.append("shuffle") }
+        switch store.playMode.repeatMode {
+        case .off: break
+        case .all: symbols.append("repeat")
+        case .one: symbols.append("repeat.1")
+        }
+        return symbols
     }
 
     private func toggle(_ target: NowPlayingView.Panel) {
