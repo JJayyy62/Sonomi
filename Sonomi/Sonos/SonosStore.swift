@@ -110,6 +110,12 @@ final class SonosStore {
 
     private var positionSeconds: Double = 0
     private var positionDate = Date()
+    /// 再生中の「再生位置 − 時刻」が入る幅（時刻は timeIntervalSinceReferenceDate）。
+    /// Sonos は再生位置を秒未満切り捨てで返すので、1 回の問い合わせでは 1 秒の幅しか分からない。
+    /// 問い合わせのたびにその幅を重ねて絞り込み、秒未満の位置を推定する（nil は手がかりなし）
+    @ObservationIgnored private var phaseRange: ClosedRange<Double>?
+    /// 直近の再生位置の問い合わせで、送ってから Sonos が測るまでにかかったとみなした時間（往復の半分）
+    @ObservationIgnored private var positionLatency = 0.025
 
     var isPlaying: Bool { transportState == .playing || transportState == .transitioning }
     var isPlayingQueue: Bool { mediaInfo?.currentURI.hasPrefix("x-rincon-queue:") ?? false }
@@ -242,7 +248,7 @@ final class SonosStore {
                 guard let self else { return }
                 await self.poll(includeSlow: tick % 3 == 0, includeTopology: tick % 15 == 0)
                 tick &+= 1
-                try? await Task.sleep(for: .seconds(1))
+                try? await Task.sleep(for: .seconds(self.nextPollDelay()))
             }
         }
     }
@@ -261,13 +267,14 @@ final class SonosStore {
         let client = SOAPClient(host: group.coordinator.host)
 
         do {
-            async let positionRequest = client.positionInfo()
+            async let positionRequest = client.timedPositionInfo()
             async let stateRequest = client.transportState()
-            let position = try await positionRequest
+            let timed = try await positionRequest
             let state = try await stateRequest
             if includeSlow || mediaInfo == nil { await pollSlow(client: client, group: group) }
             guard group.coordinator.uuid == selectedGroup?.coordinator.uuid else { return }
-            apply(position: position, state: state, group: group)
+            apply(position: timed.info, measuredAt: timed.measuredAt, uncertainty: timed.uncertainty,
+                  state: state, group: group)
             failureCount = 0
             if connection != .connected { connection = .connected }
         } catch {
@@ -336,7 +343,8 @@ final class SonosStore {
         if info != spotifyConnect { spotifyConnect = info }
     }
 
-    private func apply(position: PositionInfo, state: TransportState, group: SonosGroup) {
+    private func apply(position: PositionInfo, measuredAt: Date, uncertainty: Double,
+                       state: TransportState, group: SonosGroup) {
         let previousState = transportState
         if Date() >= stateLockUntil, state != transportState { transportState = state }
 
@@ -346,7 +354,8 @@ final class SonosStore {
         if currentTrackNumber != position.trackNumber { currentTrackNumber = position.trackNumber }
 
         if Date() >= seekLockUntil {
-            reanchor(reported: position.position, force: changed || previousState != transportState || transportState != .playing)
+            reanchor(reported: position.position, measuredAt: measuredAt, uncertainty: uncertainty,
+                     restart: changed || previousState != transportState)
         }
         if changed {
             trackDidChange()
@@ -376,13 +385,59 @@ final class SonosStore {
         return track
     }
 
-    /// Sonosの再生位置は秒単位で切り捨てられるので、遅れているときだけ前に合わせる
-    private func reanchor(reported: Double, force: Bool) {
-        let predicted = position()
-        if force || reported > predicted + 0.05 || predicted - reported > 1.5 {
-            positionSeconds = reported
-            positionDate = Date()
+    /// 問い合わせで届いた再生位置から、今の再生位置を推定し直す。
+    ///
+    /// Sonos は再生位置を秒未満切り捨てで返す（1:23.8 も 1:23）。届いた値に合わせるだけだと、
+    /// 表示は本当の位置より最大 1 秒遅れる。そこで、届いた値から分かる「この時刻に N〜N+1 秒のどこか」という幅を
+    /// 問い合わせのたびに重ねて絞り込み、その真ん中を今の位置とする。次の問い合わせは秒の切り替わりを狙って送るので
+    /// （`nextPollDelay`）、幅は数回で 0.05 秒ほどまで狭まる。測った時刻は問い合わせの行きと帰りの真ん中で、
+    /// 通信にかかった時間の分も遅れない。
+    /// - Parameter restart: 曲が変わった・再生状態が変わったなど、これまでの手がかりが使えないとき
+    private func reanchor(reported: Double, measuredAt: Date, uncertainty: Double, restart: Bool) {
+        guard transportState == .playing else {
+            // 止まっている間は位置が進まない。今の値が届いた秒の中なら、秒未満を切り捨てた値で戻さない
+            phaseRange = nil
+            let current = position()
+            if current < reported || current >= reported + 1 {
+                positionSeconds = reported
+                positionDate = measuredAt
+            }
+            return
         }
+        positionLatency = uncertainty
+        let time = measuredAt.timeIntervalSinceReferenceDate
+        let sample = (reported - time - uncertainty)...(reported + 1 - time + uncertainty)
+        var range = sample
+        if !restart, let previous = phaseRange {
+            // 少しの時計のずれや測り違いで食い違っても位置が跳ばないよう、前の幅を少し広げてから重ねる
+            let widened = (previous.lowerBound - 0.003)...(previous.upperBound + 0.003)
+            if let overlap = intersection(widened, sample) {
+                range = overlap
+            } else if let nearby = intersection((widened.lowerBound - 0.3)...(widened.upperBound + 0.3), sample) {
+                range = nearby
+            }
+            // それでも重ならないのは、ほかのアプリで位置を変えたときなど。届いた値だけで推定し直す
+        }
+        phaseRange = range
+        let phase = (range.lowerBound + range.upperBound) / 2
+        positionSeconds = phase + time
+        positionDate = measuredAt
+    }
+
+    /// 次の問い合わせまでの待ち時間（ふだんは 1 秒）。
+    /// 再生中で秒未満の位置がまだ絞り込めていなければ、推定した位置がちょうど秒の切り替わりになる時刻に
+    /// Sonos が測るよう 0.5〜1.5 秒の間で合わせる。届く値が N か N−1 かで、推定の幅がほぼ半分になる
+    private func nextPollDelay() -> Double {
+        guard transportState == .playing, Date() >= seekLockUntil, let range = phaseRange,
+              range.upperBound - range.lowerBound > 0.04 else { return 1 }
+        let phase = (range.lowerBound + range.upperBound) / 2
+        let position = phase + Date().timeIntervalSinceReferenceDate + 0.5 + positionLatency
+        return 0.5 + (position.rounded(.up) - position)
+    }
+
+    private func intersection(_ a: ClosedRange<Double>, _ b: ClosedRange<Double>) -> ClosedRange<Double>? {
+        let lower = max(a.lowerBound, b.lowerBound), upper = min(a.upperBound, b.upperBound)
+        return lower <= upper ? lower...upper : nil
     }
 
     private func trackDidChange() {
@@ -532,6 +587,7 @@ final class SonosStore {
         currentTrackNumber = 0
         positionSeconds = 0
         positionDate = Date()
+        phaseRange = nil
         needsVolumeSnapshot = true
         lyrics.clear()
     }
@@ -620,9 +676,13 @@ final class SonosStore {
 
     func seek(to seconds: Double) {
         guard duration > 0 else { return }
-        let target = max(0, min(seconds, duration - 0.5))
+        // Sonos へは秒単位でしか送れない（秒未満は切り捨てられる）ので、表示もその位置から進める
+        let target = max(0, min(seconds, duration - 0.5)).rounded(.down)
         positionSeconds = target
         positionDate = Date()
+        // 位置を変えたら Sonos がそこから鳴らし始めるまで少しかかるので、手がかりは「今〜少し前に target」とする
+        let now = positionDate.timeIntervalSinceReferenceDate
+        phaseRange = (target - now - 0.2)...(target - now + 0.05)
         seekLockUntil = Date().addingTimeInterval(2)
         run { try await $0.seek(to: target) }
     }

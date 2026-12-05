@@ -44,6 +44,15 @@ extension SOAPClient {
             metadata: r["TrackMetaData"] ?? "")
     }
 
+    /// 再生位置と、それを測った時刻。Sonos がいつ測ったかは分からないので、問い合わせの行きと帰りの真ん中とし、
+    /// 片道ぶんを誤差として返す
+    func timedPositionInfo() async throws -> (info: PositionInfo, measuredAt: Date, uncertainty: Double) {
+        let sent = Date()
+        let info = try await positionInfo()
+        let roundTrip = Date().timeIntervalSince(sent)
+        return (info, sent.addingTimeInterval(roundTrip / 2), roundTrip / 2)
+    }
+
     func transportState() async throws -> TransportState {
         let r = try await call(.avTransport, "GetTransportInfo", [Self.instance])
         return TransportState(rawValue: r["CurrentTransportState"] ?? "") ?? .stopped
