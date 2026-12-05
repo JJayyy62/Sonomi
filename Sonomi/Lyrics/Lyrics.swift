@@ -80,8 +80,10 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// 次の行の歌い始めの何秒前に、次の行へ移るか（秒）。
     /// 行の動き（`LyricsMotion`。Apple Music と同じばねと、行ごとの時間差）で、次の行がこの時間で 9 割ほど
     /// 動き終わる頃に歌い始める。Apple Music は 0.65 秒ほど前に移るが、テンポの速い曲では行を歌い終わる前に
-    /// 移ってしまい、移る前に塗り終えるための先走り（`KaraokeRenderer.clock`）が大きくなるので、短めにする
-    static let transitionDuration: Double = 0.35
+    /// 移ってしまい、移る前に塗り終えるための先走り（`KaraokeRenderer.clock`）が大きくなるので、短めにする。
+    /// 基準の補正（`LyricsStore.baseOffset`）を 0.0 にして歌詞が音どおりに進むようにしたので、行の移り始めが
+    /// 遅れすぎないよう、実験として 0.35 秒から 0.1 秒早めている
+    static let transitionDuration: Double = 0.45
 
     /// `index` の行へ移る時刻。次の行の歌い始めの `transitionDuration` 秒前（前の行が始まるより前には移らない）
     static func switchTime(to index: Int, in lines: [LyricLine]) -> Double {
@@ -334,9 +336,9 @@ final class LyricsStore {
         case failed(String)
     }
     private(set) var translationStatus: TranslationStatus = .none
-    /// 常にかける基準の補正（秒）。Sonos の再生位置の取得遅れを見込んで歌詞を少し早めに進める。
-    /// 画面に出す補正値はこれを 0.0 として表す
-    static let baseOffset = 0.4
+    /// 常にかける基準の補正（秒）。Sonos の再生位置の取得遅れを見込んで歌詞を早めに進めるためのもの。
+    /// 画面に出す補正値はこれを 0.0 として表す。いまは実験として早めずに、再生位置どおりにしている
+    static let baseOffset = 0.0
 
     /// 利用者が設定する補正（秒、基準からの差）。プラスで歌詞が早く進む
     private(set) var offset: Double = LyricsStore.loadOffset()
