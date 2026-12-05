@@ -280,9 +280,9 @@ struct KaraokeWord: TextAttribute {
 /// 歌い始めた単語は少しだけ浮き上がる
 struct KaraokeRenderer: TextRenderer {
     var time: Double
-    /// まだ歌っていない部分の明るさ。Apple Music では歌う前の文字もかなり明るく（歌った文字の 7 割ほど）、
-    /// 塗りとの差は控えめ
-    var unsungOpacity: Double = 0.6
+    /// まだ歌っていない部分の明るさ。Apple Music の画面録画（2026-12-05）では、歌う前の文字は歌った文字の
+    /// 半分ほどの明るさで、塗りとの差がはっきり分かる
+    var unsungOpacity: Double = 0.5
 
     /// 浮き上がる高さ（pt）と、浮き上がるのにかける時間（秒）。
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
@@ -305,7 +305,6 @@ struct KaraokeRenderer: TextRenderer {
                     context.draw(run)
                     continue
                 }
-                let progress = word.progress(at: time)
                 let bounds = run.typographicBounds.rect
                 var wordContext = context
                 // 歌い始めると、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
@@ -316,11 +315,17 @@ struct KaraokeRenderer: TextRenderer {
                 unsung.opacity = unsungOpacity
                 unsung.draw(run)
 
-                guard progress > 0 else { continue }
+                // 塗りの先端は、Apple Music と同じく 1 文字分ほどの幅でぼかす。
+                // ぼかしの真ん中が、単語の歌い始めに左端、歌い終わりに右端へ来るように進めるので、
+                // 先端は少し先の音節に入り込み、歌い終わった単語の右端も少しあとで塗り終わる
+                // （単語の変わり目で塗りが途切れず、次の音節へ受け渡すように見える）
+                let feather = min(max(bounds.height * 0.75, 10), 28)
+                let duration = word.end - word.start
+                let elapsed = duration > 0 ? (time - word.start) / duration : (time >= word.start ? 1 : 0)
+                let center = bounds.minX + bounds.width * CGFloat(elapsed)
+                guard center + feather / 2 > bounds.minX else { continue }
                 var sung = wordContext
-                // 塗りの先端をぼかす幅（短い単語では単語の幅に合わせて狭くする）
-                let feather = min(max(bounds.width * 0.35, 6), 18)
-                let edge = bounds.minX - feather + (bounds.width + feather) * progress
+                let edge = center - feather / 2
                 let maskRect = bounds.insetBy(dx: -2, dy: -bounds.height * 0.4)
                 sung.clipToLayer { mask in
                     mask.fill(Path(maskRect), with: .linearGradient(
