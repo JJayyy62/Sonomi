@@ -11,6 +11,14 @@ struct NowPlayingView: View {
     @State private var showQuality = false
     @State private var showSound = false
     @Namespace private var artworkSpace
+    /// 歌詞の表示中にしばらく触らないと、再生ボタンなどを隠して歌詞を広く見せる（Apple Music と同じ）
+    @State private var controlsHidden = false
+    @State private var hideTask: Task<Void, Never>?
+    /// 画面に指が触れている間（その間は隠さない）
+    @State private var touching = false
+
+    /// 最後に触ってから操作部分を隠すまでの時間（秒）。Apple Music の画面録画（2026-12-05）では 4〜5 秒ほど
+    private static let hideDelay: Double = 4
 
     var body: some View {
         ZStack {
@@ -38,11 +46,34 @@ struct NowPlayingView: View {
                 }
                 .frame(maxHeight: .infinity)
 
-                PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound)
+                if !controlsHidden {
+                    // Apple Music と同じく、少し下へずれながら消える（歌詞の欄はその分だけ下へ広がる）
+                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound)
+                        .transition(.offset(y: 40).combined(with: .opacity))
+                }
             }
             .padding(.horizontal, 26)
             .padding(.bottom, 6)
         }
+        // どこを触っても（歌詞を動かす・行をタップするのも含めて）操作部分を出し、隠すまでの時間を数え直す
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in
+                    guard !touching else { return }
+                    touching = true
+                    userInteracted()
+                }
+                .onEnded { _ in
+                    touching = false
+                    userInteracted()
+                }
+        )
+        .onAppear { scheduleHide() }
+        .onChange(of: panel) { _, _ in userInteracted() }
+        .onChange(of: store.isPlaying) { _, _ in userInteracted() }
+        .onChange(of: store.lyrics.state.isSynced) { _, _ in userInteracted() }
+        // シートを閉じたら、そこから数え直す
+        .onChange(of: showRooms || showSound || showQuality) { _, _ in userInteracted() }
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
         .sonosToast()
@@ -66,6 +97,30 @@ struct NowPlayingView: View {
         .sheet(isPresented: $showQuality) {
             QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
                 .presentationDetents([.medium])
+        }
+    }
+
+    /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）
+    private var canHideControls: Bool {
+        panel == .lyrics && store.isPlaying && store.lyrics.state.isSynced
+    }
+
+    /// 触ったら操作部分を出し、隠すまでの時間を数え直す
+    private func userInteracted() {
+        if controlsHidden {
+            withAnimation(.easeOut(duration: 0.3)) { controlsHidden = false }
+        }
+        scheduleHide()
+    }
+
+    private func scheduleHide() {
+        hideTask?.cancel()
+        guard canHideControls else { return }
+        hideTask = Task {
+            try? await Task.sleep(for: .seconds(Self.hideDelay))
+            guard !Task.isCancelled, canHideControls, !touching,
+                  !showRooms, !showSound, !showQuality else { return }
+            withAnimation(.easeInOut(duration: 0.3)) { controlsHidden = true }
         }
     }
 
