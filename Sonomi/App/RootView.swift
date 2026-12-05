@@ -54,6 +54,9 @@ struct RootView: View {
         .fullScreenCover(isPresented: $showNowPlaying) {
             NowPlayingView()
                 .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerTransition))
+                // 下へスワイプして閉じている間、下げた画面の上に元の画面が見えるよう、覆いの背景は透明にする
+                // （再生画面は自分の背景で全体を塗っている）
+                .presentationBackground(.clear)
         }
         #if DEBUG
         .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0) }

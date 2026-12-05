@@ -20,6 +20,17 @@ struct NowPlayingView: View {
     /// 最後に触ってから操作部分を隠すまでの時間（秒）。Apple Music の画面録画（2026-12-05）では 4〜5 秒ほど
     private static let hideDelay: Double = 4
 
+    /// 下へスワイプして閉じるときの、画面全体を下げている量
+    @State private var pullDown: CGFloat = 0
+    /// いまのドラッグで閉じる操作をしているか（最初の動きが下向きのときだけ。nil はまだ決めていない）
+    @State private var pullingDown: Bool?
+    /// 歌詞・キューの欄（ここで始めたドラッグは欄のスクロールに使い、閉じる操作にはしない）
+    @State private var panelContentFrame: CGRect = .zero
+
+    /// これより下げて離すか、勢いよく下へ払うと閉じる
+    private static let dismissDistance: CGFloat = 140
+    private static let dismissPredicted: CGFloat = 400
+
     var body: some View {
         ZStack {
             AnimatedMeshBackground(palette: palette, animate: store.isPlaying)
@@ -35,12 +46,12 @@ struct NowPlayingView: View {
                     case .lyrics:
                         VStack(spacing: 0) {
                             compactHeader
-                            LyricsPanel()
+                            LyricsPanel().modifier(PanelFrameReader(frame: $panelContentFrame))
                         }
                     case .queue:
                         VStack(spacing: 0) {
                             compactHeader
-                            QueuePanel()
+                            QueuePanel().modifier(PanelFrameReader(frame: $panelContentFrame))
                         }
                     }
                 }
@@ -55,6 +66,12 @@ struct NowPlayingView: View {
             .padding(.horizontal, 26)
             .padding(.bottom, 6)
         }
+        // 下へスワイプすると、画面が指について下がり、離すとミニプレーヤーへ戻る（Apple Music と同じ）
+        // 角を丸める形は画面の端（安全領域の外）まで広げる。広げないと、背景の上下が切れて後ろの画面が見える
+        .mask { RoundedRectangle(cornerRadius: pullDown > 0 ? 40 : 0, style: .continuous).ignoresSafeArea() }
+        .offset(y: pullDown)
+        .gesture(pullDownGesture)
+        .coordinateSpace(.named(Self.space))
         // どこを触っても（歌詞を動かす・行をタップするのも含めて）操作部分を出し、隠すまでの時間を数え直す
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
@@ -98,6 +115,31 @@ struct NowPlayingView: View {
             QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
                 .presentationDetents([.medium])
         }
+    }
+
+    private static let space = "nowPlaying"
+
+    private var pullDownGesture: some Gesture {
+        DragGesture(minimumDistance: 10, coordinateSpace: .named(Self.space))
+            .onChanged { value in
+                if pullingDown == nil {
+                    let inPanel = panel != .none && panelContentFrame.contains(value.startLocation)
+                    let downward = value.translation.height > abs(value.translation.width)
+                    pullingDown = downward && !inPanel
+                }
+                guard pullingDown == true else { return }
+                pullDown = max(0, value.translation.height)
+            }
+            .onEnded { value in
+                defer { pullingDown = nil }
+                guard pullingDown == true else { return }
+                if value.translation.height > Self.dismissDistance
+                    || value.predictedEndTranslation.height > Self.dismissPredicted {
+                    dismiss()
+                } else {
+                    withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { pullDown = 0 }
+                }
+            }
     }
 
     /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）
@@ -419,5 +461,14 @@ struct VolumeBar: View {
                 .frame(width: 24)
         }
         .foregroundStyle(.white.opacity(0.6))
+    }
+}
+
+/// 歌詞・キューの欄の位置を、再生画面の座標で読む
+private struct PanelFrameReader: ViewModifier {
+    @Binding var frame: CGRect
+
+    func body(content: Content) -> some View {
+        content.onGeometryChange(for: CGRect.self) { $0.frame(in: .named("nowPlaying")) } action: { frame = $0 }
     }
 }
