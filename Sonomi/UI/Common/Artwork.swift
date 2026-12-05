@@ -74,17 +74,37 @@ struct ArtworkSource: Sendable {
 actor ImageLoader {
     static let shared = ImageLoader()
 
-    private let cache = NSCache<NSString, UIImage>()
-    private var inflight: [String: Task<UIImage?, Never>] = [:]
-
-    init() {
+    /// 展開した画像（鍵は「画像の鍵|大きさの種類|ピクセル」）。画面を作ったその場で同期的に引けるよう、
+    /// actor の外からも読む（NSCache はスレッドをまたいで使える）
+    nonisolated(unsafe) private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
         cache.countLimit = 400
         cache.totalCostLimit = 120 * 1024 * 1024
-    }
+        return cache
+    }()
+    /// 画像の鍵ごとに、メモリに置いた大きさ（ピクセル）。どの大きさが引けるかを探すのに使う
+    nonisolated(unsafe) private static var memorySizes: [String: Set<Int>] = [:]
+    private static let memoryLock = NSLock()
+    private var inflight: [String: Task<UIImage?, Never>] = [:]
 
     func removeAll() {
-        cache.removeAllObjects()
+        Self.cache.removeAllObjects()
+        Self.memoryLock.withLock { Self.memorySizes.removeAll() }
         ArtworkDiskCache.removeAll()
+    }
+
+    /// メモリにある、この画像の展開済みのもの（通信も読み込みもせず、すぐ返す）。
+    /// `pixels` 以上で一番小さいもの、無ければ一番大きいもの
+    nonisolated static func memoryImage(for url: URL, pixels: CGFloat) -> UIImage? {
+        let source = ArtworkSource(url: url)
+        let sizes = memoryLock.withLock { memorySizes[source.key] ?? [] }.sorted()
+        let ordered = sizes.filter { CGFloat($0) >= pixels } + sizes.filter { CGFloat($0) < pixels }.reversed()
+        for size in ordered {
+            for tier in [ArtworkSource.Tier.single, .large, .small] {
+                if let image = cache.object(forKey: "\(source.key)|\(tier.rawValue)|\(size)" as NSString) { return image }
+            }
+        }
+        return nil
     }
 
     /// メモリに置く単位（100 ピクセルごとに切り上げ）
@@ -98,7 +118,7 @@ actor ImageLoader {
         let tier = source.tier(for: pixels)
         let size = Self.bucket(pixels)
         let memoryKey = "\(source.key)|\(tier.rawValue)|\(Int(size))" as NSString
-        if let cached = cache.object(forKey: memoryKey) { return cached }
+        if let cached = Self.cache.object(forKey: memoryKey) { return cached }
         if let task = inflight[memoryKey as String] { return await task.value }
 
         // ファイルの読み書きと画像の展開で ImageLoader を止めないよう、別のタスクで行う
@@ -123,7 +143,7 @@ actor ImageLoader {
         inflight[memoryKey as String] = task
         let image = await task.value
         inflight[memoryKey as String] = nil
-        if let image { store(image, for: memoryKey) }
+        if let image { Self.store(image, key: source.key, size: size, memoryKey: memoryKey) }
         return image
     }
 
@@ -133,9 +153,7 @@ actor ImageLoader {
         let source = ArtworkSource(url: url)
         let size = Self.bucket(pixels)
         let tiers: [ArtworkSource.Tier] = source.variants[.single] != nil ? [.single] : [.large, .small]
-        for tier in tiers {
-            if let cached = cache.object(forKey: "\(source.key)|\(tier.rawValue)|\(Int(size))" as NSString) { return cached }
-        }
+        if let cached = Self.memoryImage(for: url, pixels: pixels) { return cached }
         guard source.storable else { return nil }
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
             for tier in tiers {
@@ -147,9 +165,10 @@ actor ImageLoader {
         return await task.value
     }
 
-    private func store(_ image: UIImage, for key: NSString) {
+    private static func store(_ image: UIImage, key: String, size: CGFloat, memoryKey: NSString) {
         let pixels = (image.size.width * image.scale) * (image.size.height * image.scale)
-        cache.setObject(image, forKey: key, cost: Int(pixels) * 4)
+        cache.setObject(image, forKey: memoryKey, cost: Int(pixels) * 4)
+        memoryLock.withLock { _ = memorySizes[key, default: []].insert(Int(size)) }
     }
 }
 
@@ -287,8 +306,30 @@ struct ArtworkView: View {
 
     @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
+    /// いま出している画像の URL と解像度（ピクセル）。足りていれば読み直さない
+    @State private var shownURL: URL?
+    @State private var shownPixels: CGFloat = 0
     /// 表示している幅（pt）。画像をこの大きさに縮めて展開する
     @State private var width: CGFloat = 0
+
+    init(url: URL?, cornerRadius: CGFloat = 8, placeholderSymbol: String = "music.note", seed: String? = nil,
+         circular: Bool = false) {
+        self.url = url
+        self.cornerRadius = cornerRadius
+        self.placeholderSymbol = placeholderSymbol
+        self.seed = seed
+        self.circular = circular
+        // 再生画面から歌詞・キューへ切り替えるときなど、作られたその場でメモリにある画像を出す
+        // （読み込みを待つと、そのあいだ仮のカバーが見えてしまう）
+        let initial = url.flatMap { ImageLoader.memoryImage(for: $0, pixels: 0) }
+        _image = State(initialValue: initial)
+        _shownURL = State(initialValue: initial == nil ? nil : url)
+        _shownPixels = State(initialValue: initial.map(Self.pixelSize) ?? 0)
+    }
+
+    private static func pixelSize(_ image: UIImage) -> CGFloat {
+        max(image.size.width, image.size.height) * image.scale
+    }
 
     private struct LoadKey: Equatable {
         let url: URL?
@@ -299,6 +340,17 @@ struct ArtworkView: View {
     private var pixels: CGFloat {
         let points = width > 0 ? width : 60
         return max(100, (points * displayScale / 100).rounded(.up) * 100)
+    }
+
+    /// 画像を出す。別の画像に変わるときだけフェードし、同じ画像の解像度を上げるときはそのまま差し替える
+    private func show(_ newImage: UIImage, for url: URL) {
+        if shownURL == url || image == nil {
+            image = newImage
+        } else {
+            withAnimation(.easeOut(duration: 0.25)) { image = newImage }
+        }
+        shownURL = url
+        shownPixels = Self.pixelSize(newImage)
     }
 
     var body: some View {
@@ -323,15 +375,28 @@ struct ArtworkView: View {
             .task(id: LoadKey(url: url, pixels: pixels)) {
                 guard let url else {
                     image = nil
+                    shownURL = nil
                     return
                 }
                 let pixels = pixels
+                // いま出している画像で足りる（大きさが変わるアニメーションの途中など）なら読み直さない
+                if shownURL == url, shownPixels >= pixels * 0.9 { return }
+                if shownURL != url, let memory = ImageLoader.memoryImage(for: url, pixels: pixels) {
+                    show(memory, for: url)
+                    if shownPixels >= pixels * 0.9 { return }
+                }
                 // 大を取ってくるあいだは、保存済みの小（など）を先に出しておく
-                let quick = await ImageLoader.shared.cachedImage(for: url, pixels: pixels)
-                if let quick, image == nil { image = quick }
+                if shownURL != url, let quick = await ImageLoader.shared.cachedImage(for: url, pixels: pixels) {
+                    guard !Task.isCancelled else { return }
+                    show(quick, for: url)
+                }
                 let loaded = await ImageLoader.shared.image(for: url, pixels: pixels)
                 guard !Task.isCancelled else { return }
-                withAnimation(.easeOut(duration: 0.25)) { image = loaded ?? quick }
+                if let loaded {
+                    show(loaded, for: url)
+                } else if shownURL != url {
+                    image = nil
+                }
             }
     }
 }
