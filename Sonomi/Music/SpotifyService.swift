@@ -258,10 +258,10 @@ private struct Page<T: Decodable>: Decodable {
 private struct SPImage: Decodable { let url: String; let width: Int? }
 
 private extension Array where Element == SPImage {
-    /// 300px 前後の画像を選ぶ
+    /// 一番大きい画像（ふつう 640px）を選ぶ。Spotify は大きさごとに URL がまったく違うので、
+    /// どの画面でも同じ 1 枚を使い、表示する大きさに縮める（`ImageLoader`）
     var bestURL: URL? {
-        let sorted = self.sorted { ($0.width ?? 0) < ($1.width ?? 0) }
-        let pick = sorted.first { ($0.width ?? 0) >= 300 } ?? sorted.last
+        let pick = self.max { ($0.width ?? 0) < ($1.width ?? 0) }
         return pick.flatMap { URL(string: $0.url) }
     }
 }

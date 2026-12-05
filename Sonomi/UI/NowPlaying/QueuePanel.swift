@@ -142,10 +142,12 @@ private struct QueueRow: View {
 
     /// 日本語表記（Sonos がローマ字で返す Apple Music の曲）。見えている行だけ調べる
     @State private var names: TrackNames?
+    /// Apple のカタログで見つけた曲のアートワーク（再生画面と同じ画像を使うため）
+    @State private var catalogArtwork: URL?
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(url: item.artworkURL(host: host), cornerRadius: 8, seed: item.title)
+            ArtworkView(url: catalogArtwork ?? item.artworkURL(host: host), cornerRadius: 8, seed: item.title)
                 .frame(width: 46, height: 46)
                 .overlay {
                     if isCurrent {
@@ -192,9 +194,13 @@ private struct QueueRow: View {
         for attempt in 0..<6 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
             guard !Task.isCancelled else { return }
-            if let found = await TrackNameLocalizer.shared.names(title: item.title, artist: artist, album: item.album,
-                                                                  duration: duration, catalogSongID: songID) {
-                names = found
+            // 曲名の表記と一緒に、再生画面と同じ高解像度のアートワークも得る
+            if let match = await TrackNameLocalizer.shared.match(title: item.title, artist: artist, album: item.album,
+                                                                 duration: duration, catalogSongID: songID) {
+                if match.title != item.title || match.artist != artist {
+                    names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album)
+                }
+                catalogArtwork = match.artworkURL
                 return
             }
             guard await TrackNameLocalizer.shared.isPending(title: item.title, artist: artist, album: item.album,

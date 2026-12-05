@@ -1,19 +1,85 @@
 import CryptoKit
+import ImageIO
 import SwiftUI
 import UIKit
 
 // MARK: - Image loading
 
+/// アートワークの URL を、保存の鍵と、取れる大きさの URL に分ける。
+///
+/// - Apple（mzstatic）の画像は URL の大きさの部分だけが違うので、どの大きさでも同じ鍵にし、
+///   小（600×600）と大（1200×1200）の 2 つの大きさを取れるようにする
+/// - Sonos スピーカーの画像（`/getaa?u=曲の URI`）は、スピーカーの IP アドレスではなく曲の URI を鍵にする。
+///   ラジオ・ストリームは番組ごとに画像が変わるので保存しない
+/// - それ以外の https の画像は URL を鍵にした 1 枚として保存する。http の画像は保存しない
+struct ArtworkSource: Sendable {
+    enum Tier: String, Sendable { case small, large, single }
+
+    static let smallPixels: CGFloat = 600
+    static let largePixels: CGFloat = 1200
+
+    /// 保存の鍵
+    let key: String
+    /// 大きさごとの URL（Apple は small と large、それ以外は single だけ）
+    let variants: [Tier: URL]
+    /// 端末に保存してよいか
+    let storable: Bool
+
+    init(url: URL) {
+        let last = url.lastPathComponent
+        if url.host?.contains("mzstatic.com") == true,
+           let match = last.firstMatch(of: /^\d+x\d+([a-z]{0,3})\.(jpg|jpeg|png|webp)$/) {
+            let base = url.deletingLastPathComponent()
+            let suffix = String(match.1), ext = String(match.2)
+            func sized(_ pixels: CGFloat) -> URL {
+                base.appendingPathComponent("\(Int(pixels))x\(Int(pixels))\(suffix).\(ext)")
+            }
+            // 同じ画像が is1-ssl〜is5-ssl などの別のホストから配られるので、鍵にはホスト名を入れない
+            key = "apple|\(base.path)|\(suffix).\(ext)"
+            variants = [.small: sized(Self.smallPixels), .large: sized(Self.largePixels)]
+            storable = true
+            return
+        }
+        if url.path == "/getaa",
+           let uri = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "u" })?.value,
+           !uri.isEmpty {
+            let streams = ["x-sonosapi-stream:", "x-sonosapi-radio:", "x-sonosapi-hls:", "x-rincon-mp3radio:",
+                           "x-rincon-stream:", "aac:", "hls-radio:"]
+            // 曲の URI の後ろの ?sid=…&flags=… は、同じ曲でもキューと再生中で違うことがあるので鍵に入れない
+            key = "getaa|\(uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri)"
+            variants = [.single: url]
+            storable = !streams.contains { uri.lowercased().hasPrefix($0) }
+            return
+        }
+        key = url.absoluteString
+        variants = [.single: url]
+        storable = url.scheme == "https"
+    }
+
+    /// 必要な大きさ（ピクセル）に使う大きさ：小で足りれば小、それより大きければ大
+    func tier(for pixels: CGFloat) -> Tier {
+        guard variants[.single] == nil else { return .single }
+        return pixels <= Self.smallPixels ? .small : .large
+    }
+
+    func diskKey(_ tier: Tier) -> String { "\(key)|\(tier.rawValue)" }
+}
+
+/// アートワークを読み込む。
+///
+/// - 端末には、取ってきた画像をそのまま保存する（Apple は小と大の 2 つまで。`ArtworkDiskCache`）
+/// - 表示には、画面に出す大きさまで縮めて展開した画像を使い、メモリにはそれだけを置く
+///   （1200×1200 をそのまま展開すると 1 枚 5.8MB になるため）
+/// - 必要な大きさ以上で一番小さい保存済みの画像を使う。小が要るときに大しか無ければ、大を縮めて使い、取りに行かない
 actor ImageLoader {
     static let shared = ImageLoader()
 
-    private let cache = NSCache<NSURL, UIImage>()
-    private var inflight: [URL: Task<UIImage?, Never>] = [:]
+    private let cache = NSCache<NSString, UIImage>()
+    private var inflight: [String: Task<UIImage?, Never>] = [:]
 
     init() {
-        cache.countLimit = 300
-        // 高解像度のアートワーク（1200×1200 で約 5.8MB）も扱うので、枚数だけでなくメモリ量でも上限を設ける
-        cache.totalCostLimit = 150 * 1024 * 1024
+        cache.countLimit = 400
+        cache.totalCostLimit = 120 * 1024 * 1024
     }
 
     func removeAll() {
@@ -21,39 +87,98 @@ actor ImageLoader {
         ArtworkDiskCache.removeAll()
     }
 
-    func image(for url: URL) async -> UIImage? {
-        if let cached = cache.object(forKey: url as NSURL) { return cached }
-        if let task = inflight[url] { return await task.value }
+    /// メモリに置く単位（100 ピクセルごとに切り上げ）
+    private static func bucket(_ pixels: CGFloat) -> CGFloat {
+        max(100, (pixels / 100).rounded(.up) * 100)
+    }
+
+    /// `pixels`（縦横の大きさ、ピクセル）で表示する画像。必要なら取ってくる
+    func image(for url: URL, pixels: CGFloat = ArtworkSource.largePixels) async -> UIImage? {
+        let source = ArtworkSource(url: url)
+        let tier = source.tier(for: pixels)
+        let size = Self.bucket(pixels)
+        let memoryKey = "\(source.key)|\(tier.rawValue)|\(Int(size))" as NSString
+        if let cached = cache.object(forKey: memoryKey) { return cached }
+        if let task = inflight[memoryKey as String] { return await task.value }
+
         // ファイルの読み書きと画像の展開で ImageLoader を止めないよう、別のタスクで行う
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
-            if let data = ArtworkDiskCache.load(url), let image = UIImage(data: data) {
-                return await image.byPreparingForDisplay() ?? image
+            if source.storable {
+                // 小が要るときは、保存済みの大を縮めて使ってもよい
+                let usable: [ArtworkSource.Tier] = tier == .small ? [.small, .large] : [tier]
+                for candidate in usable {
+                    if let data = ArtworkDiskCache.load(source.diskKey(candidate)),
+                       let image = ImageDecoding.downsample(data, to: size) {
+                        return image
+                    }
+                }
             }
-            guard let (data, response) = try? await URLSession.shared.data(from: url),
+            guard let remote = source.variants[tier],
+                  let (data, response) = try? await URLSession.shared.data(from: remote),
                   (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-                  let image = UIImage(data: data) else { return nil }
-            ArtworkDiskCache.save(data, for: url)
-            return await image.byPreparingForDisplay() ?? image
+                  let image = ImageDecoding.downsample(data, to: size) else { return nil }
+            if source.storable { ArtworkDiskCache.save(data, key: source.diskKey(tier)) }
+            return image
         }
-        inflight[url] = task
+        inflight[memoryKey as String] = task
         let image = await task.value
-        inflight[url] = nil
-        if let image {
-            let pixels = (image.size.width * image.scale) * (image.size.height * image.scale)
-            cache.setObject(image, forKey: url as NSURL, cost: Int(pixels) * 4)
-        }
+        inflight[memoryKey as String] = nil
+        if let image { store(image, for: memoryKey) }
         return image
+    }
+
+    /// 通信せずにすぐ出せる画像（メモリか端末にある、必要より小さいものも含む）。
+    /// 大が要る画面で、大を取ってくるまでのあいだ小を出しておくのに使う
+    func cachedImage(for url: URL, pixels: CGFloat) async -> UIImage? {
+        let source = ArtworkSource(url: url)
+        let size = Self.bucket(pixels)
+        let tiers: [ArtworkSource.Tier] = source.variants[.single] != nil ? [.single] : [.large, .small]
+        for tier in tiers {
+            if let cached = cache.object(forKey: "\(source.key)|\(tier.rawValue)|\(Int(size))" as NSString) { return cached }
+        }
+        guard source.storable else { return nil }
+        let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
+            for tier in tiers {
+                if let data = ArtworkDiskCache.load(source.diskKey(tier)),
+                   let image = ImageDecoding.downsample(data, to: size) { return image }
+            }
+            return nil
+        }
+        return await task.value
+    }
+
+    private func store(_ image: UIImage, for key: NSString) {
+        let pixels = (image.size.width * image.scale) * (image.size.height * image.scale)
+        cache.setObject(image, forKey: key, cost: Int(pixels) * 4)
+    }
+}
+
+enum ImageDecoding {
+    /// 画像を、長い辺が `pixels` 以下になるよう縮めて展開する（元が小さければそのまま）
+    static func downsample(_ data: Data, to pixels: CGFloat) -> UIImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary)
+        else { return nil }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: max(1, Int(pixels)),
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return UIImage(cgImage: image)
     }
 }
 
 // MARK: - Disk cache
 
-/// アートワークを端末（Library/Caches/Artwork）に保存して、アプリを開き直しても通信せずに表示する。
+/// アートワークを端末（Library/Caches/ArtworkCache）に保存して、アプリを開き直しても通信せずに表示する。
 ///
-/// - 保存するのは https の画像だけ。Sonos スピーカーが返す http の画像（/getaa）は、
-///   同じ URL でも曲によって中身が変わることがあるので保存しない
+/// - 何を保存するか・鍵は `ArtworkSource` が決める（Apple は小と大、Sonos の画像は曲の URI ごと）
+/// - 画像の中身は、中身の SHA-256 を名前にして 1 つだけ置き（`blobs`）、鍵ごとにどの中身かを指す小さな
+///   ファイルを置く（`keys`）。Sonos の画像は曲ごとの鍵なので、同じアルバムの曲が同じジャケットを
+///   何曲分取ってきても、端末には 1 枚だけ残る
 /// - 30 日で期限切れにする（URL が同じまま画像が差し替わることへの備え）
-/// - 合計 200MB を超えたら、最後に使った日時が古いものから 150MB まで消す
+/// - 画像の合計が 200MB を超えたら、最後に使った日時が古いものから 150MB まで消す
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 enum ArtworkDiskCache {
     private static let lifetime: TimeInterval = 30 * 24 * 60 * 60
@@ -66,32 +191,49 @@ enum ArtworkDiskCache {
 
     static let directory: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Artwork", isDirectory: true)
+        // 以前の保存先（URL ごと・鍵ごとに画像をそのまま置いていた）は使わないので消す
+        for legacy in ["Artwork", "Artwork2"] {
+            try? FileManager.default.removeItem(at: base.appendingPathComponent(legacy, isDirectory: true))
+        }
+        return base.appendingPathComponent("ArtworkCache", isDirectory: true)
     }()
+    private static var blobs: URL { directory.appendingPathComponent("blobs", isDirectory: true) }
+    private static var keys: URL { directory.appendingPathComponent("keys", isDirectory: true) }
 
-    private static func fileURL(for url: URL) -> URL? {
-        guard url.scheme == "https" else { return nil }
-        let hash = SHA256.hash(data: Data(url.absoluteString.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appendingPathComponent(hash)
+    private static func sha256(_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
-    static func load(_ url: URL) -> Data? {
-        guard let file = fileURL(for: url),
-              let created = (try? file.resourceValues(forKeys: [.creationDateKey]))?.creationDate else { return nil }
-        guard Date().timeIntervalSince(created) < lifetime else {
-            try? FileManager.default.removeItem(at: file)
+    private static func keyFile(_ key: String) -> URL {
+        keys.appendingPathComponent(sha256(Data(key.utf8)))
+    }
+
+    static func load(_ key: String) -> Data? {
+        let pointer = keyFile(key)
+        guard let created = (try? pointer.resourceValues(forKeys: [.creationDateKey]))?.creationDate,
+              let name = try? String(contentsOf: pointer, encoding: .utf8) else { return nil }
+        let blob = blobs.appendingPathComponent(name)
+        guard Date().timeIntervalSince(created) < lifetime, let data = try? Data(contentsOf: blob) else {
+            // 期限切れ、または中身が消されている（古いものから消したとき）
+            try? FileManager.default.removeItem(at: pointer)
             return nil
         }
-        guard let data = try? Data(contentsOf: file) else { return nil }
         // 最後に使った日時（古いものから消すときの順番に使う）
-        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: blob.path)
         return data
     }
 
-    static func save(_ data: Data, for url: URL) {
-        guard let file = fileURL(for: url) else { return }
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        try? data.write(to: file, options: .atomic)
+    static func save(_ data: Data, key: String) {
+        let name = sha256(data)
+        let blob = blobs.appendingPathComponent(name)
+        try? FileManager.default.createDirectory(at: blobs, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: keys, withIntermediateDirectories: true)
+        if FileManager.default.fileExists(atPath: blob.path) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: blob.path)
+        } else {
+            try? data.write(to: blob, options: .atomic)
+        }
+        try? Data(name.utf8).write(to: keyFile(key), options: .atomic)
         lock.lock()
         savesSinceTrim += 1
         let shouldTrim = savesSinceTrim >= trimInterval
@@ -100,13 +242,14 @@ enum ArtworkDiskCache {
         if shouldTrim { trim() }
     }
 
-    /// 合計が上限を超えていたら、最後に使った日時が古いものから消す
+    /// 画像の合計が上限を超えていたら、最後に使った日時が古いものから消す。
+    /// 消した画像を指していた鍵は、次に読んだときに消える
     static func trim() {
-        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
-        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: keys)
+        let resourceKeys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let files = try? FileManager.default.contentsOfDirectory(at: blobs, includingPropertiesForKeys: resourceKeys)
         else { return }
         var entries = files.compactMap { file -> (url: URL, size: Int, used: Date)? in
-            guard let values = try? file.resourceValues(forKeys: Set(keys)) else { return nil }
+            guard let values = try? file.resourceValues(forKeys: Set(resourceKeys)) else { return nil }
             return (file, values.fileSize ?? 0, values.contentModificationDate ?? .distantPast)
         }
         var total = entries.reduce(0) { $0 + $1.size }
@@ -120,8 +263,10 @@ enum ArtworkDiskCache {
 
     /// 保存してある画像の合計サイズ（バイト）
     static func usage() -> Int {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.fileSizeKey])) ?? []
-        return files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        [blobs, keys].reduce(0) { total, folder in
+            let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.fileSizeKey])) ?? []
+            return total + files.reduce(0) { $0 + ((try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0) }
+        }
     }
 
     static func removeAll() {
@@ -140,11 +285,26 @@ struct ArtworkView: View {
     /// 丸く切り抜くとき（レコードのレーベルなど）は頭文字を中央に置く
     var circular = false
 
+    @Environment(\.displayScale) private var displayScale
     @State private var image: UIImage?
+    /// 表示している幅（pt）。画像をこの大きさに縮めて展開する
+    @State private var width: CGFloat = 0
+
+    private struct LoadKey: Equatable {
+        let url: URL?
+        let pixels: CGFloat
+    }
+
+    /// 必要な大きさ（ピクセル、100 ごとに切り上げ）。幅がまだ分からないうちは小さめにする
+    private var pixels: CGFloat {
+        let points = width > 0 ? width : 60
+        return max(100, (points * displayScale / 100).rounded(.up) * 100)
+    }
 
     var body: some View {
         Color.clear
             .aspectRatio(1, contentMode: .fit)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .overlay {
                 if let image {
                     Image(uiImage: image)
@@ -160,13 +320,18 @@ struct ArtworkView: View {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Theme.hairline, lineWidth: 0.5)
             }
-            .task(id: url) {
+            .task(id: LoadKey(url: url, pixels: pixels)) {
                 guard let url else {
                     image = nil
                     return
                 }
-                let loaded = await ImageLoader.shared.image(for: url)
-                withAnimation(.easeOut(duration: 0.25)) { image = loaded }
+                let pixels = pixels
+                // 大を取ってくるあいだは、保存済みの小（など）を先に出しておく
+                let quick = await ImageLoader.shared.cachedImage(for: url, pixels: pixels)
+                if let quick, image == nil { image = quick }
+                let loaded = await ImageLoader.shared.image(for: url, pixels: pixels)
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeOut(duration: 0.25)) { image = loaded ?? quick }
             }
     }
 }
@@ -248,7 +413,8 @@ struct ArtworkPalette: Equatable {
     ])
 
     static func load(from url: URL?) async -> ArtworkPalette {
-        guard let url, let image = await ImageLoader.shared.image(for: url) else { return .fallback }
+        // 3×3 の平均色を取るだけなので、小さく展開すれば足りる
+        guard let url, let image = await ImageLoader.shared.image(for: url, pixels: 100) else { return .fallback }
         return extract(from: image) ?? .fallback
     }
 
