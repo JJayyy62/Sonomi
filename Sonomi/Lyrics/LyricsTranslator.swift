@@ -97,14 +97,35 @@ enum LyricsTranslator {
         }
     }
 
-    /// 訳す必要があるか。歌詞の大半が翻訳先の言語で書かれていれば訳さない
+    /// 訳す必要があるか。翻訳先の言語の行が 2 割以上あれば訳さない
+    ///
+    /// 歌詞全体の主な言語だけで決めると、英語の混ざった日本語の曲が「英語」と判定されて訳されてしまう。
+    /// そのため 1 行ずつ言語を見て、翻訳先の言語で書かれた行の割合で決める。
+    /// 日本語はかな（ひらがな・カタカナ）を含む行を日本語とみなす（短い行でも確実に判定できる）
     static func needsTranslation(_ texts: [String], to language: String) -> Bool {
-        let joined = texts.joined(separator: "\n")
-        guard !joined.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
+        let lines = texts.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { line in line.unicodeScalars.contains { CharacterSet.letters.contains($0) } }
+        guard !lines.isEmpty else { return false }
+        let inTarget = lines.filter { isWritten($0, in: language) }.count
+        return Double(inTarget) / Double(lines.count) < targetShareToSkip
+    }
+
+    /// 翻訳先の言語の行がこの割合以上あれば、その言語の曲とみなして訳さない
+    private static let targetShareToSkip = 0.2
+
+    private static func isWritten(_ line: String, in language: String) -> Bool {
+        if sameLanguage(language, "ja"), line.unicodeScalars.contains(where: isKana) { return true }
         let recognizer = NLLanguageRecognizer()
-        recognizer.processString(joined)
-        guard let dominant = recognizer.dominantLanguage else { return true }
-        return !sameLanguage(dominant.rawValue, language)
+        recognizer.processString(line)
+        guard let dominant = recognizer.dominantLanguage else { return false }
+        return sameLanguage(dominant.rawValue, language)
+    }
+
+    private static func isKana(_ scalar: Unicode.Scalar) -> Bool {
+        switch scalar.value {
+        case 0x3041...0x309F, 0x30A1...0x30FA, 0x30FD...0x30FF, 0x31F0...0x31FF, 0xFF66...0xFF9D: true
+        default: false
+        }
     }
 
     private static func sameLanguage(_ a: String, _ b: String) -> Bool {
