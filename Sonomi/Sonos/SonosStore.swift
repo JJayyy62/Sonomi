@@ -435,10 +435,10 @@ final class SonosStore {
             let names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? track.album)
             self.trackNames = names
             // ローマ字では歌詞が見つからなかった曲は、日本語表記でもう一度探す
-            if case .notFound = self.lyrics.state {
-                self.lyrics.load(title: names.title, artist: names.artist, album: names.album ?? track.album,
-                                 duration: track.duration)
-            }
+            // （ローマ字での検索がまだ終わっていなければ、終わって見つからなかったときに探す）
+            self.lyrics.searchAgainIfNotFound(title: track.title, artist: track.artist, withTitle: names.title,
+                                              artist: names.artist, album: names.album ?? track.album,
+                                              duration: track.duration)
         }
     }
 

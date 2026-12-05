@@ -312,6 +312,25 @@ final class LyricsStore {
 
     /// 取得したままの時間同期の歌詞（取得元の翻訳を含む）。翻訳の設定を変えたときに付け直すため
     @ObservationIgnored private var fetchedLines: [LyricLine]?
+    /// 見つからなかったときに探し直す名前（曲の鍵 → 日本語表記など）
+    @ObservationIgnored private var fallbackNames: [String: (title: String, artist: String, album: String, duration: Double)] = [:]
+
+    /// Sonos が渡す名前（ローマ字の曲名など）で見つからなかった曲を、別の名前（日本語表記）でもう一度探す。
+    /// まだ探している途中なら覚えておき、「見つからない」で終わったときに探し直す
+    /// （歌詞の検索は LiriQo を待つので、日本語表記が先に分かることが多い）
+    func searchAgainIfNotFound(title: String, artist: String, withTitle newTitle: String, artist newArtist: String,
+                               album: String, duration: Double) {
+        let key = "\(title)|\(artist)".lowercased()
+        guard key == currentKey else { return }
+        switch state {
+        case .notFound:
+            load(title: newTitle, artist: newArtist, album: album, duration: duration)
+        case .loading, .idle:
+            fallbackNames[key] = (newTitle, newArtist, album, duration)
+        default:
+            break
+        }
+    }
 
     /// 歌詞を表示し、必要なら翻訳を始める
     private func show(_ newState: State, source: LyricsSource?) {
@@ -324,6 +343,10 @@ final class LyricsStore {
         }
         self.source = source
         translateIfNeeded()
+        // 見つからなかった曲に別の名前（日本語表記）が分かっていれば、それで探し直す
+        if case .notFound = newState, let key = currentKey, let names = fallbackNames.removeValue(forKey: key) {
+            load(title: names.title, artist: names.artist, album: names.album, duration: names.duration)
+        }
     }
 
     /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
