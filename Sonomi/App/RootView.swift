@@ -191,6 +191,8 @@ struct MiniPlayer: View {
             .offset(x: dragOffset)
             .opacity(1 - min(abs(dragOffset) / 160, 0.5))
             Spacer(minLength: 4)
+            // Apple Music と同じく、スキップを再生ボタンに寄せてカプセルの丸い端から離す
+            HStack(spacing: 4) {
             Button { store.togglePlayPause() } label: {
                 Image(systemName: store.isPlaying ? "pause.fill" : "play.fill")
                     .font(.title3)
@@ -206,11 +208,13 @@ struct MiniPlayer: View {
                     .contentShape(Rectangle())
             }
             .accessibilityLabel("次の曲")
+            }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-        .padding(.leading, 10)
-        .padding(.trailing, 8)
+        // Apple Music と同じく、ジャケットをカプセルの丸い端から離して置く
+        .padding(.leading, 16)
+        .padding(.trailing, 16)
         .frame(height: 60)
         .contentShape(Capsule())
         .onTapGesture(perform: open)
