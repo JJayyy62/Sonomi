@@ -88,8 +88,11 @@ enum LiriQoClient {
     static let petitLyrics = "petitlyrics"
     static let lrclib = "lrclib"
     static let youtubeMusic = "ytm_line"
+    static let kugou = "kugou_legato"
     /// 使う取得元。これ以外（Kuwo・NetEase・QQ Music など）は使わない
-    static let allowedProviders = [appleMusic, unison, petitLyrics, lrclib, youtubeMusic]
+    /// （KuGou は中国の配信サービスの中で一番正確だったので、最後の手段として使う。
+    ///   30 曲で比べて、見つかったのは 25 曲・すべて単語単位・正確さ 0.97、混ざるのはクレジット行くらい）
+    static let allowedProviders = [appleMusic, unison, petitLyrics, lrclib, youtubeMusic, kugou]
 
     /// 歌詞の下の「歌詞提供」に出す取得元
     static func source(of track: Track) -> LyricsSource {
@@ -99,6 +102,7 @@ enum LiriQoClient {
         case petitLyrics: return .liriqoPetitLyrics
         case lrclib: return .liriqoLRCLIB
         case youtubeMusic: return .liriqoYouTubeMusic
+        case kugou: return .liriqoKuGou
         default: return .liriqo
         }
     }
@@ -109,16 +113,18 @@ enum LiriQoClient {
     ///    どちらにもある、またはどちらも行単位のときは Apple Music
     /// 2. どちらにも時刻付きの歌詞が無ければ、Unison・PetitLyrics の時刻付きの歌詞
     ///    （単語単位がある方。同じなら Unison）。時刻は Apple Music か lrc.red に合わせてずらす
-    /// 3. それも無ければ、最後の手段として LRCLIB → YouTube Music の時刻付きの歌詞。
+    /// 3. それも無ければ、最後の手段として LRCLIB → YouTube Music → KuGou の時刻付きの歌詞。
     ///    時刻を 2 と同じく合わせ、合わせられないほどずれている（別の版の）ものは使わない
-    /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music の時刻なしの歌詞
+    ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
+    /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music → KuGou の時刻なしの歌詞
     ///
     /// 曲の長さが ±10 秒以上違う候補と、ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
     /// 何も無ければ nil
-    static func select(lrcRed: [LyricLine]?, tracks: [Track], duration: Double) -> (LyricsStore.State, LyricsSource)? {
+    static func select(lrcRed: [LyricLine]?, tracks: [Track], duration: Double,
+                       title: String = "") -> (LyricsStore.State, LyricsSource)? {
         let lrcRed = lrcRed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil }
         let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) }
-        let usable = tracks.filter { track in
+        let usable = tracks.map { $0.provider == kugou ? withoutCredits($0, title: title) : $0 }.filter { track in
             guard allowedProviders.contains(track.provider) else { return false }
             guard duration > 0, let d = track.duration, d > 0 else { return true }
             return abs(d - duration) <= 10
@@ -151,8 +157,8 @@ enum LiriQoClient {
             return (state(from: aligned(pick, to: reference)), source(of: pick))
         }
 
-        // 3. 最後の手段：LRCLIB → YouTube Music の時刻付きの歌詞
-        for provider in [lrclib, youtubeMusic] {
+        // 3. 最後の手段：LRCLIB → YouTube Music → KuGou の時刻付きの歌詞
+        for provider in [lrclib, youtubeMusic, kugou] {
             if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }),
                timingMatches(track.timed ?? [], reference) {
                 return (state(from: aligned(track, to: reference)), source(of: track))
@@ -167,6 +173,32 @@ enum LiriQoClient {
             }
         }
         return nil
+    }
+
+    // MARK: クレジット行を取り除く
+
+    /// KuGou の歌詞の頭にある、歌詞ではない行を取り除く
+    /// - クレジット：「编曲：Ayase」「Lyrics by：…」「Produced by：…」「Mix：…」「Recorded at：…」など、
+    ///   短い見出しにコロン（全角・半角）が続く行。曲の頭に続くものだけを取り除く（歌詞の途中の「：」は残す）
+    /// - 見出し：「曲名 - アーティスト (中国語の訳名)」の行
+    static func withoutCredits(_ track: Track, title: String) -> Track {
+        guard var timed = track.timed, !timed.isEmpty else { return track }
+        let fold: (String) -> String = {
+            $0.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
+        }
+        let song = fold(LyricsQuery.clean(title))
+        func isCredit(_ text: String) -> Bool {
+            text.firstMatch(of: /^[^：:]{1,30}[：:]/) != nil
+        }
+        func isHeading(_ text: String) -> Bool {
+            text.contains(" - ") && !song.isEmpty && fold(text).contains(song)
+        }
+        while let first = timed.first, isCredit(first.text) || isHeading(first.text) {
+            timed.removeFirst()
+        }
+        var track = track
+        track.timed = timed
+        return track
     }
 
     // MARK: タイミングの補正

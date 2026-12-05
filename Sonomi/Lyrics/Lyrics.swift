@@ -125,6 +125,7 @@ enum LyricsSource: String, Sendable, Codable {
     case liriqoPetitLyrics = "LiriQo(PetitLyrics)"
     case liriqoLRCLIB = "LiriQo(LRCLIB)"
     case liriqoYouTubeMusic = "LiriQo(YouTube Music)"
+    case liriqoKuGou = "LiriQo(KuGou)"
     /// 以前に保存した歌詞（取得元が分からないもの）を読むために残す
     case liriqo = "LiriQo"
 
@@ -146,7 +147,7 @@ enum LyricsService {
     }
 
     /// 歌詞を探す（選び方は `LiriQoClient.select`）
-    /// - lrc.red と LiriQo（Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music）に同時に問い合わせる。
+    /// - lrc.red と LiriQo（Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music・KuGou）に同時に問い合わせる。
     ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
         async let red = LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration)
@@ -158,7 +159,7 @@ enum LyricsService {
         if case .synced(let lines) = redState { redLines = lines }
         var tracks: [LiriQoClient.Track] = []
         if case .found(let found) = liriqoResult { tracks = found }
-        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration) {
+        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration, title: title) {
             return (state, source)
         }
         // どちらも通信エラーなら「失敗」（保存せず、次に開いたときに取り直す）。それ以外は「見つからない」
@@ -265,10 +266,9 @@ final class LyricsStore {
     }
 
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
-    /// （v6: lrc.red・Apple Music・Unison・PetitLyrics、最後に LRCLIB・YouTube Music から選ぶようにしたので、
-    /// それ以前に保存した歌詞は使わない）
+    /// （v7: 最後の手段に KuGou を足したので、それ以前に保存した歌詞〈特に「見つからない」〉は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v6|\(key)"
+        "v7|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
