@@ -377,12 +377,12 @@ struct LyricLineView: View {
                 VStack(alignment: alignment, spacing: 6) {
                     if !line.text.isEmpty {
                         lyricView(words: line.words, plain: line.text, clock: clock?.main, baseOpacity: 1,
-                                  font: .system(size: 32, weight: .bold))
+                                  size: 32, weight: .bold)
                     }
                     if !line.backgroundText.isEmpty {
                         lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
                                   baseOpacity: 0.75,
-                                  font: .system(size: 21, weight: .semibold))
+                                  size: 21, weight: .semibold)
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
                     if let translation = line.translation, !translation.isEmpty {
@@ -411,7 +411,8 @@ struct LyricLineView: View {
     /// （KaraokeRenderer で描く）。それ以外の行は普通の文字で出す
     @ViewBuilder
     private func lyricView(words: [LyricWord], plain: String, clock: KaraokeRenderer.Clock?,
-                           baseOpacity: Double, font: Font) -> some View {
+                           baseOpacity: Double, size: CGFloat, weight: Font.Weight) -> some View {
+        let font = Font.system(size: size, weight: weight)
         if isActive, let clock, !words.isEmpty {
             // 文字列への埋め込み（Text("\\(a)\\(b)")）でつなぐと単語ごとの属性が消えるので、+ でつなぐ
             words.indices.dropFirst().reduce(karaokeSegment(words[0], index: 0)) {
@@ -419,7 +420,7 @@ struct LyricLineView: View {
             }
             .font(font)
             .foregroundStyle(Theme.accent.opacity(baseOpacity))
-            .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline))
+            .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline, fontSize: size))
         } else if isActive {
             Text(plain).font(font).foregroundStyle(Theme.accent.opacity(baseOpacity))
         } else {
@@ -447,28 +448,36 @@ struct KaraokeWord: TextAttribute {
 }
 
 /// Apple Music のカラオケ風の描き方。
-/// 単語ごとに、まだ歌っていない部分を薄く描き、その上に明るい色を「左から右へ進む、端のぼやけたマスク」越しに重ねる。
-/// マスクの位置は時間に合わせてピクセル単位で動くので、文字単位で切り替わるより途切れなく塗りが進んで見える。
-/// 歌い始めた単語は少しだけ浮き上がる
+/// まだ歌っていない部分を薄く描き、その上に明るい色を「左から右へ進む、端のぼやけたマスク」越しに重ねる。
+/// 歌い始めた単語は少し浮き上がる。
+///
+/// Apple Music の画面録画（2026-12-05 23:44、単語ごとの時刻が分かっている曲）をコマごとに測った結果に合わせてある。
+/// - 塗りの位置は、単語の時間の中で一定の速さで進む。ぼかしはその位置を真ん中にした、文字の大きさの約 1.2 倍の幅で、
+///   明るさは直線的に変わる（ぼかしの真ん中を通る瞬間に、その文字はちょうど半分の明るさ）
+/// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む。
+///   次の単語は、ぼかしの先端がかかるので歌い始めの少し前からほんのり明るくなる
+/// - 表示の行の最初の単語では、ぼかしが文字の外から入ってくるように、最後の単語では文字の外まで抜けきるように進める
+///   （行の最後の単語は、歌い終わった瞬間に塗り終わる）
+/// - 歌う前の文字は、歌った文字の半分ほどの明るさ
+///
+/// 歌い始めた単語は、少し前から約 1 秒かけて 2pt ほど浮き上がる（以前に iPhone の Apple Music の画面録画で測ったもの）
 struct KaraokeRenderer: TextRenderer {
     var time: Double
     /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる（`clock`）
     var liftDeadline: Double?
-    /// まだ歌っていない部分の明るさ。Apple Music の画面録画（2026-12-05）では、歌う前の文字は歌った文字の
-    /// 半分ほどの明るさで、塗りとの差がはっきり分かる
+    /// 文字の大きさ（pt）。ぼかしの幅は、これに比例させる
+    var fontSize: CGFloat
+    /// まだ歌っていない部分の明るさ（歌った文字に対する割合）
     var unsungOpacity: Double = 0.5
 
+    /// 塗りの端のぼかしの幅（文字の大きさに対する割合）
+    static let featherRatio: CGFloat = 1.2
     /// 浮き上がる高さ（pt）と、浮き上がるのにかける時間（秒）。
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
     static let liftHeight: CGFloat = 2
     static let liftDuration: Double = 1.0
     /// 歌い始めの何秒前から浮き始めるか
     static let liftLead: Double = 0.1
-
-    /// 単語の歌い終わりのあと、塗りの先端のぼかしが右端を抜けきるまでにかける最長の時間（秒）。
-    /// 長く伸ばす単語は塗りの進みが遅いので、そのままだと抜けきるまで長くかかる。これ以内に塗り終える
-    /// （この分だけ、テンポの速い曲で次の行へ移る前に塗り終えるための先走りが増えるので、短めにする）
-    static let wipeTail: Double = 0.15
 
     /// 行のカラオケを描くときの時計
     struct Clock: Equatable {
@@ -487,7 +496,7 @@ struct KaraokeRenderer: TextRenderer {
     /// 次の行へ移る時刻（`switchAt`）までに、行の塗りと浮き上がりがすべて終わるようにした時計。
     ///
     /// テンポの速い曲では、行を歌い終わる前に次の行へ移る（次の行の歌い始めの `transitionDuration` 秒前。`switchTime`）。
-    /// そのままだと塗りの途中で行が切り替わるので、塗り終わり（最後の単語の歌い終わり + `wipeTail`）が
+    /// そのままだと塗りの途中で行が切り替わるので、塗り終わり（最後の単語の歌い終わり）が
     /// 移る時刻より遅い行は、行の終わりのほうだけ時計を速めて（ふつうは 1.5 倍。行が短ければそれより速く）、移る時刻ちょうどに塗り終える。
     /// 歌より少し先に塗ることになるが、行の途中で切り替わるより自然に見える。
     /// 浮き上がりは `liftDeadline`（移る時刻）までに終わるよう、`KaraokeRenderer` で速める
@@ -496,7 +505,7 @@ struct KaraokeRenderer: TextRenderer {
         guard let deadline, let first = words.map(\.start).min(), let last = words.map(\.end).max() else {
             return Clock(time: time, liftDeadline: nil)
         }
-        let finish = last + wipeTail
+        let finish = last
         guard finish > deadline else { return Clock(time: time, liftDeadline: deadline) }
         // 速め始める時刻。遅れ（finish - deadline）の 2 倍だけ前から速めると、時計は 1.5 倍で進む。
         // 行が短くてそこまでさかのぼれなければ、行の最初から速める
@@ -523,6 +532,34 @@ struct KaraokeRenderer: TextRenderer {
         }
         let eased = t * t * t * (t * (t * 6 - 15) + 10)
         return liftHeight * CGFloat(eased)
+    }
+
+    /// 表示の 1 行の中の、単語の断片の位置と受け持つ時間
+    struct Piece {
+        var start: Double
+        var end: Double
+        var minX: CGFloat
+        var maxX: CGFloat
+    }
+
+    /// 表示の 1 行の、塗りの位置（ぼかしの真ん中の x）。
+    /// 断片の中では時間に比例して左端から右端へ進み、断片の間（歌っていない間）は止まる。
+    /// 行の最初の断片は、ぼかしの半分（`half`）だけ文字の外から入り、最後の断片は、ぼかしの半分だけ文字の外まで抜ける
+    static func rowPosition(_ pieces: [Piece], half: CGFloat, at time: Double) -> CGFloat {
+        guard let first = pieces.first, let last = pieces.last else { return 0 }
+        var knots: [(time: Double, x: CGFloat)] = []
+        for (index, piece) in pieces.enumerated() {
+            knots.append((piece.start, index == 0 ? first.minX - half : piece.minX))
+            knots.append((piece.end, index == pieces.count - 1 ? last.maxX + half : piece.maxX))
+        }
+        // 時刻が前後している単語（重なった歌い方）でも、塗りは戻らないようにする
+        for index in knots.indices.dropFirst() where knots[index].time < knots[index - 1].time {
+            knots[index].time = knots[index - 1].time
+        }
+        guard let next = knots.firstIndex(where: { $0.time > time }) else { return knots[knots.count - 1].x }
+        guard next > 0 else { return knots[0].x }
+        let a = knots[next - 1], b = knots[next]
+        return a.x + (b.x - a.x) * CGFloat((time - a.time) / (b.time - a.time))
     }
 
     /// 1 つの単語が複数の断片（run）に分かれて描かれるとき、それぞれの断片が受け持つ時間。
@@ -562,20 +599,29 @@ struct KaraokeRenderer: TextRenderer {
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         let segments = Self.segments(of: layout)
+        let feather = fontSize * Self.featherRatio
         var piece = 0
         for line in layout {
+            // この表示の行の塗りの位置（行の中の単語すべてで 1 つのマスクを使う）
+            var pieces: [Piece] = []
+            for run in line where run[KaraokeWord.self] != nil {
+                let bounds = run.typographicBounds.rect
+                let segment = segments[piece + pieces.count]
+                pieces.append(Piece(start: segment.start, end: segment.end, minX: bounds.minX, maxX: bounds.maxX))
+            }
+            piece += pieces.count
+            let center = Self.rowPosition(pieces, half: feather / 2, at: time)
+            let edge = center - feather / 2
+
             for run in line {
                 guard let word = run[KaraokeWord.self] else {
                     context.draw(run)
                     continue
                 }
-                // この断片が受け持つ時間（浮き上がりは、単語全体で一緒にする）
-                let (start, end) = segments[piece]
-                piece += 1
                 let bounds = run.typographicBounds.rect
                 var wordContext = context
                 // 歌い始めると、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
-                // 浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
+                // 浮き上がりは単語全体で一緒にする。浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
                 wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - word.start,
                                                              start: word.start, deadline: liftDeadline))
 
@@ -583,23 +629,8 @@ struct KaraokeRenderer: TextRenderer {
                 unsung.opacity = unsungOpacity
                 unsung.draw(run)
 
-                // 塗りの先端は、Apple Music と同じく 1 文字分ほどの幅でぼかす。
-                // ぼかしの真ん中が、単語の歌い始めに左端、歌い終わりに右端へ来るように進めるので、
-                // 先端は少し先の音節に入り込み、歌い終わった単語の右端も少しあとで塗り終わる
-                // （単語の変わり目で塗りが途切れず、次の音節へ受け渡すように見える）
-                let feather = min(max(bounds.height * 0.75, 10), 28)
-                let duration = end - start
-                let elapsed = duration > 0 ? (time - start) / duration : (time >= start ? 1 : 0)
-                var center = bounds.minX + bounds.width * CGFloat(elapsed)
-                // 歌い終わったあとは、遅くとも `wipeTail` 秒で先端のぼかしが右端を抜けきるようにする
-                // （次の行へ移る前に塗り終えるため。`clock`）
-                if time > end {
-                    let tail = min(1, (time - end) / Self.wipeTail)
-                    center = max(center, bounds.maxX + feather / 2 * CGFloat(tail))
-                }
-                guard center + feather / 2 > bounds.minX else { continue }
+                guard edge + feather > bounds.minX else { continue }
                 var sung = wordContext
-                let edge = center - feather / 2
                 let maskRect = bounds.insetBy(dx: -2, dy: -bounds.height * 0.4)
                 sung.clipToLayer { mask in
                     mask.fill(Path(maskRect), with: .linearGradient(
