@@ -451,14 +451,16 @@ struct KaraokeWord: TextAttribute {
 /// まだ歌っていない部分を薄く描き、その上に明るい色を「左から右へ進む、端のぼやけたマスク」越しに重ねる。
 /// 歌い始めた単語は少し浮き上がる。
 ///
-/// Apple Music の画面録画（2026-12-05 23:44、単語ごとの時刻が分かっている曲）をコマごとに測った結果に合わせてある。
-/// - 塗りの位置は、単語の時間の中で一定の速さで進む。ぼかしはその位置を真ん中にした、文字の大きさの約 1.2 倍の幅で、
-///   明るさは直線的に変わる（ぼかしの真ん中を通る瞬間に、その文字はちょうど半分の明るさ）
-/// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む。
-///   次の単語は、ぼかしの先端がかかるので歌い始めの少し前からほんのり明るくなる
-/// - 表示の行の最初の単語では、ぼかしが文字の外から入ってくるように、最後の単語では文字の外まで抜けきるように進める
-///   （行の最後の単語は、歌い終わった瞬間に塗り終わる）
+/// 見た目は Apple Music の画面録画（2026-12-05 23:44、単語ごとの時刻が分かっている曲）をコマごとに測った結果に合わせてある。
+/// - 塗りは単語の時間の中で一定の速さで進む。ぼかしの幅は文字の大きさの約 1.2 倍で、明るさは直線的に変わる
+/// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む
 /// - 歌う前の文字は、歌った文字の半分ほどの明るさ
+///
+/// ただし塗りの位置は Apple Music より半歩早い。Apple Music はぼかしの真ん中を歌っている位置に置くので、文字が明るくなりきるのは
+/// 歌ったあとになり、音より遅れて見えた（2026-12-06。再生位置は音と 0.05 秒以内で合っていることを録音で確かめたうえで）。ここでは、ぼかしの後ろの端
+/// （明るさが最大になるところ）を歌っている位置に置く。文字は歌い始めにちょうど半分ほどの明るさになり、歌い終わりに明るくなりきる。
+/// ぼかしはその先を照らすので、次の文字は歌う少し前からほんのり明るくなる。
+/// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる
 ///
 /// 歌い始めた単語は、少し前から約 1 秒かけて 2pt ほど浮き上がる（以前に iPhone の Apple Music の画面録画で測ったもの）
 struct KaraokeRenderer: TextRenderer {
@@ -542,15 +544,18 @@ struct KaraokeRenderer: TextRenderer {
         var maxX: CGFloat
     }
 
-    /// 表示の 1 行の、塗りの位置（ぼかしの真ん中の x）。
+    /// 表示の 1 行の、歌っている位置（ぼかしの後ろの端の x。ここより左は明るくなりきっている）。
     /// 断片の中では時間に比例して左端から右端へ進み、断片の間（歌っていない間）は止まる。
-    /// 行の最初の断片は、ぼかしの半分（`half`）だけ文字の外から入り、最後の断片は、ぼかしの半分だけ文字の外まで抜ける
-    static func rowPosition(_ pieces: [Piece], half: CGFloat, at time: Double) -> CGFloat {
-        guard let first = pieces.first, let last = pieces.last else { return 0 }
-        var knots: [(time: Double, x: CGFloat)] = []
-        for (index, piece) in pieces.enumerated() {
-            knots.append((piece.start, index == 0 ? first.minX - half : piece.minX))
-            knots.append((piece.end, index == pieces.count - 1 ? last.maxX + half : piece.maxX))
+    /// 歌い始める前は、ぼかし（幅 `feather`）が文字にかからない位置で待ち、行の最初の断片と同じ速さで入ってくる
+    /// （入ってくるのにかける時間は長くても 0.3 秒）
+    static func rowPosition(_ pieces: [Piece], feather: CGFloat, at time: Double) -> CGFloat {
+        guard let first = pieces.first else { return 0 }
+        let speed = first.end > first.start ? (first.maxX - first.minX) / CGFloat(first.end - first.start) : 0
+        let entry = speed > 0 ? min(0.3, Double(feather / speed)) : 0
+        var knots: [(time: Double, x: CGFloat)] = [(first.start - entry, first.minX - feather)]
+        for piece in pieces {
+            knots.append((piece.start, piece.minX))
+            knots.append((piece.end, piece.maxX))
         }
         // 時刻が前後している単語（重なった歌い方）でも、塗りは戻らないようにする
         for index in knots.indices.dropFirst() where knots[index].time < knots[index - 1].time {
@@ -610,8 +615,7 @@ struct KaraokeRenderer: TextRenderer {
                 pieces.append(Piece(start: segment.start, end: segment.end, minX: bounds.minX, maxX: bounds.maxX))
             }
             piece += pieces.count
-            let center = Self.rowPosition(pieces, half: feather / 2, at: time)
-            let edge = center - feather / 2
+            let edge = Self.rowPosition(pieces, feather: feather, at: time)
 
             for run in line {
                 guard let word = run[KaraokeWord.self] else {
