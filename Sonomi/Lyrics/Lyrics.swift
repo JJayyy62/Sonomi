@@ -231,8 +231,11 @@ enum LyricsService {
                                                      isrc: isrc) {
             return (state, source)
         }
-        // どちらも通信エラーなら「失敗」（保存せず、次に開いたときに取り直す）。それ以外は「見つからない」
-        if case .failed = liriqoResult, redState == .failed { return (.failed, nil) }
+        // どちらかが通信エラーなら「失敗」（保存せず、少しして探し直す）。両方が答えて無かったときだけ「見つからない」。
+        // LiriQo はサーバーが落ちていることがあり（2026-12-06 は Cloudflare のエラー 1033 が続いた）、
+        // そのときに lrc.red に無い曲を「見つからない」として 1 日保存すると、あるはずの歌詞が出なくなる
+        if case .failed = liriqoResult { return (.failed, nil) }
+        if redState == .failed { return (.failed, nil) }
         return (.notFound, nil)
     }
 }
@@ -413,13 +416,21 @@ final class LyricsStore {
                 self.show(saved.0, source: saved.1)
                 return
             }
-            let (result, source) = await LyricsService.lookup(title: title, artist: artist, album: album, duration: duration)
-            guard let self, !Task.isCancelled, self.currentKey == key else { return }
-            if result != .failed && result != .idle {
-                self.cache[key] = (result, source)
-                await LyricsDiskCache.shared.save(diskKey, state: result, source: source)
+            // 取得元が落ちているときなどは、同じ曲を再生している間、間をあけて探し直す
+            let retryDelays: [Double] = [10, 20, 40, 80, 160, 300]
+            for attempt in 0... {
+                let (result, source) = await LyricsService.lookup(title: title, artist: artist, album: album,
+                                                                  duration: duration)
+                guard let self, !Task.isCancelled, self.currentKey == key else { return }
+                if result != .failed && result != .idle {
+                    self.cache[key] = (result, source)
+                    await LyricsDiskCache.shared.save(diskKey, state: result, source: source)
+                }
+                self.show(result, source: source)
+                guard result == .failed else { return }
+                try? await Task.sleep(for: .seconds(retryDelays[min(attempt, retryDelays.count - 1)]))
+                if Task.isCancelled { return }
             }
-            self.show(result, source: source)
         }
     }
 

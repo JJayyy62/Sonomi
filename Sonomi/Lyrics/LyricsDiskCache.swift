@@ -20,6 +20,9 @@ actor LyricsDiskCache {
         var plain: [String]?
         var source: LyricsSource?
         var savedAt: Date
+        /// 「見つからない」を、すべての取得元が答えた上で決めたか。
+        /// これが無い「見つからない」は、取得元が落ちていても保存していたころのものなので使わない
+        var checkedAll: Bool?
     }
 
     private let directory: URL = {
@@ -38,7 +41,8 @@ actor LyricsDiskCache {
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
         let lifetime = (entry.kind == .synced || entry.kind == .plain) ? Self.foundLifetime : Self.missLifetime
-        guard Date().timeIntervalSince(entry.savedAt) < lifetime else {
+        guard Date().timeIntervalSince(entry.savedAt) < lifetime,
+              entry.kind != .notFound || entry.checkedAll == true else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
@@ -57,7 +61,7 @@ actor LyricsDiskCache {
         case .synced(let lines): entry = Entry(kind: .synced, lines: lines, source: source, savedAt: Date())
         case .plain(let lines): entry = Entry(kind: .plain, plain: lines, source: source, savedAt: Date())
         case .instrumental: entry = Entry(kind: .instrumental, source: source, savedAt: Date())
-        case .notFound: entry = Entry(kind: .notFound, savedAt: Date())
+        case .notFound: entry = Entry(kind: .notFound, savedAt: Date(), checkedAll: true)
         case .idle, .loading, .failed: return
         }
         guard let data = try? JSONEncoder().encode(entry) else { return }
