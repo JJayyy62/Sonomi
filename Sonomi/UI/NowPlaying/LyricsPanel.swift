@@ -414,7 +414,9 @@ struct LyricLineView: View {
                            baseOpacity: Double, font: Font) -> some View {
         if isActive, let clock, !words.isEmpty {
             // 文字列への埋め込み（Text("\\(a)\\(b)")）でつなぐと単語ごとの属性が消えるので、+ でつなぐ
-            words.dropFirst().reduce(karaokeSegment(words[0])) { $0 + karaokeSegment($1) }
+            words.indices.dropFirst().reduce(karaokeSegment(words[0], index: 0)) {
+                $0 + karaokeSegment(words[$1], index: $1)
+            }
             .font(font)
             .foregroundStyle(Theme.accent.opacity(baseOpacity))
             .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline))
@@ -427,12 +429,14 @@ struct LyricLineView: View {
     }
 }
 
-private func karaokeSegment(_ word: LyricWord) -> Text {
-    Text(verbatim: word.text).customAttribute(KaraokeWord(start: word.start, end: word.end))
+private func karaokeSegment(_ word: LyricWord, index: Int) -> Text {
+    Text(verbatim: word.text).customAttribute(KaraokeWord(index: index, start: word.start, end: word.end))
 }
 
 /// 単語の歌う時間（KaraokeRenderer が塗る位置を決めるのに使う）
 struct KaraokeWord: TextAttribute {
+    /// 行の中で何番目の単語か（同じ時刻の単語どうしを区別して、1 つの単語の断片をまとめるため）
+    var index: Int
     var start: Double
     var end: Double
 
@@ -521,13 +525,53 @@ struct KaraokeRenderer: TextRenderer {
         return liftHeight * CGFloat(eased)
     }
 
+    /// 1 つの単語が複数の断片（run）に分かれて描かれるとき、それぞれの断片が受け持つ時間。
+    ///
+    /// 単語は、折り返しで複数の行にまたがったり、同じ行の中でも日本語と英字でフォントが変わって
+    /// 別の断片になったりする。断片ごとに単語全体の時間で塗ると、すべての断片が同時に塗られてしまう
+    /// （1 行まるごと 1 単語の歌詞では、折り返した 2 行目が 1 行目と並んで塗られる）。
+    /// 単語の時間を、表示順に断片の幅に比例して分け、前の断片を塗り終えてから次の断片を塗る
+    static func segments(of layout: Text.Layout) -> [(start: Double, end: Double)] {
+        var pieces: [(word: KaraokeWord, width: CGFloat)] = []
+        for line in layout {
+            for run in line {
+                guard let word = run[KaraokeWord.self] else { continue }
+                pieces.append((word, run.typographicBounds.rect.width))
+            }
+        }
+        var result: [(start: Double, end: Double)] = []
+        result.reserveCapacity(pieces.count)
+        var first = 0
+        while first < pieces.count {
+            let word = pieces[first].word
+            var last = first
+            while last + 1 < pieces.count, pieces[last + 1].word == word { last += 1 }
+            let total = pieces[first...last].reduce(0) { $0 + $1.width }
+            let duration = word.end - word.start
+            var covered: CGFloat = 0
+            for index in first...last {
+                let from = total > 0 ? covered / total : CGFloat(index - first) / CGFloat(last - first + 1)
+                covered += pieces[index].width
+                let to = total > 0 ? covered / total : CGFloat(index - first + 1) / CGFloat(last - first + 1)
+                result.append((word.start + duration * Double(from), word.start + duration * Double(to)))
+            }
+            first = last + 1
+        }
+        return result
+    }
+
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        let segments = Self.segments(of: layout)
+        var piece = 0
         for line in layout {
             for run in line {
                 guard let word = run[KaraokeWord.self] else {
                     context.draw(run)
                     continue
                 }
+                // この断片が受け持つ時間（浮き上がりは、単語全体で一緒にする）
+                let (start, end) = segments[piece]
+                piece += 1
                 let bounds = run.typographicBounds.rect
                 var wordContext = context
                 // 歌い始めると、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
@@ -544,13 +588,13 @@ struct KaraokeRenderer: TextRenderer {
                 // 先端は少し先の音節に入り込み、歌い終わった単語の右端も少しあとで塗り終わる
                 // （単語の変わり目で塗りが途切れず、次の音節へ受け渡すように見える）
                 let feather = min(max(bounds.height * 0.75, 10), 28)
-                let duration = word.end - word.start
-                let elapsed = duration > 0 ? (time - word.start) / duration : (time >= word.start ? 1 : 0)
+                let duration = end - start
+                let elapsed = duration > 0 ? (time - start) / duration : (time >= start ? 1 : 0)
                 var center = bounds.minX + bounds.width * CGFloat(elapsed)
                 // 歌い終わったあとは、遅くとも `wipeTail` 秒で先端のぼかしが右端を抜けきるようにする
                 // （次の行へ移る前に塗り終えるため。`clock`）
-                if time > word.end {
-                    let tail = min(1, (time - word.end) / Self.wipeTail)
+                if time > end {
+                    let tail = min(1, (time - end) / Self.wipeTail)
                     center = max(center, bounds.maxX + feather / 2 * CGFloat(tail))
                 }
                 guard center + feather / 2 > bounds.minX else { continue }
