@@ -25,6 +25,8 @@ struct RootView: View {
     @Environment(SonosStore.self) private var store
     @State private var section: Section = .home
     @State private var showNowPlaying = false
+    /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
+    @State private var nowPlayingPanel: NowPlayingView.Panel = .none
     @Namespace private var playerTransition
     #if DEBUG
     @State private var lyricsPreview = LyricsPreviewRequest.fromLaunchArguments
@@ -52,7 +54,7 @@ struct RootView: View {
         .ignoresSafeArea(.keyboard, edges: .bottom)
         .background(Theme.ink.ignoresSafeArea())
         .fullScreenCover(isPresented: $showNowPlaying) {
-            NowPlayingView()
+            NowPlayingView(panel: $nowPlayingPanel)
                 .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerTransition))
                 // 下へスワイプして閉じている間、下げた画面の上に元の画面が見えるよう、覆いの背景は透明にする
                 // （再生画面は自分の背景で全体を塗っている）

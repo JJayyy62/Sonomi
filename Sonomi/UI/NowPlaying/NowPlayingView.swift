@@ -5,7 +5,8 @@ struct NowPlayingView: View {
 
     @Environment(SonosStore.self) private var store
     @Environment(\.dismiss) private var dismiss
-    @State private var panel: Panel = .none
+    /// 歌詞・キューのどちらを開いているか。最小化して開き直したときに同じ画面を出すため、外（RootView）で持つ
+    @Binding var panel: Panel
     @State private var palette = ArtworkPalette.fallback
     @State private var showRooms = false
     @State private var showQuality = false
