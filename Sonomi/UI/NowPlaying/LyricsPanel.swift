@@ -179,9 +179,21 @@ struct LyricsScroller: View {
         var y: CGFloat = 0
         for line in lines {
             result.append(y)
-            y += (heights[line.id] ?? 0) + spacing
+            // 間奏の「•••」は、出入りに合わせて高さを毎コマ連続して変える（測った高さを使うと、
+            // 出入りの瞬間に下の行が一気に跳んでカクつく）
+            let height = line.isInterlude ? InterludeDots.height * interludeVisibility(line.id)
+                                          : (heights[line.id] ?? 0)
+            y += height + spacing
         }
         return result
+    }
+
+    /// 間奏の「•••」の見え具合（0 → 1）。行が移るのと同じばねで、間奏に移るときに広がり、次の行に移るときに縮む
+    private func interludeVisibility(_ index: Int) -> CGFloat {
+        let shown = LyricsMotion.progress(time - LyricLine.switchTime(to: index, in: lines))
+        let hidden = index + 1 < lines.count
+            ? LyricsMotion.progress(time - LyricLine.switchTime(to: index + 1, in: lines)) : 0
+        return CGFloat(max(0, shown - hidden))
     }
 
     /// 各行を歌っているときの、表示の位置（歌詞の欄の上端に来る、歌詞の先頭からの位置）。
@@ -233,7 +245,8 @@ struct LyricsScroller: View {
                     distance: abs(line.id - (activeIndex ?? 0)),
                     unblurred: userScrolling,
                     clock: line.id == activeIndex ? clock : nil,
-                    sung: line.id < (activeIndex ?? 0))
+                    sung: line.id < (activeIndex ?? 0),
+                    interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
                 .offset(y: tops[line.id] - position)
                 .onTapGesture { onTap(line) }
@@ -341,6 +354,8 @@ struct LyricLineView: View {
     var clock: KaraokeRenderer.LineClock?
     /// 歌い終わった行。単語単位の行は、カラオケの描き方で浮き上がったままの高さで普通の文字に戻す（戻すときに沈まないように）
     var sung = false
+    /// 間奏の行の「•••」の見え具合（0 → 1）。行の位置（高さ）もこれに合わせて変わる
+    var interludeVisibility: CGFloat = 0
 
     private var alignment: HorizontalAlignment { line.side == .trailing ? .trailing : .leading }
     private var frameAlignment: Alignment { line.side == .trailing ? .trailing : .leading }
@@ -351,11 +366,12 @@ struct LyricLineView: View {
     var body: some View {
         Group {
             if line.isInterlude {
-                if isActive {
+                if interludeVisibility > 0.01 {
                     InterludeDots()
-                        .transition(.scale(scale: 0.6, anchor: .leading).combined(with: .opacity))
+                        .scaleEffect(min(interludeVisibility, 1.1), anchor: .leading)
+                        .opacity(min(interludeVisibility, 1))
                 } else {
-                    Color.clear.frame(height: 0)
+                    Color.clear.frame(height: InterludeDots.height)
                 }
             } else {
                 VStack(alignment: alignment, spacing: 6) {
@@ -555,6 +571,9 @@ struct KaraokeRenderer: TextRenderer {
 
 /// 間奏中の「• • •」
 struct InterludeDots: View {
+    /// 点の高さ 12 と上下の余白 8 ずつ
+    static let height: CGFloat = 28
+
     var body: some View {
         TimelineView(.animation) { context in
             let t = context.date.timeIntervalSinceReferenceDate

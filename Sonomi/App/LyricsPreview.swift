@@ -88,7 +88,7 @@ extension LyricsPreviewView {
         }
     }
 
-    /// 単語ごとに時間を割り振った、確認用の歌詞
+    /// 単語ごとに時間を割り振った、確認用の歌詞（2 行目のあとに長い間奏を入れ、「•••」の出入りも確かめられるようにする）
     static var demoLines: [LyricLine] {
         let phrases: [[String]] = [
             ["Testing ", "the ", "karaoke ", "sweep ", "across ", "every ", "word"],
@@ -106,9 +106,9 @@ extension LyricsPreviewView {
                 return LyricWord(start: time, end: time + step * 0.9, text: text)
             }
             lines.append(LyricLine(id: index, time: start, text: phrase.joined(), endTime: time, words: words))
-            time += 0.8
+            time += index == 1 ? 6 : 0.8
         }
-        return lines
+        return LyricLine.finalize(lines)
     }
 }
 #endif
