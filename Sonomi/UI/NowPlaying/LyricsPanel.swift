@@ -57,13 +57,13 @@ struct SyncedLyricsView: View {
     @Environment(SonosStore.self) private var store
 
     var body: some View {
-        // 単語単位の歌詞は滑らかに光らせるため更新頻度を上げる
-        let wordSynced = lines.contains { $0.isWordSynced }
-        TimelineView(.animation(minimumInterval: wordSynced ? 1.0 / 60 : 0.1, paused: !isRunning)) { context in
+        // 行の動き（`LyricsMotion`）と単語の塗りは再生位置から毎コマ計算するので、なめらかに動くよう毎秒 60 回描く
+        TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isRunning)) { context in
             let time = position(at: context.date) + store.lyrics.timingOffset
-            LyricsScroller(lines: lines, activeIndex: LyricLine.activeIndex(in: lines, at: time), time: time,
+            LyricsScroller(lines: lines, activeIndex: LyricLine.displayIndex(in: lines, at: time), time: time,
                            source: store.lyrics.source,
-                           translationStatus: store.lyrics.translationStatus) { line in
+                           translationStatus: store.lyrics.translationStatus,
+                           playing: isRunning) { line in
                 store.seek(to: max(0, line.time - store.lyrics.timingOffset))
             }
         }
@@ -85,18 +85,70 @@ struct SyncedLyricsView: View {
     }
 }
 
+/// 歌詞の行の動き（実験的に Apple Music と同じにしたもの）。
+///
+/// Apple Music の画面録画（2026-12-05、お勉強しといてよ）をコマごとに測ると、次の行へ移るとき
+/// - 行はそれぞれ、止まった状態からふわっと動き出して少しだけ行き過ぎて止まる（50% まで 0.15 秒、90% まで 0.31 秒、
+///   98% まで 0.40 秒、行き過ぎは 2% ほど）。応答 0.66 秒・減衰 0.78 のばねとほぼ同じ
+/// - 上の行から順に、1 行下がるごとに 0.05 秒ずつ遅れて動き出す（波のように流れる）
+///
+/// スクロールビューでは全部の行が一緒にしか動かないので、行ごとの位置を再生位置から計算して置く。
+/// 再生位置だけで決まるので、テンポの速い曲で次の動きが前の動きの途中で始まっても、途切れずにつながる
+enum LyricsMotion {
+    static let response: Double = 0.66
+    static let damping: Double = 0.78
+    /// 1 行下がるごとの遅れ（秒）
+    static let stagger: Double = 0.05
+    /// 遅らせるのは何行先まで（それより下は画面の外）
+    static let maxStaggerLines = 8
+    /// これだけ経てば動き終わっている（秒）
+    static let settleTime: Double = 1.2 + stagger * Double(maxStaggerLines)
+
+    /// 動き出してから `elapsed` 秒後に、どれだけ進んでいるか（0 → 1。少しだけ 1 を超えてから戻る）
+    static func progress(_ elapsed: Double) -> Double {
+        guard elapsed > 0 else { return 0 }
+        let omega = 2 * Double.pi / response
+        let root = (1 - damping * damping).squareRoot()
+        let decay = exp(-damping * omega * elapsed)
+        let phase = omega * root * elapsed
+        return 1 - decay * (cos(phase) + damping / root * sin(phase))
+    }
+
+    /// `index` の行へ移るとき、`line` の行が動き出すまでの遅れ。前の行（`index - 1`）とそれより上の行は遅れない
+    static func delay(of line: Int, movingTo index: Int) -> Double {
+        Double(min(max(line - (index - 1), 0), maxStaggerLines)) * stagger
+    }
+}
+
 struct LyricsScroller: View {
     let lines: [LyricLine]
     let activeIndex: Int?
     let time: Double
     let source: LyricsSource?
     var translationStatus: LyricsStore.TranslationStatus = .none
+    /// 再生中か（一時停止中は再生位置が進まないので、自動で戻る動きをふつうのアニメーションでする）
+    var playing = true
     let onTap: (LyricLine) -> Void
 
+    /// 行の高さ（行の番号 → 高さ）。行を置く位置の計算に使う
+    @State private var heights: [Int: CGFloat] = [:]
+    @State private var viewportHeight: CGFloat = 0
+    /// 指で歌詞を動かしている間の位置（いまの行の代わりに、この位置を画面の基準の高さに置く）。自動で追っている間は nil
+    @State private var browsePosition: CGFloat?
+    @State private var dragStart: CGFloat?
     @State private var userScrolling = false
+    /// 指を離して 3 秒たったら、いまの行へ戻る動き（戻り始めの再生位置と、いまの行の位置との差）
+    @State private var resume: (at: Double, from: CGFloat)?
     @State private var resumeTask: Task<Void, Never>?
+    /// 3 秒たって、いまの行へ戻る時が来た（戻す処理は、その時点の再生位置で行うため `onChange` でする）
+    @State private var resumeDue = false
 
-    private let anchor = UnitPoint(x: 0, y: 0.22)
+    /// 行の間隔。Apple Music の画面録画（2026-12-05）で測った、行と行の文字の間（約 42pt）に合わせる
+    private let spacing: CGFloat = 31
+    /// いまの行の上端を置く高さ（歌詞の欄の上端から）。Apple Music と同じく、いまの行の文字の上端が
+    /// アートワークの下端から約 71pt 下に来るようにする（歌詞の欄はアートワークの 14pt 下から始まる）。
+    /// この高さだと、前の行は最後の 1 行だけが、上端のぼかしの中に薄く見える
+    private let activeLineTop: CGFloat = 48
 
     private var translationNote: String? {
         switch translationStatus {
@@ -108,72 +160,112 @@ struct LyricsScroller: View {
         }
     }
 
+    /// いまの行のカラオケの時計（`KaraokeRenderer.clock`）。次の行へ移る時刻までに、塗りと浮き上がりを終わらせる。
+    /// バックコーラスは次の行に食い込んで長く続くことがあるので、本編の歌詞とは別の時計にする
+    /// （同じ時計だと、バックコーラスに合わせて本編の塗りまで大きく先走るため）
+    private var karaokeClock: KaraokeRenderer.LineClock? {
+        guard let index = activeIndex, lines.indices.contains(index) else { return nil }
+        let line = lines[index]
+        let deadline = index + 1 < lines.count ? LyricLine.switchTime(to: index + 1, in: lines) : nil
+        return KaraokeRenderer.LineClock(
+            main: KaraokeRenderer.clock(for: line.words, lineStart: line.time, switchingAt: deadline, at: time),
+            background: KaraokeRenderer.clock(for: line.background, lineStart: line.time, switchingAt: deadline, at: time))
+    }
+
+    /// 各行の上端の位置（歌詞の先頭から）
+    private func tops() -> [CGFloat] {
+        var result: [CGFloat] = []
+        result.reserveCapacity(lines.count)
+        var y: CGFloat = 0
+        for line in lines {
+            result.append(y)
+            y += (heights[line.id] ?? 0) + spacing
+        }
+        return result
+    }
+
+    /// 各行を歌っているときの、表示の位置（歌詞の欄の上端に来る、歌詞の先頭からの位置）。
+    /// いまの行を、いつも同じ高さ（`activeLineTop`）に置く
+    private func scrollTargets(tops: [CGFloat]) -> [CGFloat] {
+        tops.map { $0 - activeLineTop }
+    }
+
+    /// 自動で追っているとき、`line` の行にとっての表示の位置（`scrollTargets`）。
+    /// 最近の行の移り変わりそれぞれについて、行ごとに遅れて動き出すばねで、前の行の位置から次の行の位置へ進める
+    private func follow(for line: Int, targets: [CGFloat]) -> CGFloat {
+        guard let active = activeIndex, targets.indices.contains(active) else { return targets.first ?? 0 }
+        var position = targets[active]
+        var index = active
+        while index >= 1 {
+            let elapsed = time - LyricLine.switchTime(to: index, in: lines)
+            if elapsed > LyricsMotion.settleTime { break }
+            let remaining = 1 - LyricsMotion.progress(elapsed - LyricsMotion.delay(of: line, movingTo: index))
+            position -= (targets[index] - targets[index - 1]) * remaining
+            index -= 1
+        }
+        if let resume, time >= resume.at {
+            // 指を離したあと、いまの行へ戻る動き（全部の行が一緒に動く）
+            position += resume.from * (1 - Self.resumeProgress(time - resume.at))
+        }
+        return position
+    }
+
+    /// いまの行へ戻る動きの進み具合（応答 0.7 秒・減衰 0.9 のばね）
+    private static func resumeProgress(_ elapsed: Double) -> Double {
+        guard elapsed > 0 else { return 0 }
+        let omega = 2 * Double.pi / 0.7, damping = 0.9
+        let root = (1 - damping * damping).squareRoot()
+        let decay = exp(-damping * omega * elapsed)
+        return 1 - decay * (cos(omega * root * elapsed) + damping / root * sin(omega * root * elapsed))
+    }
+
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: 26) {
-                    Color.clear.frame(height: 24)
-                    ForEach(lines) { line in
-                        LyricLineView(
-                            line: line,
-                            isActive: line.id == activeIndex,
-                            distance: abs(line.id - (activeIndex ?? 0)),
-                            unblurred: userScrolling,
-                            time: line.id == activeIndex ? time : nil)
-                        .id(line.id)
-                        .onTapGesture { onTap(line) }
+        let clock = karaokeClock
+        let tops = tops()
+        let targets = scrollTargets(tops: tops)
+        let ready = heights.count >= lines.count && viewportHeight > 0
+        ZStack(alignment: .topLeading) {
+            ForEach(lines) { line in
+                let position = browsePosition ?? follow(for: line.id, targets: targets)
+                LyricLineView(
+                    line: line,
+                    isActive: line.id == activeIndex,
+                    distance: abs(line.id - (activeIndex ?? 0)),
+                    unblurred: userScrolling,
+                    clock: line.id == activeIndex ? clock : nil,
+                    sung: line.id < (activeIndex ?? 0))
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
+                .offset(y: tops[line.id] - position)
+                .onTapGesture { onTap(line) }
+            }
+            // 歌詞の取得元と翻訳の表示は、行間を空けずにまとめて出す
+            if source != nil || translationNote != nil, let last = lines.last {
+                VStack(alignment: .leading, spacing: 4) {
+                    if let source {
+                        LyricsCredit(source: source)
                     }
-                    // 歌詞の取得元と翻訳の表示は、行間を空けずにまとめて出す
-                    if source != nil || translationNote != nil {
-                        VStack(alignment: .leading, spacing: 4) {
-                            if let source {
-                                LyricsCredit(source: source)
-                            }
-                            if let note = translationNote {
-                                Text(note)
-                            }
-                            if case .translated = translationStatus {
-                                Text("翻訳は AI によるもので、正確でない場合があります。")
-                            }
-                        }
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.4))
-                        .padding(.top, 12)
+                    if let note = translationNote {
+                        Text(note)
                     }
-                    Color.clear.frame(height: 320)
-                }
-            }
-            .onScrollPhaseChange { _, phase in
-                switch phase {
-                case .tracking, .interacting, .decelerating:
-                    resumeTask?.cancel()
-                    if !userScrolling { withAnimation(.easeOut(duration: 0.25)) { userScrolling = true } }
-                case .idle:
-                    guard userScrolling else { return }
-                    resumeTask?.cancel()
-                    resumeTask = Task {
-                        try? await Task.sleep(for: .seconds(3))
-                        guard !Task.isCancelled else { return }
-                        withAnimation(.easeOut(duration: 0.3)) { userScrolling = false }
-                        if let activeIndex {
-                            withAnimation(.spring(response: 0.7, dampingFraction: 0.9)) {
-                                proxy.scrollTo(activeIndex, anchor: anchor)
-                            }
-                        }
+                    if case .translated = translationStatus {
+                        Text("翻訳は AI によるもので、正確でない場合があります。")
                     }
-                default:
-                    break
                 }
+                .font(.caption)
+                .foregroundStyle(.white.opacity(0.4))
+                .offset(y: tops[last.id] + (heights[last.id] ?? 0) + spacing + 12
+                        - (browsePosition ?? follow(for: last.id, targets: targets)))
             }
-            .onChange(of: activeIndex) { _, newValue in
-                guard let newValue, !userScrolling else { return }
-                withAnimation(.spring(response: 0.65, dampingFraction: 0.88)) {
-                    proxy.scrollTo(newValue, anchor: anchor)
-                }
-            }
-            .onAppear {
-                if let activeIndex { proxy.scrollTo(activeIndex, anchor: anchor) }
-            }
+        }
+        .opacity(ready ? 1 : 0)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+        .gesture(dragGesture(targets: targets))
+        .onChange(of: resumeDue) { _, due in
+            guard due else { return }
+            resumeDue = false
+            resumeToActiveLine()
         }
         .mask(
             LinearGradient(stops: [
@@ -183,6 +275,61 @@ struct LyricsScroller: View {
                 .init(color: .clear, location: 1),
             ], startPoint: .top, endPoint: .bottom))
     }
+
+    /// 指で歌詞を上下に動かす。離すと勢いのまま少し流れて止まり、3 秒たつといまの行へ戻る
+    private func dragGesture(targets: [CGFloat]) -> some Gesture {
+        let range = (targets.first ?? 0)...max(targets.first ?? 0, targets.last ?? 0)
+        return DragGesture(minimumDistance: 8)
+            .onChanged { value in
+                if dragStart == nil {
+                    resumeTask?.cancel()
+                    let current = browsePosition ?? follow(for: activeIndex ?? 0, targets: targets)
+                    dragStart = current
+                    resume = nil
+                    browsePosition = current
+                    if !userScrolling { withAnimation(.easeOut(duration: 0.25)) { userScrolling = true } }
+                }
+                guard let start = dragStart else { return }
+                // 端より先は、引っぱるほど重くなる
+                let raw = start - value.translation.height
+                let clamped = min(max(raw, range.lowerBound), range.upperBound)
+                browsePosition = clamped + (raw - clamped) / 3
+            }
+            .onEnded { value in
+                guard let start = dragStart else { return }
+                dragStart = nil
+                let target = min(max(start - value.predictedEndTranslation.height, range.lowerBound), range.upperBound)
+                withAnimation(.smooth(duration: 0.6)) { browsePosition = target }
+                scheduleResume()
+            }
+    }
+
+    private func scheduleResume() {
+        resumeTask?.cancel()
+        resumeTask = Task {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            resumeDue = true
+        }
+    }
+
+    /// 指で動かしていた位置から、いまの行へ戻る
+    private func resumeToActiveLine() {
+        guard let browsing = browsePosition, dragStart == nil else { return }
+        withAnimation(.easeOut(duration: 0.3)) { userScrolling = false }
+        let live = follow(for: activeIndex ?? 0, targets: scrollTargets(tops: tops()))
+        if playing {
+            // 再生中は、行の動きと同じく再生位置から計算して戻す（途中で次の行へ移っても途切れない）
+            resume = (at: time, from: browsing - live)
+            browsePosition = nil
+        } else {
+            withAnimation(.spring(response: 0.7, dampingFraction: 0.9)) {
+                browsePosition = live
+            } completion: {
+                if dragStart == nil { browsePosition = nil }
+            }
+        }
+    }
 }
 
 struct LyricLineView: View {
@@ -190,8 +337,10 @@ struct LyricLineView: View {
     let isActive: Bool
     let distance: Int
     let unblurred: Bool
-    /// アクティブな行だけに渡す現在時刻（単語の光り方に使う）
-    var time: Double?
+    /// アクティブな行だけに渡すカラオケの時計（単語の光り方に使う）
+    var clock: KaraokeRenderer.LineClock?
+    /// 歌い終わった行。単語単位の行は、カラオケの描き方で浮き上がったままの高さで普通の文字に戻す（戻すときに沈まないように）
+    var sung = false
 
     private var alignment: HorizontalAlignment { line.side == .trailing ? .trailing : .leading }
     private var frameAlignment: Alignment { line.side == .trailing ? .trailing : .leading }
@@ -211,11 +360,12 @@ struct LyricLineView: View {
             } else {
                 VStack(alignment: alignment, spacing: 6) {
                     if !line.text.isEmpty {
-                        lyricView(words: line.words, plain: line.text, baseOpacity: 1,
-                                  font: .system(size: 30, weight: .bold))
+                        lyricView(words: line.words, plain: line.text, clock: clock?.main, baseOpacity: 1,
+                                  font: .system(size: 32, weight: .bold))
                     }
                     if !line.backgroundText.isEmpty {
-                        lyricView(words: line.background, plain: line.backgroundText, baseOpacity: 0.75,
+                        lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
+                                  baseOpacity: 0.75,
                                   font: .system(size: 21, weight: .semibold))
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
@@ -227,7 +377,7 @@ struct LyricLineView: View {
                             .padding(.top, 2)
                     }
                 }
-                .lineSpacing(2)
+                .lineSpacing(4)
                 .multilineTextAlignment(textAlignment)
                 .fixedSize(horizontal: false, vertical: true)
             }
@@ -244,17 +394,19 @@ struct LyricLineView: View {
     /// 歌っている行の単語単位の歌詞は、Apple Music のカラオケのように、色が文字の上を途切れなく流れていく
     /// （KaraokeRenderer で描く）。それ以外の行は普通の文字で出す
     @ViewBuilder
-    private func lyricView(words: [LyricWord], plain: String, baseOpacity: Double, font: Font) -> some View {
-        if isActive, let time, !words.isEmpty {
+    private func lyricView(words: [LyricWord], plain: String, clock: KaraokeRenderer.Clock?,
+                           baseOpacity: Double, font: Font) -> some View {
+        if isActive, let clock, !words.isEmpty {
             // 文字列への埋め込み（Text("\\(a)\\(b)")）でつなぐと単語ごとの属性が消えるので、+ でつなぐ
             words.dropFirst().reduce(karaokeSegment(words[0])) { $0 + karaokeSegment($1) }
             .font(font)
             .foregroundStyle(Theme.accent.opacity(baseOpacity))
-            .textRenderer(KaraokeRenderer(time: time))
+            .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline))
         } else if isActive {
             Text(plain).font(font).foregroundStyle(Theme.accent.opacity(baseOpacity))
         } else {
             Text(plain).font(font).foregroundStyle(Color.white.opacity(dimmed * baseOpacity))
+                .offset(y: sung && !words.isEmpty ? -KaraokeRenderer.liftHeight : 0)
         }
     }
 }
@@ -280,20 +432,75 @@ struct KaraokeWord: TextAttribute {
 /// 歌い始めた単語は少しだけ浮き上がる
 struct KaraokeRenderer: TextRenderer {
     var time: Double
+    /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる（`clock`）
+    var liftDeadline: Double?
     /// まだ歌っていない部分の明るさ。Apple Music の画面録画（2026-12-05）では、歌う前の文字は歌った文字の
     /// 半分ほどの明るさで、塗りとの差がはっきり分かる
     var unsungOpacity: Double = 0.5
 
     /// 浮き上がる高さ（pt）と、浮き上がるのにかける時間（秒）。
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
-    private static let liftHeight: CGFloat = 2
-    private static let liftDuration: Double = 1.0
+    static let liftHeight: CGFloat = 2
+    static let liftDuration: Double = 1.0
     /// 歌い始めの何秒前から浮き始めるか
-    private static let liftLead: Double = 0.1
+    static let liftLead: Double = 0.1
+
+    /// 単語の歌い終わりのあと、塗りの先端のぼかしが右端を抜けきるまでにかける最長の時間（秒）。
+    /// 長く伸ばす単語は塗りの進みが遅いので、そのままだと抜けきるまで長くかかる。これ以内に塗り終える
+    /// （この分だけ、テンポの速い曲で次の行へ移る前に塗り終えるための先走りが増えるので、短めにする）
+    static let wipeTail: Double = 0.15
+
+    /// 行のカラオケを描くときの時計
+    struct Clock: Equatable {
+        /// 塗りと浮き上がりに使う時刻。行の終わりのほうでは、本当の時刻より先に進む
+        var time: Double
+        /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる
+        var liftDeadline: Double?
+    }
+
+    /// 行の本編の歌詞とバックコーラスの時計
+    struct LineClock: Equatable {
+        var main: Clock
+        var background: Clock
+    }
+
+    /// 次の行へ移る時刻（`switchAt`）までに、行の塗りと浮き上がりがすべて終わるようにした時計。
+    ///
+    /// テンポの速い曲では、行を歌い終わる前に次の行へ移る（次の行の歌い始めの `transitionDuration` 秒前。`switchTime`）。
+    /// そのままだと塗りの途中で行が切り替わるので、塗り終わり（最後の単語の歌い終わり + `wipeTail`）が
+    /// 移る時刻より遅い行は、行の終わりのほうだけ時計を速めて（ふつうは 1.5 倍。行が短ければそれより速く）、移る時刻ちょうどに塗り終える。
+    /// 歌より少し先に塗ることになるが、行の途中で切り替わるより自然に見える。
+    /// 浮き上がりは `liftDeadline`（移る時刻）までに終わるよう、`KaraokeRenderer` で速める
+    static func clock(for words: [LyricWord], lineStart: Double, switchingAt deadline: Double?,
+                      at time: Double) -> Clock {
+        guard let deadline, let first = words.map(\.start).min(), let last = words.map(\.end).max() else {
+            return Clock(time: time, liftDeadline: nil)
+        }
+        let finish = last + wipeTail
+        guard finish > deadline else { return Clock(time: time, liftDeadline: deadline) }
+        // 速め始める時刻。遅れ（finish - deadline）の 2 倍だけ前から速めると、時計は 1.5 倍で進む。
+        // 行が短くてそこまでさかのぼれなければ、行の最初から速める
+        let from = max(first, lineStart, deadline - 2 * (finish - deadline))
+        let warped: Double
+        if time <= from {
+            warped = time
+        } else if time >= deadline || deadline - from < 0.05 {
+            warped = time >= deadline ? finish + (time - deadline) : time
+        } else {
+            warped = from + (time - from) * (finish - from) / (deadline - from)
+        }
+        return Clock(time: warped, liftDeadline: finish)
+    }
 
     /// 歌い始めてからの時間に対する浮き上がりの高さ（なめらかな S 字の曲線）
-    static func lift(sinceStart elapsed: Double) -> CGFloat {
-        let t = min(1, max(0, (elapsed + liftLead) / liftDuration))
+    /// `deadline` があれば、それまでに浮き上がりきるよう速める（次の行へ移る前に終わらせるため）
+    static func lift(sinceStart elapsed: Double, start: Double = 0, deadline: Double? = nil) -> CGFloat {
+        var t = min(1, max(0, (elapsed + liftLead) / liftDuration))
+        if let deadline {
+            let begin = start - liftLead
+            let forced = deadline - begin > 0.05 ? (start + elapsed - begin) / (deadline - begin) : 1
+            t = max(t, min(1, max(0, forced)))
+        }
         let eased = t * t * t * (t * (t * 6 - 15) + 10)
         return liftHeight * CGFloat(eased)
     }
@@ -309,7 +516,8 @@ struct KaraokeRenderer: TextRenderer {
                 var wordContext = context
                 // 歌い始めると、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
                 // 浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
-                wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - word.start))
+                wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - word.start,
+                                                             start: word.start, deadline: liftDeadline))
 
                 var unsung = wordContext
                 unsung.opacity = unsungOpacity
@@ -322,7 +530,13 @@ struct KaraokeRenderer: TextRenderer {
                 let feather = min(max(bounds.height * 0.75, 10), 28)
                 let duration = word.end - word.start
                 let elapsed = duration > 0 ? (time - word.start) / duration : (time >= word.start ? 1 : 0)
-                let center = bounds.minX + bounds.width * CGFloat(elapsed)
+                var center = bounds.minX + bounds.width * CGFloat(elapsed)
+                // 歌い終わったあとは、遅くとも `wipeTail` 秒で先端のぼかしが右端を抜けきるようにする
+                // （次の行へ移る前に塗り終えるため。`clock`）
+                if time > word.end {
+                    let tail = min(1, (time - word.end) / Self.wipeTail)
+                    center = max(center, bounds.maxX + feather / 2 * CGFloat(tail))
+                }
                 guard center + feather / 2 > bounds.minX else { continue }
                 var sung = wordContext
                 let edge = center - feather / 2

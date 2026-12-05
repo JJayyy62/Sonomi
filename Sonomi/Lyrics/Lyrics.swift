@@ -77,6 +77,28 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     var isInterlude: Bool { text.isEmpty && backgroundText.isEmpty }
     var isWordSynced: Bool { !words.isEmpty }
 
+    /// 次の行の歌い始めの何秒前に、次の行へ移るか（秒）。
+    /// 行の動き（`LyricsMotion`。Apple Music と同じばねと、行ごとの時間差）で、次の行がこの時間で 9 割ほど
+    /// 動き終わる頃に歌い始める。Apple Music は 0.65 秒ほど前に移るが、テンポの速い曲では行を歌い終わる前に
+    /// 移ってしまい、移る前に塗り終えるための先走り（`KaraokeRenderer.clock`）が大きくなるので、短めにする
+    static let transitionDuration: Double = 0.35
+
+    /// `index` の行へ移る時刻。次の行の歌い始めの `transitionDuration` 秒前（前の行が始まるより前には移らない）
+    static func switchTime(to index: Int, in lines: [LyricLine]) -> Double {
+        let early = lines[index].time - transitionDuration
+        return index > 0 ? max(early, lines[index - 1].time) : early
+    }
+
+    /// 画面で「いま歌っている行」として強調する行。
+    /// Apple Music と同じく、次の行へ移る動きがほぼ終わる頃に次の行を歌い始めるよう、
+    /// 次の行の歌い始めの少し前（`switchTime`）に次の行へ移る
+    static func displayIndex(in lines: [LyricLine], at time: Double) -> Int? {
+        let current = activeIndex(in: lines, at: time)
+        let next = (current ?? -1) + 1
+        guard next < lines.count else { return current }
+        return time >= switchTime(to: next, in: lines) ? next : current
+    }
+
     /// time 以前で最後に始まった行
     static func activeIndex(in lines: [LyricLine], at time: Double) -> Int? {
         var low = 0, high = lines.count - 1
