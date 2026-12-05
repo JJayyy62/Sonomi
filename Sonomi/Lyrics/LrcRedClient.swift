@@ -21,7 +21,7 @@ enum LrcRedClient {
         let hits: [Hit]
     }
 
-    struct Hit: Decodable {
+    struct Hit: Decodable, Sendable {
         let isrc: String
         let title: String
         let artist: String
@@ -31,9 +31,28 @@ enum LrcRedClient {
         let byModel: Bool?
     }
 
-    static func lookup(title: String, artist: String, album: String, duration: Double) async -> LyricsStore.State {
+    enum Search: Sendable {
+        case found(Hit)
+        case notFound
+        case failed
+        case cancelled
+    }
+
+    /// 曲を探す（歌詞はまだ取らない）。見つけた曲の ISRC は LiriQo にも渡して、同じ録音の歌詞を取らせる
+    static func search(title: String, artist: String, duration: Double) async -> Search {
         do {
             guard let hit = try await findTrack(title: title, artist: artist, duration: duration) else { return .notFound }
+            return .found(hit)
+        } catch is CancellationError {
+            return .cancelled
+        } catch {
+            return .failed
+        }
+    }
+
+    /// 見つけた曲の歌詞
+    static func lyrics(of hit: Hit) async -> LyricsStore.State {
+        do {
             guard let data = try await request("/s/\(hit.isrc).ttml", query: [:]),
                   let xml = String(data: data, encoding: .utf8) else { return .notFound }
             let lines = TTMLParser.parse(xml)

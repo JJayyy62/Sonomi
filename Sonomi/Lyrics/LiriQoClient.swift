@@ -21,6 +21,9 @@ enum LiriQoClient {
     struct Track: Decodable {
         let provider: String
         let upstreamProvider: String?
+        /// 取得元での曲名（Apple Music では「Magnetic (Sped Up)」のように版が付く）
+        var title: String? = nil
+        var isrc: String? = nil
         let syncLevel: String?
         let duration: Double?
         let plain: String?
@@ -54,12 +57,16 @@ enum LiriQoClient {
     }
 
     /// 候補をすべて取ってくる（選ぶのは `select`）
-    static func fetch(title: String, artist: String, album: String, duration: Double) async -> Fetch {
+    /// `isrc` を渡すと、LiriQo はその録音の歌詞を取る。渡さないと LiriQo が曲名などから ISRC を割り出すが、
+    /// 別の版を選ぶことがある（ILLIT「Magnetic」は長さを渡しても 123 秒の Sped Up 版になった。2026-12-05）
+    static func fetch(title: String, artist: String, album: String, duration: Double,
+                      isrc: String? = nil) async -> Fetch {
         guard var components = URLComponents(string: endpoint) else { return .failed }
         var items = [URLQueryItem(name: "title", value: title), URLQueryItem(name: "full", value: "1")]
         if !artist.isEmpty { items.append(URLQueryItem(name: "artist", value: artist)) }
         if !album.isEmpty { items.append(URLQueryItem(name: "album", value: album)) }
         if duration > 0 { items.append(URLQueryItem(name: "duration", value: String(Int(duration.rounded())))) }
+        if let isrc, !isrc.isEmpty { items.append(URLQueryItem(name: "isrc", value: isrc)) }
         components.queryItems = items
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else { return .failed }
@@ -122,14 +129,17 @@ enum LiriQoClient {
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
     /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music → KuGou の時刻なしの歌詞
     ///
-    /// 曲の長さが ±10 秒以上違う候補と、ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
+    /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
+    /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
+    /// （LiriQo は候補の長さを、実際の長さではなく問い合わせた長さで返すことがあるので、長さだけでは別の版を見分けられない）
     /// 何も無ければ nil
     static func select(lrcRed: [LyricLine]?, tracks: [Track], duration: Double,
-                       title: String = "") -> (LyricsStore.State, LyricsSource)? {
+                       title: String = "", isrc: String? = nil) -> (LyricsStore.State, LyricsSource)? {
         let lrcRed = lrcRed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil }
         let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) }
         let usable = tracks.map { $0.provider == kugou ? withoutCredits($0, title: title) : $0 }.filter { track in
             guard allowedProviders.contains(track.provider) else { return false }
+            if !title.isEmpty, isDifferentVersion(track.title, of: title) { return false }
             guard duration > 0, let d = track.duration, d > 0 else { return true }
             return abs(d - duration) <= 10
         }
@@ -179,6 +189,32 @@ enum LiriQoClient {
             }
         }
         return nil
+    }
+
+    // MARK: 別の版を見分ける
+
+    /// 曲名の括弧書きや「 - 」のあとに付く、別の版の印
+    private static let versionMarkers = [
+        "sped up", "speed up", "slowed", "reverb", "nightcore", "remix", "live", "acoustic", "instrumental",
+        "inst.", "karaoke", "8d", "a cappella", "acapella",
+    ]
+    private static let decorationPatterns: [NSRegularExpression] = [
+        #"[\(\[（【]([^\)\]）】]*)[\)\]）】]"#,
+        #"\s-\s(.+)$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    /// 候補の曲名（`candidate`）の括弧書きなどに、再生中の曲名（`title`）に無い版の印があるか
+    /// （例：「Magnetic (Sped Up)」は「Magnetic」とは別の版。「Magnetic (Sped Up)」を再生中なら同じ版）
+    static func isDifferentVersion(_ candidate: String?, of title: String) -> Bool {
+        guard let candidate, !candidate.isEmpty else { return false }
+        let wanted = title.lowercased()
+        let range = NSRange(location: 0, length: (candidate as NSString).length)
+        let decorations = decorationPatterns.flatMap { regex in
+            regex.matches(in: candidate, range: range).map { (candidate as NSString).substring(with: $0.range(at: 1)) }
+        }.map { $0.lowercased() }
+        return versionMarkers.contains { marker in
+            decorations.contains { $0.contains(marker) } && !wanted.contains(marker)
+        }
     }
 
     // MARK: クレジット行を取り除く

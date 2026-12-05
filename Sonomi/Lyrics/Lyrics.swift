@@ -168,20 +168,65 @@ enum LyricsService {
         }
     }
 
+    /// lrc.red で曲が見つかるのを、LiriQo への問い合わせを始めるまでに待つ長さ（秒）。
+    /// 普段はすぐ見つかる。遅いときは ISRC なしで LiriQo に問い合わせる
+    private static let isrcWait: Double = 3
+
     /// 歌詞を探す（選び方は `LiriQoClient.select`）
-    /// - lrc.red と LiriQo（Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music・KuGou）に同時に問い合わせる。
+    /// - まず lrc.red で曲を探し（長さで照合するので、同じ録音が見つかる）、その ISRC を付けて LiriQo
+    ///   （Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music・KuGou）に問い合わせる。
+    ///   LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
+    /// - lrc.red の歌詞の取得と LiriQo への問い合わせは同時に行う。
     ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
-        async let red = LrcRedClient.lookup(title: title, artist: artist, album: album, duration: duration)
-        async let liriqo = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration)
-        let (redState, liriqoResult) = await (red, liriqo)
+        let search = Task { await LrcRedClient.search(title: title, artist: artist, duration: duration) }
+        return await withTaskCancellationHandler {
+            let isrc = await firstISRC(of: search, within: isrcWait)
+            async let red: LyricsStore.State = {
+                switch await search.value {
+                case .found(let hit): return await LrcRedClient.lyrics(of: hit)
+                case .notFound: return .notFound
+                case .failed: return .failed
+                case .cancelled: return .idle
+                }
+            }()
+            async let liriqo = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration,
+                                                  isrc: isrc)
+            let (redState, liriqoResult) = await (red, liriqo)
+            return choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                          duration: duration)
+        } onCancel: {
+            search.cancel()
+        }
+    }
+
+    /// lrc.red で見つかった曲の ISRC。`seconds` 秒たっても見つからなければ nil
+    private static func firstISRC(of search: Task<LrcRedClient.Search, Never>, within seconds: Double) async -> String? {
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                if case .found(let hit) = await search.value { return hit.isrc }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(seconds))
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    private static func choose(redState: LyricsStore.State, liriqoResult: LiriQoClient.Fetch, isrc: String?,
+                               title: String, duration: Double) -> (LyricsStore.State, LyricsSource?) {
         if Task.isCancelled { return (.idle, nil) }
 
         var redLines: [LyricLine]?
         if case .synced(let lines) = redState { redLines = lines }
         var tracks: [LiriQoClient.Track] = []
         if case .found(let found) = liriqoResult { tracks = found }
-        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration, title: title) {
+        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration, title: title,
+                                                     isrc: isrc) {
             return (state, source)
         }
         // どちらも通信エラーなら「失敗」（保存せず、次に開いたときに取り直す）。それ以外は「見つからない」
@@ -290,8 +335,9 @@ final class LyricsStore {
     /// 端末に保存するときのキー。取得元の設定ごとに分ける
     /// （v7: 最後の手段に KuGou を足したので、それ以前に保存した歌詞〈特に「見つからない」〉は使わない）
     /// （v8: Apple Music のバックコーラスが本編の行になっていたのを直したので、それ以前に保存した歌詞は使わない）
+    /// （v9: LiriQo が別の版〈Sped Up など〉の歌詞を返していたのを直したので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v8|\(key)"
+        "v9|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {

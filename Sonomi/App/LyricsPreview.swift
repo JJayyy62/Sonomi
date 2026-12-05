@@ -51,6 +51,7 @@ struct LyricsPreviewView: View {
                 LyricsPreviewRequest.clockStart = Date().addingTimeInterval(-offset)
             }
             if UserDefaults.standard.bool(forKey: "SonomiCompareTranslation") { compareTranslation() }
+            if UserDefaults.standard.bool(forKey: "SonomiPrintLyrics") { printLookup() }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
                               duration: request.duration)
         }
@@ -85,6 +86,20 @@ extension LyricsPreviewView {
             } catch {
                 print("[Compare] failed: \(error.localizedDescription)")
             }
+        }
+    }
+
+    /// 開発用：-SonomiPrintLyrics YES で、保存した歌詞を使わずに歌詞を探し、取得元と最初・最後の行をコンソールに出す
+    func printLookup() {
+        Task { @MainActor in
+            let (state, source) = await LyricsService.lookup(title: request.title, artist: request.artist,
+                                                             album: request.album, duration: request.duration)
+            guard case .synced(let lines) = state, let first = lines.first(where: { !$0.isInterlude }),
+                  let last = lines.last else {
+                print("[Lookup] \(request.title): \(state) \(source?.rawValue ?? "-")"); return
+            }
+            print(String(format: "[Lookup] %@: %@ first %.2f last %.2f %@", request.title, source?.rawValue ?? "-",
+                         first.time, last.time, last.text))
         }
     }
 
