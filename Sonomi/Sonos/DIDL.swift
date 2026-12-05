@@ -38,11 +38,9 @@ struct DIDLItem: Identifiable, Hashable, Sendable {
         Self.resolveArtwork(albumArtURI ?? favoriteArtwork, host: host)
     }
 
-    /// お気に入りは resMD 内にアートワークを持っていることがある
-    private var favoriteArtwork: String? {
-        guard let resMD, let inner = DIDL.parse(resMD).first else { return nil }
-        return inner.albumArtURI
-    }
+    /// お気に入りは resMD 内にアートワークを持っていることがある。
+    /// 画面を描くたびに resMD の XML を解析しないよう、一覧を読み込んだときに取り出しておく（`DIDL.parse`）
+    var favoriteArtwork: String?
 
     static func resolveArtwork(_ uri: String?, host: String?) -> URL? {
         guard let uri, !uri.isEmpty else { return nil }
@@ -92,6 +90,10 @@ enum DIDL {
             case "originalTrackNumber": item.trackNumber = Int(text)
             default: break
             }
+        }
+        // アートワークが無いときに使う、resMD 内のアートワーク（`artworkURL(host:)`）
+        if item.albumArtURI == nil, let resMD = item.resMD {
+            item.favoriteArtwork = parse(resMD).first?.albumArtURI
         }
         return item
     }

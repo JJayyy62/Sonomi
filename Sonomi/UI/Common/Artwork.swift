@@ -63,6 +63,21 @@ struct ArtworkSource: Sendable {
     }
 
     func diskKey(_ tier: Tier) -> String { "\(key)|\(tier.rawValue)" }
+
+    /// 解析済みの URL。アートワークの表示は画面を作るたびに鍵を引くので、正規表現と URL の分解を毎回しない
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var parsed: [URL: ArtworkSource] = [:]
+
+    /// `init(url:)` と同じ結果を、同じ URL には覚えておいたものを返す
+    static func of(_ url: URL) -> ArtworkSource {
+        if let cached = lock.withLock({ parsed[url] }) { return cached }
+        let source = ArtworkSource(url: url)
+        lock.withLock {
+            if parsed.count >= 2000 { parsed.removeAll(keepingCapacity: true) }
+            parsed[url] = source
+        }
+        return source
+    }
 }
 
 /// アートワークを読み込む。
@@ -96,7 +111,7 @@ actor ImageLoader {
     /// メモリにある、この画像の展開済みのもの（通信も読み込みもせず、すぐ返す）。
     /// `pixels` 以上で一番小さいもの、無ければ一番大きいもの
     nonisolated static func memoryImage(for url: URL, pixels: CGFloat) -> UIImage? {
-        let source = ArtworkSource(url: url)
+        let source = ArtworkSource.of(url)
         let sizes = memoryLock.withLock { memorySizes[source.key] ?? [] }.sorted()
         let ordered = sizes.filter { CGFloat($0) >= pixels } + sizes.filter { CGFloat($0) < pixels }.reversed()
         for size in ordered {
@@ -114,7 +129,7 @@ actor ImageLoader {
 
     /// `pixels`（縦横の大きさ、ピクセル）で表示する画像。必要なら取ってくる
     func image(for url: URL, pixels: CGFloat = ArtworkSource.largePixels) async -> UIImage? {
-        let source = ArtworkSource(url: url)
+        let source = ArtworkSource.of(url)
         let tier = source.tier(for: pixels)
         let size = Self.bucket(pixels)
         let memoryKey = "\(source.key)|\(tier.rawValue)|\(Int(size))" as NSString
@@ -150,7 +165,7 @@ actor ImageLoader {
     /// 通信せずにすぐ出せる画像（メモリか端末にある、必要より小さいものも含む）。
     /// 大が要る画面で、大を取ってくるまでのあいだ小を出しておくのに使う
     func cachedImage(for url: URL, pixels: CGFloat) async -> UIImage? {
-        let source = ArtworkSource(url: url)
+        let source = ArtworkSource.of(url)
         let size = Self.bucket(pixels)
         let tiers: [ArtworkSource.Tier] = source.variants[.single] != nil ? [.single] : [.large, .small]
         if let cached = Self.memoryImage(for: url, pixels: pixels) { return cached }
@@ -220,7 +235,7 @@ enum ArtworkDiskCache {
     private static var keys: URL { directory.appendingPathComponent("keys", isDirectory: true) }
 
     private static func sha256(_ data: Data) -> String {
-        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        SHA256.hash(data: data).hexString
     }
 
     private static func keyFile(_ key: String) -> URL {

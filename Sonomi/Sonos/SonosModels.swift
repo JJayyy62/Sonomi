@@ -67,7 +67,7 @@ struct PlayMode: Equatable, Sendable {
     }
 }
 
-struct PositionInfo: Sendable {
+struct PositionInfo: Equatable, Sendable {
     var trackNumber: Int
     var duration: Double
     var position: Double

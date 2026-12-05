@@ -57,13 +57,19 @@ final class XMLElementNode {
         return nil
     }
 
+    /// 名前が一致する子孫要素（文書の順）
     func descendants(named name: String) -> [XMLElementNode] {
         var result: [XMLElementNode] = []
+        collectDescendants(named: name, into: &result)
+        return result
+    }
+
+    /// 結果を 1 つの配列に足していく（階層ごとに配列を作ってつなぎ直さない）
+    private func collectDescendants(named name: String, into result: inout [XMLElementNode]) {
         for child in children {
             if child.name == name { result.append(child) }
-            result.append(contentsOf: child.descendants(named: name))
+            child.collectDescendants(named: name, into: &result)
         }
-        return result
     }
 }
 
@@ -129,12 +135,41 @@ extension String {
 
     /// 最初のキャプチャグループを返す（大文字小文字は区別しない）
     func firstMatch(_ pattern: String) -> String? {
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        guard let regex = RegexCache.caseInsensitive(pattern) else { return nil }
         let ns = self as NSString
         guard let match = regex.firstMatch(in: self, range: NSRange(location: 0, length: ns.length)) else { return nil }
         let range = match.numberOfRanges > 1 ? match.range(at: 1) : match.range
         guard range.location != NSNotFound else { return nil }
         return ns.substring(with: range)
+    }
+}
+
+/// 組み立てた正規表現を覚えておく（同じパターンを呼ぶたびに組み立て直さない）。
+/// NSRegularExpression は組み立てたあとは変わらないので、スレッドをまたいで使える
+enum RegexCache {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var cache: [String: NSRegularExpression] = [:]
+
+    static func caseInsensitive(_ pattern: String) -> NSRegularExpression? {
+        if let cached = lock.withLock({ cache[pattern] }) { return cached }
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
+        lock.withLock { cache[pattern] = regex }
+        return regex
+    }
+}
+
+extension Sequence where Element == UInt8 {
+    /// 小文字の 16 進数の文字列（`String(format: "%02x")` を 1 バイトずつつなげたものと同じ）。
+    /// SHA-256 の値をファイル名にするときに使う
+    var hexString: String {
+        let digits = Array("0123456789abcdef".utf8)
+        var bytes: [UInt8] = []
+        bytes.reserveCapacity(underestimatedCount * 2)
+        for byte in self {
+            bytes.append(digits[Int(byte >> 4)])
+            bytes.append(digits[Int(byte & 0x0f)])
+        }
+        return String(decoding: bytes, as: UTF8.self)
     }
 }
 

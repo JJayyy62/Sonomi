@@ -280,25 +280,37 @@ final class SonosStore {
     }
 
     private func pollSlow(client: SOAPClient, group: SonosGroup) async {
-        if let media = try? await client.mediaInfo() {
+        // 問い合わせどうしは関係しないので同時に送り（1 つずつ待つと、その分だけ再生位置の反映が遅れる）、
+        // 結果は 1 つずつ順に反映する
+        let current = track
+        let checksMode = Date() >= modeLockUntil
+        let checksVolume = Date() >= volumeLockUntil
+        async let mediaRequest = try? client.mediaInfo()
+        async let modeRequest: PlayMode? = checksMode ? try? client.playMode() : nil
+        async let volumeRequest: Int? = checksVolume ? try? client.groupVolume() : nil
+        async let muteRequest: Bool? = checksVolume ? try? client.groupMute() : nil
+        async let theaterRequest: AudioQuality? = current?.kind == .tv ? homeTheaterQuality(group) : nil
+        async let reportedRequest: SonosLocalAPI.CurrentTrack? = current.map { $0.kind != .tv } == true
+            ? SonosLocalAPI.shared.currentTrack(host: group.coordinator.host) : nil
+
+        if let media = await mediaRequest {
             let countChanged = media.numberOfTracks != mediaInfo?.numberOfTracks
             if media != mediaInfo { mediaInfo = media }
             if countChanged && isPlayingQueue { Task { await refreshQueue() } }
         }
-        if Date() >= modeLockUntil, let mode = try? await client.playMode(), mode != playMode {
+        // 問い合わせている間に操作された値は、古い値で戻さない
+        if let mode = await modeRequest, Date() >= modeLockUntil, mode != playMode {
             playMode = mode
         }
-        if Date() >= volumeLockUntil {
-            if let volume = try? await client.groupVolume(), Date() >= volumeLockUntil, volume != groupVolume {
-                groupVolume = volume
-            }
-            if let muted = try? await client.groupMute(), muted != groupMuted { groupMuted = muted }
+        if let volume = await volumeRequest, Date() >= volumeLockUntil, volume != groupVolume {
+            groupVolume = volume
         }
-        if track?.kind == .tv, let q = await homeTheaterQuality(group), q != quality {
+        if let muted = await muteRequest, muted != groupMuted { groupMuted = muted }
+        if track?.kind == .tv, current?.kind == .tv, let q = await theaterRequest, q != quality {
             quality = q
-        } else if let track, track.kind != .tv {
-            let identity = track.identity
-            let reported = await SonosLocalAPI.shared.currentTrack(host: group.coordinator.host)
+        } else if let current, current.kind != .tv {
+            let identity = current.identity
+            let reported = await reportedRequest
             guard self.track?.identity == identity else { return }
             // 曲の始まりはステレオ（Lossless）で届き、少したってから Dolby Atmos に切り替わることがある。
             // 再生中はスピーカーが報告する品質を見続けて、変わったら表示も合わせる
@@ -328,7 +340,7 @@ final class SonosStore {
         let previousState = transportState
         if Date() >= stateLockUntil, state != transportState { transportState = state }
 
-        let newTrack = TrackInfo.make(position: position, media: mediaInfo, host: group.coordinator.host)
+        let newTrack = trackInfo(position: position, host: group.coordinator.host)
         let changed = newTrack?.identity != track?.identity
         if newTrack != track { track = newTrack }
         if currentTrackNumber != position.trackNumber { currentTrackNumber = position.trackNumber }
@@ -342,6 +354,26 @@ final class SonosStore {
             // 一時停止から再生を再開したときも、始まりと同じように音質を確かめ直す
             checkQualityAtStart(track, group: group)
         }
+    }
+
+    /// 曲の情報を作るのに使った値（再生位置を除く）。毎秒の問い合わせで同じなら、メタデータを解析し直さない
+    private struct TrackInputs: Equatable {
+        var position: PositionInfo
+        var media: MediaInfo?
+        var host: String
+    }
+    @ObservationIgnored private var lastTrack: (inputs: TrackInputs, track: TrackInfo?)?
+
+    /// 再生中の曲の情報。曲の情報は再生位置（`PositionInfo.position`）を使わないので、
+    /// それ以外が前回と同じなら前回の結果をそのまま使う（メタデータの XML を毎秒 2 回解析しないため）
+    private func trackInfo(position: PositionInfo, host: String) -> TrackInfo? {
+        var key = position
+        key.position = 0
+        let inputs = TrackInputs(position: key, media: mediaInfo, host: host)
+        if let lastTrack, lastTrack.inputs == inputs { return lastTrack.track }
+        let track = TrackInfo.make(position: position, media: mediaInfo, host: host)
+        lastTrack = (inputs, track)
+        return track
     }
 
     /// Sonosの再生位置は秒単位で切り捨てられるので、遅れているときだけ前に合わせる
@@ -412,7 +444,7 @@ final class SonosStore {
         let songID = AppleMusicSonos.catalogSongID(in: track.uri)
         for attempt in 0..<6 {
             if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
-            guard await stillCurrent() else { return nil }
+            guard stillCurrent() else { return nil }
             if let match = await TrackNameLocalizer.shared.match(
                 title: track.title, artist: track.artist, album: track.album, duration: track.duration,
                 catalogSongID: songID) { return match }
@@ -761,8 +793,17 @@ final class SonosStore {
 
     func refreshMemberVolumes() async {
         guard let group = selectedGroup else { return }
+        // 各スピーカーへ同時に問い合わせる（1 台ずつ待つと、台数の分だけ遅れる）
+        let volumes = await withTaskGroup(of: (String, Int?).self) { tasks in
+            for member in group.members {
+                tasks.addTask { (member.uuid, try? await SOAPClient(host: member.host).volume()) }
+            }
+            var result: [String: Int] = [:]
+            for await (uuid, volume) in tasks { result[uuid] = volume }
+            return result
+        }
         for member in group.members {
-            guard let volume = try? await SOAPClient(host: member.host).volume() else { continue }
+            guard let volume = volumes[member.uuid] else { continue }
             if Date() >= memberVolumeLocks[member.uuid, default: .distantPast] {
                 memberVolumes[member.uuid] = volume
             }
@@ -1052,8 +1093,10 @@ final class SonosStore {
 
     func refreshPlaybackOptions() async {
         guard let client = coordinatorClient else { return }
-        crossfade = (try? await client.crossfadeMode()) ?? false
-        sleepTimerRemaining = try? await client.remainingSleepTimer()
+        async let crossfadeRequest = try? client.crossfadeMode()
+        async let sleepTimerRequest = try? client.remainingSleepTimer()
+        crossfade = (await crossfadeRequest) ?? false
+        sleepTimerRemaining = await sleepTimerRequest
     }
 
     func setCrossfade(_ on: Bool) {

@@ -192,16 +192,16 @@ enum LyricsService {
 
 /// 歌詞を探すときの曲名・アーティスト名の整え方
 enum LyricsQuery {
+    /// 曲名から取り除く「(feat. …)」「- Remastered」など（検索結果の曲名 1 つずつにも使うので、組み立ては 1 回だけ）
+    private static let decorations: [NSRegularExpression] = [
+        #"\s*[\(\[（【][^\)\]）】]*(feat|ft\.|with |remaster|version|ver\.|edit|mix|live|mono|stereo|bonus|single|from)[^\)\]）】]*[\)\]）】]"#,
+        #"\s+-\s+.*(remaster|version|edit|mix|live|mono|single).*$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0, options: [.caseInsensitive]) }
+
     static func clean(_ title: String) -> String {
         var t = title
-        let patterns = [
-            #"\s*[\(\[（【][^\)\]）】]*(feat|ft\.|with |remaster|version|ver\.|edit|mix|live|mono|stereo|bonus|single|from)[^\)\]）】]*[\)\]）】]"#,
-            #"\s+-\s+.*(remaster|version|edit|mix|live|mono|single).*$"#,
-        ]
-        for pattern in patterns {
-            if let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) {
-                t = regex.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: "")
-            }
+        for regex in decorations {
+            t = regex.stringByReplacingMatches(in: t, range: NSRange(location: 0, length: (t as NSString).length), withTemplate: "")
         }
         let trimmed = t.trimmingCharacters(in: .whitespaces)
         return trimmed.isEmpty ? title : trimmed

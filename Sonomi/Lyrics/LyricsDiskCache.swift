@@ -28,7 +28,7 @@ actor LyricsDiskCache {
     }()
 
     private func fileURL(for key: String) -> URL {
-        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: Data(key.utf8)).hexString
         return directory.appendingPathComponent(hash).appendingPathExtension("json")
     }
 
@@ -96,7 +96,7 @@ actor LyricsDiskCache {
 
     /// 翻訳は歌詞とは別のフォルダ（Lyrics/Translations）に置く（「保存した歌詞」の曲数に数えないため）
     private func translationURL(for key: String) -> URL {
-        let hash = SHA256.hash(data: Data(key.utf8)).map { String(format: "%02x", $0) }.joined()
+        let hash = SHA256.hash(data: Data(key.utf8)).hexString
         return directory.appendingPathComponent("Translations", isDirectory: true)
             .appendingPathComponent(hash).appendingPathExtension("json")
     }
