@@ -262,6 +262,48 @@ enum LyricsQuery {
         }
         return result.trimmingCharacters(in: .whitespaces)
     }
+
+    // MARK: 別の版を見分ける
+
+    /// 曲名の括弧書きや「 - 」のあとに付く、別の版の印。
+    /// 言語違いの版（「(English Version)」「(Japanese ver.)」など）は録音も歌詞も別物なので、これも別の版とみなす。
+    /// 英字の印は単語として比べる（「live」が「Alive」に、「en」が「Golden」に当たらないように）
+    /// 同じ意味の印は 1 組にまとめる（再生中が「(English Version)」なら、候補の「(Eng Ver.)」は同じ版）
+    private static let versionMarkers: [[String]] = [
+        ["sped up", "speed up"], ["slowed"], ["reverb"], ["nightcore"], ["remix"], ["live"], ["acoustic"],
+        ["instrumental", "inst", "インスト"], ["karaoke", "カラオケ"], ["8d"], ["a cappella", "acapella"],
+        ["english", "eng", "en", "英語"], ["japanese", "jp", "jpn", "日本語"], ["korean", "kr", "kor", "韓国語"],
+        ["chinese", "mandarin", "cantonese", "cn", "中国語"], ["spanish"], ["french"], ["german"], ["portuguese"],
+        ["italian"], ["thai"], ["indonesian"], ["vietnamese"],
+    ]
+    private static let versionDecorations: [NSRegularExpression] = [
+        #"[\(\[（【]([^\)\]）】]*)[\)\]）】]"#,
+        #"\s-\s(.+)$"#,
+        #"\s-([^-]+)-\s*$"#,
+    ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    /// 候補の曲名（`candidate`）の括弧書きなどに、再生中の曲名（`title`）に無い版の印があるか
+    /// （例：「Magnetic (Sped Up)」は「Magnetic」とは別の版。「Magnetic (Sped Up)」を再生中なら同じ版。
+    ///   「Sparkle (English Version)」は「Sparkle (Original Version)」とは別の版）
+    static func isDifferentVersion(_ candidate: String?, of title: String) -> Bool {
+        guard let candidate, !candidate.isEmpty else { return false }
+        let range = NSRange(location: 0, length: (candidate as NSString).length)
+        let decorations = versionDecorations.flatMap { regex in
+            regex.matches(in: candidate, range: range).map { (candidate as NSString).substring(with: $0.range(at: 1)) }
+        }
+        return versionMarkers.contains { group in
+            group.contains { marker in decorations.contains { has(marker, in: $0) } }
+                && !group.contains { has($0, in: title) }
+        }
+    }
+
+    private static func has(_ marker: String, in text: String) -> Bool {
+        guard marker.unicodeScalars.allSatisfy(\.isASCII) else { return text.contains(marker) }
+        func words(_ s: String) -> String {
+            " " + s.lowercased().split { !$0.isLetter && !$0.isNumber }.joined(separator: " ") + " "
+        }
+        return words(text).contains(words(marker))
+    }
 }
 
 // MARK: - Store
@@ -337,7 +379,7 @@ final class LyricsStore {
     /// （v8: Apple Music のバックコーラスが本編の行になっていたのを直したので、それ以前に保存した歌詞は使わない）
     /// （v9: LiriQo が別の版〈Sped Up など〉の歌詞を返していたのを直したので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v9|\(key)"
+        "v10|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {

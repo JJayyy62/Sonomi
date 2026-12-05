@@ -139,7 +139,7 @@ enum LiriQoClient {
         let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) }
         let usable = tracks.map { $0.provider == kugou ? withoutCredits($0, title: title) : $0 }.filter { track in
             guard allowedProviders.contains(track.provider) else { return false }
-            if !title.isEmpty, isDifferentVersion(track.title, of: title) { return false }
+            if !title.isEmpty, LyricsQuery.isDifferentVersion(track.title, of: title) { return false }
             guard duration > 0, let d = track.duration, d > 0 else { return true }
             return abs(d - duration) <= 10
         }
@@ -189,32 +189,6 @@ enum LiriQoClient {
             }
         }
         return nil
-    }
-
-    // MARK: 別の版を見分ける
-
-    /// 曲名の括弧書きや「 - 」のあとに付く、別の版の印
-    private static let versionMarkers = [
-        "sped up", "speed up", "slowed", "reverb", "nightcore", "remix", "live", "acoustic", "instrumental",
-        "inst.", "karaoke", "8d", "a cappella", "acapella",
-    ]
-    private static let decorationPatterns: [NSRegularExpression] = [
-        #"[\(\[（【]([^\)\]）】]*)[\)\]）】]"#,
-        #"\s-\s(.+)$"#,
-    ].compactMap { try? NSRegularExpression(pattern: $0) }
-
-    /// 候補の曲名（`candidate`）の括弧書きなどに、再生中の曲名（`title`）に無い版の印があるか
-    /// （例：「Magnetic (Sped Up)」は「Magnetic」とは別の版。「Magnetic (Sped Up)」を再生中なら同じ版）
-    static func isDifferentVersion(_ candidate: String?, of title: String) -> Bool {
-        guard let candidate, !candidate.isEmpty else { return false }
-        let wanted = title.lowercased()
-        let range = NSRange(location: 0, length: (candidate as NSString).length)
-        let decorations = decorationPatterns.flatMap { regex in
-            regex.matches(in: candidate, range: range).map { (candidate as NSString).substring(with: $0.range(at: 1)) }
-        }.map { $0.lowercased() }
-        return versionMarkers.contains { marker in
-            decorations.contains { $0.contains(marker) } && !wanted.contains(marker)
-        }
     }
 
     // MARK: クレジット行を取り除く

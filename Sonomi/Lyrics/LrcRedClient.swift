@@ -73,7 +73,7 @@ enum LrcRedClient {
         if cleanTitle != title { queries.append(title) }
         for query in queries {
             let hits = try await search(query)
-            if let best = pickBest(hits, title: cleanTitle, artist: mainArtist, duration: duration) { return best }
+            if let best = pickBest(hits, title: title, artist: mainArtist, duration: duration) { return best }
         }
         return nil
     }
@@ -84,10 +84,15 @@ enum LrcRedClient {
         return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.hits ?? []
     }
 
+    /// `title` は再生中の曲名そのまま（括弧書きも含む。版の違いを見分けるのに使う）
     static func pickBest(_ hits: [Hit], title: String, artist: String, duration: Double) -> Hit? {
-        let wantTitle = normalize(title)
+        let wantTitle = normalize(LyricsQuery.clean(title))
+        let wantFullTitle = normalize(title)
         let wantArtist = normalize(artist)
         func score(_ hit: Hit) -> Double? {
+            // 英語版・リミックスなど、再生中の曲とは別の版は選ばない
+            // （括弧書きを取ると曲名が同じになり、長さも近いことが多いので、ここで外さないと取り違える）
+            guard !LyricsQuery.isDifferentVersion(hit.title, of: title) else { return nil }
             let hitTitle = normalize(LyricsQuery.clean(hit.title))
             let titleMatches = hitTitle == wantTitle
             let artistMatches = !wantArtist.isEmpty && normalize(hit.artist).contains(wantArtist)
@@ -103,6 +108,8 @@ enum LrcRedClient {
                 guard titleMatches else { return nil }
             }
             if titleMatches { s += 50 }
+            // 括弧書きまで同じなら、同じ版である見込みが高い
+            if normalize(hit.title) == wantFullTitle { s += 20 }
             if artistMatches { s += 30 }
             if hit.byModel == true { s -= 10 }
             return s
