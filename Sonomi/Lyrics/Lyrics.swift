@@ -184,57 +184,95 @@ enum LyricsService {
         }
     }
 
-    /// lrc.red で曲が見つかるのを、LiriQo への問い合わせを始めるまでに待つ長さ（秒）。
-    /// 普段はすぐ見つかる。遅いときは ISRC なしで LiriQo に問い合わせる
-    private static let isrcWait: Double = 3
+    /// 別の表記（日本語表記・英語表記）が分かるのを待つ長さ（秒）。普段は保存済みですぐ分かる
+    private static let alternateNamesWait: Double = 4
 
     /// 歌詞を探す（選び方は `LiriQoClient.select`）
-    /// - まず lrc.red で曲を探し（長さで照合するので、同じ録音が見つかる）、その ISRC を付けて LiriQo
-    ///   （Apple Music・Unison、最後の手段に KuGou・LRCLIB・YouTube Music）に問い合わせる。
-    ///   LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
-    /// - lrc.red の歌詞の取得と LiriQo への問い合わせは同時に行う。
-    ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
-    static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
-        let result = await lookupForSaving(title: title, artist: artist, album: album, duration: duration)
+    /// 1. 再生元の名前に加え、Apple のカタログで別の表記（日本語表記・英語表記）を調べる
+    /// 2. すべての表記で、Deezer と lrc.red から曲の ISRC を探す（`ISRCResolver`）
+    /// 3. lrc.red の歌詞を ISRC で取り、同時に ISRC を付けて LiriQo（Apple Music・Unison、
+    ///    最後の手段に KuGou・LRCLIB・YouTube Music）に問い合わせる。
+    ///    LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
+    /// 4. LiriQo が Apple Music の歌詞を返さず、lrc.red にも単語単位の歌詞が無ければ、
+    ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
+    ///    LiriQo の Apple Music は、問い合わせ方によって見つかったり見つからなかったりするため
+    ///    （46 曲で、どれか 1 つの問い合わせ方だけでは 26〜38 曲、合わせると 43 曲）
+    static func lookup(title: String, artist: String, album: String, duration: Double,
+                       catalogSongID: String? = nil) async -> (LyricsStore.State, LyricsSource?) {
+        let result = await lookupForSaving(title: title, artist: artist, album: album, duration: duration,
+                                           catalogSongID: catalogSongID)
         return (result.state, result.source)
     }
 
     /// `lookup` と同じだが、結果を端末に保存してよいかも返す
     /// （LiriQo が答えなかったときの「見つからない」は保存しない。LiriQo が戻れば、次に再生したときに見つかるかもしれないため）
-    static func lookupForSaving(title: String, artist: String, album: String,
-                                duration: Double) async -> (state: LyricsStore.State, source: LyricsSource?, saveable: Bool) {
-        let search = Task { await LrcRedClient.search(title: title, artist: artist, duration: duration) }
-        return await withTaskCancellationHandler {
-            let isrc = await firstISRC(of: search, within: isrcWait)
-            async let red: LyricsStore.State = {
-                switch await search.value {
-                case .found(let hit): return await LrcRedClient.lyrics(of: hit)
-                case .notFound: return .notFound
-                case .failed: return .failed
-                case .cancelled: return .idle
-                }
-            }()
-            async let liriqo = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration,
-                                                  isrc: isrc)
-            let (redState, liriqoResult) = await (red, liriqo)
-            let (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
-                                         duration: duration)
-            var liriqoFailed = false
-            if case .failed = liriqoResult { liriqoFailed = true }
-            let saveable = state != .failed && state != .idle && !(state == .notFound && liriqoFailed)
-            return (state, source, saveable)
-        } onCancel: {
-            search.cancel()
+    static func lookupForSaving(title: String, artist: String, album: String, duration: Double,
+                                catalogSongID: String? = nil)
+        async -> (state: LyricsStore.State, source: LyricsSource?, saveable: Bool) {
+        let primary = TrackNameVariant(title: title, artist: artist)
+        // nil：回数制限などで別の表記を調べられなかった
+        let others = await within(alternateNamesWait) {
+            await TrackNameLocalizer.shared.alternateNames(title: title, artist: artist, album: album,
+                                                           duration: duration, catalogSongID: catalogSongID)
+        } ?? nil
+        let names = [primary] + (others ?? []).filter { $0 != primary }
+        let resolved = await ISRCResolver.resolve(names: names, duration: duration)
+        if Task.isCancelled { return (.idle, nil, false) }
+
+        let isrc = resolved.isrcs.first
+        async let red: LyricsStore.State = resolved.isrcs.isEmpty
+            ? (resolved.failed ? .failed : .notFound)
+            : LrcRedClient.lyrics(isrcs: Array(resolved.isrcs.prefix(3)))
+        async let first = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration, isrc: isrc)
+        let redState = await red
+        var liriqoResult = await first
+
+        // 2 回目の問い合わせ：1 回目に ISRC を付けたなら付けずに、付けられなかったなら別の表記で
+        let retryName: TrackNameVariant? = isrc != nil ? primary : names.dropFirst().first
+        if let retryName, !Task.isCancelled, needsAnotherTry(liriqoResult, red: redState) {
+            let second = await LiriQoClient.fetch(title: retryName.title, artist: retryName.artist, album: album,
+                                                  duration: duration, isrc: nil)
+            liriqoResult = merged(liriqoResult, second)
+        }
+
+        let (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                                     duration: duration)
+        var liriqoFailed = false
+        if case .failed = liriqoResult { liriqoFailed = true }
+        // 別の表記を調べられないまま lrc.red・Apple Music の歌詞が見つからなかったときも保存しない
+        // （別の表記なら見つかるかもしれない。`LyricsStore` が少しして探し直す）
+        let incomplete = others == nil && source != .lrcRed && source != .liriqoAppleMusic
+        let saveable = state != .failed && state != .idle && !(state == .notFound && liriqoFailed) && !incomplete
+        return (state, source, saveable)
+    }
+
+    /// LiriQo にもう一度問い合わせるか：Apple Music の歌詞が無く、lrc.red にも単語単位の歌詞が無いとき。
+    /// LiriQo が落ちている（通信エラー）ときは問い合わせない
+    private static func needsAnotherTry(_ result: LiriQoClient.Fetch, red: LyricsStore.State) -> Bool {
+        if case .synced(let lines) = red, lines.contains(where: \.isWordSynced) { return false }
+        switch result {
+        case .found(let tracks):
+            return !tracks.contains { $0.provider == LiriQoClient.appleMusic && LiriQoClient.hasLyrics($0) }
+        case .notFound: return true
+        case .failed, .cancelled: return false
         }
     }
 
-    /// lrc.red で見つかった曲の ISRC。`seconds` 秒たっても見つからなければ nil
-    private static func firstISRC(of search: Task<LrcRedClient.Search, Never>, within seconds: Double) async -> String? {
-        await withTaskGroup(of: String?.self) { group in
-            group.addTask {
-                if case .found(let hit) = await search.value { return hit.isrc }
-                return nil
-            }
+    /// 2 回の問い合わせの候補を合わせる（選ぶときは、同じ取得元なら 1 回目の候補が先に使われる）
+    private static func merged(_ a: LiriQoClient.Fetch, _ b: LiriQoClient.Fetch) -> LiriQoClient.Fetch {
+        switch (a, b) {
+        case (.found(let x), .found(let y)): return .found(x + y)
+        case (.found, _): return a
+        case (_, .found): return b
+        default: return a
+        }
+    }
+
+    /// `work` の結果。`seconds` 秒たっても終わらなければ nil
+    private static func within<T: Sendable>(_ seconds: Double,
+                                            _ work: @escaping @Sendable () async -> T) async -> T? {
+        await withTaskGroup(of: T?.self) { group in
+            group.addTask { await work() }
             group.addTask {
                 try? await Task.sleep(for: .seconds(seconds))
                 return nil
@@ -250,11 +288,13 @@ enum LyricsService {
         if Task.isCancelled { return (.idle, nil) }
 
         var redLines: [LyricLine]?
+        var redPlain: [String]?
         if case .synced(let lines) = redState { redLines = lines }
+        if case .plain(let text) = redState { redPlain = text }
         var tracks: [LiriQoClient.Track] = []
         if case .found(let found) = liriqoResult { tracks = found }
-        if let (state, source) = LiriQoClient.select(lrcRed: redLines, tracks: tracks, duration: duration, title: title,
-                                                     isrc: isrc) {
+        if let (state, source) = LiriQoClient.select(lrcRed: redLines, lrcRedPlain: redPlain, tracks: tracks,
+                                                     duration: duration, title: title, isrc: isrc) {
             return (state, source)
         }
         // 両方とも通信エラーのときだけ「失敗」（保存せず、少しして探し直す）。
@@ -395,7 +435,8 @@ final class LyricsStore {
     @ObservationIgnored private var untranslatedLines: [LyricLine]?
     @ObservationIgnored private var cache: [String: (State, LyricsSource?)] = [:]
     @ObservationIgnored private var currentKey: String?
-    @ObservationIgnored private var lastRequest: (title: String, artist: String, album: String, duration: Double)?
+    @ObservationIgnored private var lastRequest: (title: String, artist: String, album: String, duration: Double,
+                                                  catalogSongID: String?)?
 
     var hasSyncedLyrics: Bool { state.isSynced }
 
@@ -409,15 +450,16 @@ final class LyricsStore {
     /// （v8: Apple Music のバックコーラスが本編の行になっていたのを直したので、それ以前に保存した歌詞は使わない）
     /// （v9: LiriQo が別の版〈Sped Up など〉の歌詞を返していたのを直したので、それ以前に保存した歌詞は使わない）
     /// （v11: Unison などの歌詞の時刻を Apple Music に合わせてずらすのをやめたので、それ以前に保存した歌詞は使わない）
+    /// （v12: Apple Music の時刻なしの歌詞を、ほかの取得元の時刻付きの歌詞より優先するようにしたので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v11|\(key)"
+        "v12|\(key)"
     }
 
-    func load(title: String, artist: String, album: String, duration: Double) {
+    func load(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
         let key = "\(title)|\(artist)".lowercased()
         guard key != currentKey else { return }
         currentKey = key
-        lastRequest = (title, artist, album, duration)
+        lastRequest = (title, artist, album, duration, catalogSongID)
         task?.cancel()
         resetTranslation()
 
@@ -442,18 +484,19 @@ final class LyricsStore {
                 self.show(saved.0, source: saved.1)
                 return
             }
-            // 取得元が落ちているときなどは、同じ曲を再生している間、間をあけて探し直す
+            // 取得元が落ちているとき、別の表記を調べられなかったときなど（保存できない結果のとき）は、
+            // 同じ曲を再生している間、間をあけて探し直す
             let retryDelays: [Double] = [10, 20, 40, 80, 160, 300]
             for attempt in 0... {
                 let (result, source, saveable) = await LyricsService.lookupForSaving(
-                    title: title, artist: artist, album: album, duration: duration)
+                    title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID)
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
                 if saveable {
                     self.cache[key] = (result, source)
                     await LyricsDiskCache.shared.save(diskKey, state: result, source: source)
                 }
                 self.show(result, source: source)
-                guard result == .failed else { return }
+                guard !saveable, result != .idle else { return }
                 try? await Task.sleep(for: .seconds(retryDelays[min(attempt, retryDelays.count - 1)]))
                 if Task.isCancelled { return }
             }
@@ -462,26 +505,6 @@ final class LyricsStore {
 
     /// 取得したままの時間同期の歌詞（取得元の翻訳を含む）。翻訳の設定を変えたときに付け直すため
     @ObservationIgnored private var fetchedLines: [LyricLine]?
-    /// 見つからなかったときに探し直す名前（曲の鍵 → 日本語表記など）
-    @ObservationIgnored private var fallbackNames: [String: (title: String, artist: String, album: String, duration: Double)] = [:]
-
-    /// Sonos が渡す名前（ローマ字の曲名など）で見つからなかった曲を、別の名前（日本語表記）でもう一度探す。
-    /// まだ探している途中なら覚えておき、「見つからない」で終わったときに探し直す
-    /// （歌詞の検索は LiriQo を待つので、日本語表記が先に分かることが多い）
-    func searchAgainIfNotFound(title: String, artist: String, withTitle newTitle: String, artist newArtist: String,
-                               album: String, duration: Double) {
-        let key = "\(title)|\(artist)".lowercased()
-        guard key == currentKey else { return }
-        switch state {
-        case .notFound:
-            load(title: newTitle, artist: newArtist, album: album, duration: duration)
-        case .loading, .idle:
-            fallbackNames[key] = (newTitle, newArtist, album, duration)
-        default:
-            break
-        }
-    }
-
     /// 歌詞を表示し、必要なら翻訳を始める
     private func show(_ newState: State, source: LyricsSource?) {
         if case .synced(let lines) = newState {
@@ -493,10 +516,6 @@ final class LyricsStore {
         }
         self.source = source
         translateIfNeeded()
-        // 見つからなかった曲に別の名前（日本語表記）が分かっていれば、それで探し直す
-        if case .notFound = newState, let key = currentKey, let names = fallbackNames.removeValue(forKey: key) {
-            load(title: names.title, artist: names.artist, album: names.album, duration: names.duration)
-        }
     }
 
     /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
@@ -606,7 +625,8 @@ final class LyricsStore {
         // 保存してある結果を消し終えてから取り直す（先に読むと、消す前の古い結果を使ってしまう）
         Task {
             await LyricsDiskCache.shared.remove(diskKey)
-            self.load(title: request.title, artist: request.artist, album: request.album, duration: request.duration)
+            self.load(title: request.title, artist: request.artist, album: request.album, duration: request.duration,
+                      catalogSongID: request.catalogSongID)
         }
     }
 
@@ -624,6 +644,7 @@ final class LyricsStore {
         await LyricsDiskCache.shared.removeAll()
         guard let request = lastRequest else { return }
         currentKey = nil
-        load(title: request.title, artist: request.artist, album: request.album, duration: request.duration)
+        load(title: request.title, artist: request.artist, album: request.album, duration: request.duration,
+             catalogSongID: request.catalogSongID)
     }
 }

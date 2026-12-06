@@ -31,95 +31,105 @@ enum LrcRedClient {
         let byModel: Bool?
     }
 
-    enum Search: Sendable {
-        case found(Hit)
-        case notFound
-        case failed
-        case cancelled
+    /// 曲名で探した結果のうち、再生中の曲と同じ曲名・近い長さ（±4 秒）で、別の版の印が無いもの
+    struct Candidates: Sendable {
+        /// アーティスト名まで合ったもの（見込みの高い順）
+        var artistMatched: [Hit]
+        /// アーティスト名は合わないもの（カバーか、lrc.red のアーティスト名の誤り）
+        var titleOnly: [Hit]
+        /// どの表記でも通信エラーで探せなかった
+        var failed: Bool
     }
 
-    /// 曲を探す（歌詞はまだ取らない）。見つけた曲の ISRC は LiriQo にも渡して、同じ録音の歌詞を取らせる
-    static func search(title: String, artist: String, duration: Double) async -> Search {
-        do {
-            guard let hit = try await findTrack(title: title, artist: artist, duration: duration) else { return .notFound }
-            return .found(hit)
-        } catch is CancellationError {
-            return .cancelled
-        } catch {
-            return .failed
+    /// すべての表記で曲を探す（歌詞はまだ取らない。選ぶのは `ISRCResolver`）。
+    /// 表記ごとに「曲名 アーティスト」で探し、見つからなければ曲名だけで探す
+    /// （lrc.red はアーティスト名が英語表記〈例: Kenshi Yonezu〉なので、日本語表記だと前者では当たらない）
+    static func candidates(names: [TrackNameVariant], duration: Double) async -> Candidates {
+        let primaryTitle = names[0].title
+        func usable(_ hit: Hit) -> Bool {
+            guard ISRCResolver.titleMatches(hit.title, names),
+                  !LyricsQuery.isDifferentVersion(hit.title, of: primaryTitle) else { return false }
+            guard duration > 0, let d = hit.duration else { return true }
+            return abs(d - duration) <= 4
         }
+        let perName = await withTaskGroup(of: [Hit]?.self) { group in
+            for name in names {
+                group.addTask {
+                    let title = LyricsQuery.clean(name.title)
+                    var found: [Hit] = []
+                    for query in ["\(title) \(LyricsQuery.primaryArtist(name.artist))", title] {
+                        guard let hits = try? await search(query) else { return found.isEmpty ? nil : found }
+                        found += hits.filter(usable)
+                        // アーティスト名まで合う曲があれば十分。カバーしか無ければ曲名だけでも探す
+                        // （lrc.red のアーティスト名が誤っている曲は、曲名だけで探さないと出てこない）
+                        if found.contains(where: { ISRCResolver.artistMatches($0.artist, names) }) { break }
+                    }
+                    return found
+                }
+            }
+            var all: [[Hit]?] = []
+            for await result in group { all.append(result) }
+            return all
+        }
+        var seen = Set<String>()
+        let hits = perName.compactMap { $0 }.joined().filter { seen.insert($0.isrc).inserted }
+        func score(_ hit: Hit) -> Double {
+            var s = 0.0
+            if duration > 0, let d = hit.duration { s -= abs(d - duration) * 5 }
+            if hit.byModel == true { s -= 10 }
+            return s
+        }
+        let matched = hits.filter { ISRCResolver.artistMatches($0.artist, names) }.sorted { score($0) > score($1) }
+        let others = hits.filter { !ISRCResolver.artistMatches($0.artist, names) }.sorted { score($0) > score($1) }
+        return Candidates(artistMatched: matched, titleOnly: others, failed: !perName.contains { $0 != nil })
     }
 
-    /// 見つけた曲の歌詞
-    static func lyrics(of hit: Hit) async -> LyricsStore.State {
-        do {
-            guard let data = try await request("/s/\(hit.isrc).ttml", query: [:]),
-                  let xml = String(data: data, encoding: .utf8) else { return .notFound }
-            let lines = TTMLParser.parse(xml)
-            return lines.contains { !$0.isInterlude } ? .synced(lines) : .notFound
-        } catch is CancellationError {
-            return .idle
-        } catch {
-            return .failed
+    /// ISRC の歌詞。時刻付きの歌詞が取れた最初の ISRC のものを使う。
+    /// 時刻の無い歌詞（`lrc:timing="None"`。例：Peterparker69「Hey phone」）しか無ければ、それを時刻なしの歌詞として返す
+    static func lyrics(isrcs: [String]) async -> LyricsStore.State {
+        var sawFailure = false
+        var plain: [String]?
+        for isrc in isrcs {
+            do {
+                guard let data = try await request("/s/\(isrc).ttml", query: [:]),
+                      let xml = String(data: data, encoding: .utf8) else { continue }
+                let lines = TTMLParser.parse(xml)
+                if lines.contains(where: { !$0.isInterlude }) { return .synced(lines) }
+                if plain == nil {
+                    let text = untimedLines(xml)
+                    if !text.isEmpty { plain = text }
+                }
+            } catch is CancellationError {
+                return .idle
+            } catch {
+                sawFailure = true
+            }
         }
+        if let plain { return .plain(plain) }
+        return sawFailure ? .failed : .notFound
     }
 
-    /// 「曲名 アーティスト」で探し、見つからなければ曲名だけで探して長さで絞る。
-    /// lrc.red はアーティスト名が英語表記（例: Kenshi Yonezu）なので、日本語表記だと前者では当たらないことがある
-    private static func findTrack(title: String, artist: String, duration: Double) async throws -> Hit? {
-        let cleanTitle = LyricsQuery.clean(title)
-        let mainArtist = LyricsQuery.primaryArtist(artist)
-        var queries = ["\(cleanTitle) \(mainArtist)", cleanTitle]
-        if cleanTitle != title { queries.append(title) }
-        for query in queries {
-            let hits = try await search(query)
-            if let best = pickBest(hits, title: title, artist: mainArtist, duration: duration) { return best }
+    /// 時刻の無い TTML の各行（`<p>` の中の文字）
+    static func untimedLines(_ xml: String) -> [String] {
+        guard let regex = try? NSRegularExpression(pattern: #"<p\b[^>]*>(.*?)</p>"#, options: [.dotMatchesLineSeparators])
+        else { return [] }
+        let ns = xml as NSString
+        return regex.matches(in: xml, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            var text = ns.substring(with: match.range(at: 1))
+                .replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+            for (entity, character) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&apos;", "'"), ("&#39;", "'"),
+                                        ("&amp;", "&")] {
+                text = text.replacingOccurrences(of: entity, with: character)
+            }
+            text = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return text.isEmpty ? nil : text
         }
-        return nil
     }
 
     private static func search(_ query: String) async throws -> [Hit] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty,
               let data = try await request("/search.json", query: ["q": query]) else { return [] }
         return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.hits ?? []
-    }
-
-    /// `title` は再生中の曲名そのまま（括弧書きも含む。版の違いを見分けるのに使う）
-    static func pickBest(_ hits: [Hit], title: String, artist: String, duration: Double) -> Hit? {
-        let wantTitle = normalize(LyricsQuery.clean(title))
-        let wantFullTitle = normalize(title)
-        let wantArtist = normalize(artist)
-        func score(_ hit: Hit) -> Double? {
-            // 英語版・リミックスなど、再生中の曲とは別の版は選ばない
-            // （括弧書きを取ると曲名が同じになり、長さも近いことが多いので、ここで外さないと取り違える）
-            guard !LyricsQuery.isDifferentVersion(hit.title, of: title) else { return nil }
-            let hitTitle = normalize(LyricsQuery.clean(hit.title))
-            let titleMatches = hitTitle == wantTitle
-            let artistMatches = !wantArtist.isEmpty && normalize(hit.artist).contains(wantArtist)
-            var s = 0.0
-            if duration > 0, let d = hit.duration {
-                let diff = abs(d - duration)
-                // 長さが大きく違うものは別の録音とみなす
-                guard diff <= 4 else { return nil }
-                s -= diff * 5
-                // 長さだけ合っていても、曲名もアーティストも違えば別の曲
-                guard titleMatches || artistMatches else { return nil }
-            } else {
-                guard titleMatches else { return nil }
-            }
-            if titleMatches { s += 50 }
-            // 括弧書きまで同じなら、同じ版である見込みが高い
-            if normalize(hit.title) == wantFullTitle { s += 20 }
-            if artistMatches { s += 30 }
-            if hit.byModel == true { s -= 10 }
-            return s
-        }
-        return hits.compactMap { hit in score(hit).map { (hit, $0) } }.max { $0.1 < $1.1 }?.0
-    }
-
-    private static func normalize(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .filter { $0.isLetter || $0.isNumber }
     }
 
     private static func request(_ path: String, query: [String: String]) async throws -> Data? {

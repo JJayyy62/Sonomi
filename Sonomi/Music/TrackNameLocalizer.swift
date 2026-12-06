@@ -163,6 +163,82 @@ actor TrackNameLocalizer {
         return TrackNames(title: match.title, artist: match.artist, album: match.album ?? album)
     }
 
+    /// 歌詞を探すときに、再生元の名前に加えて使う別の表記。
+    /// - 英語表記・ローマ字の曲（Sonos の Apple Music）：端末の言語の表記（日本語）。表示の日本語化と同じ結果を使う
+    /// - 日本語表記の曲（AirPlay など）：米国のストアの表記（英語表記・ローマ字）
+    /// lrc.red は英語表記・ローマ字で、Deezer は日本語表記で登録されていることが多く、片方だけでは歌詞を取りこぼす。
+    /// 回数制限や通信エラーで調べられなかったときは nil（別の表記が無いと分かったときは空）
+    func alternateNames(title: String, artist: String, album: String?, duration: Double,
+                        catalogSongID: String?) async -> [TrackNameVariant]? {
+        var names: [TrackNameVariant] = []
+        var unknown = false
+        // 英語表記・ローマ字が混じる名前（「Lemon / 米津玄師」「Anti-Hero / テイラー・スウィフト」）は、両方を調べる
+        if Self.needsLookup(title: title, artist: artist) {
+            if let match = await match(title: title, artist: artist, album: album, duration: duration,
+                                       catalogSongID: catalogSongID) {
+                if match.title != title || match.artist != artist {
+                    names.append(TrackNameVariant(title: match.title, artist: match.artist))
+                }
+            } else if isPending(title: title, artist: artist, album: album, duration: duration,
+                                catalogSongID: catalogSongID) {
+                unknown = true
+            }
+        }
+        if !(title + artist).unicodeScalars.allSatisfy(\.isASCII) {
+            switch await englishNames(title: title, artist: artist, duration: duration) {
+            case .found(let english): if !names.contains(english) { names.append(english) }
+            case .none: break
+            case .unknown: unknown = true
+            }
+        }
+        return unknown && names.isEmpty ? nil : names
+    }
+
+    private enum EnglishNames {
+        case found(TrackNameVariant)
+        /// 見つからない、または英語表記も同じ
+        case none
+        /// 回数制限や通信エラーで調べられなかった
+        case unknown
+    }
+
+    /// 日本語表記の曲の、米国のストアでの表記（調べられた結果だけを覚えておく）
+    private var englishCache: [String: TrackNameVariant?] = [:]
+
+    private func englishNames(title: String, artist: String, duration: Double) async -> EnglishNames {
+        let key = "\(title)|\(artist)|\(Int(duration))".lowercased()
+        if let cached = englishCache[key] { return cached.map(EnglishNames.found) ?? .none }
+        // 端末の地域のストアで、曲名・アーティスト名・長さが合う曲を探し、その曲 ID を米国のストアで引く
+        guard takeRequestSlot(),
+              let results = await request("search", ["term": "\(title) \(Self.primaryArtist(artist))",
+                                                     "entity": "song", "limit": "10", "media": "music",
+                                                     "country": Self.country]) else { return .unknown }
+        let wanted = Self.normalized(LyricsQuery.clean(title))
+        // 合う曲をすべて米国のストアで引く（日本だけの版〈例：Anti-Hero の日本盤〉は米国のストアに無い）
+        let ids = results.filter { song in
+            guard song.kind == "song", song.trackId != nil,
+                  song.trackName.map({ Self.normalized(LyricsQuery.clean($0)) }) == wanted,
+                  song.artistName.map({ Self.sharesArtist($0, artist) || Self.sharesArtist(artist, $0) }) == true
+            else { return false }
+            guard duration > 0, let millis = song.trackTimeMillis else { return true }
+            return abs(Double(millis) / 1000 - duration) <= 3
+        }.compactMap(\.trackId).prefix(10)
+        guard !ids.isEmpty else {
+            englishCache[key] = .some(nil)
+            return .none
+        }
+        guard takeRequestSlot(),
+              let us = await request("lookup", ["id": ids.map(String.init).joined(separator: ","), "country": "us",
+                                                "media": "music"]) else { return .unknown }
+        let found = us.first { $0.kind == "song" }.flatMap { song -> TrackNameVariant? in
+            guard let name = song.trackName, let artistName = song.artistName,
+                  name != title || artistName != artist else { return nil }
+            return TrackNameVariant(title: name, artist: artistName)
+        }
+        englishCache[key] = .some(found)
+        return found.map(EnglishNames.found) ?? .none
+    }
+
     /// 端末の地域ごとにストアの表記が違うので、地域も鍵に含める
     private static func cacheKey(title: String, artist: String, album: String?, duration: Double,
                                  catalogSongID: String?) -> String {
@@ -472,6 +548,7 @@ actor TrackNameLocalizer {
         albumCache.removeAll()
         artistSongsCache.removeAll()
         localArtistSongsCache.removeAll()
+        englishCache.removeAll()
     }
 
     private func takeRequestSlot() -> Bool {

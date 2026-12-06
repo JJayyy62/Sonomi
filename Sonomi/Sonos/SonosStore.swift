@@ -459,7 +459,9 @@ final class SonosStore {
         }
         switch track.kind {
         case .track, .radio:
-            lyrics.load(title: track.title, artist: track.artist, album: track.album, duration: track.duration)
+            // 歌詞は日本語表記でも探す（`TrackNameLocalizer.alternateNames`）。照合はカタログの曲 ID で行う
+            lyrics.load(title: track.title, artist: track.artist, album: track.album, duration: track.duration,
+                        catalogSongID: AppleMusicSonos.catalogSongID(in: track.uri))
         case .tv, .lineIn:
             lyrics.clear()
         }
@@ -530,11 +532,6 @@ final class SonosStore {
                   match.title != track.title || match.artist != track.artist else { return }
             let names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? track.album)
             self.trackNames = names
-            // ローマ字では歌詞が見つからなかった曲は、日本語表記でもう一度探す
-            // （ローマ字での検索がまだ終わっていなければ、終わって見つからなかったときに探す）
-            self.lyrics.searchAgainIfNotFound(title: track.title, artist: track.artist, withTitle: names.title,
-                                              artist: names.artist, album: names.album ?? track.album,
-                                              duration: track.duration)
         }
     }
 

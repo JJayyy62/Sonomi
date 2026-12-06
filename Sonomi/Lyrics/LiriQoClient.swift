@@ -142,20 +142,22 @@ enum LiriQoClient {
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
     ///    どちらにもある、またはどちらも行単位のときは Apple Music
-    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison の時刻付きの歌詞
-    /// 3. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
-    ///    Apple Music か lrc.red の歌詞と時刻が大きくずれている（別の版の）ものは使わない
+    /// 2. どちらにも時刻付きの歌詞が無ければ、Apple Music の時刻なしの歌詞、次に lrc.red の時刻なしの歌詞。
+    ///    lrc.red・Apple Music の歌詞があれば、ほかの取得元に時刻付きの歌詞があってもそちらを使う
+    /// 3. それも無ければ、Unison の時刻付きの歌詞
+    /// 4. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 4. それも無ければ、Apple Music → Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞
+    /// 5. それも無ければ、Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞
     ///
     /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
     /// （LiriQo は候補の長さを、実際の長さではなく問い合わせた長さで返すことがあるので、長さだけでは別の版を見分けられない）
     /// 何も無ければ nil
-    static func select(lrcRed: [LyricLine]?, tracks: [Track], duration: Double,
+    static func select(lrcRed: [LyricLine]?, lrcRedPlain: [String]? = nil, tracks: [Track], duration: Double,
                        title: String = "", isrc: String? = nil) -> (LyricsStore.State, LyricsSource)? {
         let lrcRed = lrcRed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil }
-        let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) }
+        let lrcRedPlain = lrcRedPlain.flatMap { $0.isEmpty ? nil : $0 }
+        let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) } ?? lrcRedPlain
         let usable = tracks.map { $0.provider == kugou ? withoutCredits($0, title: title) : $0 }.filter { track in
             guard allowedProviders.contains(track.provider) else { return false }
             if !title.isEmpty, LyricsQuery.isDifferentVersion(track.title, of: title) { return false }
@@ -174,29 +176,27 @@ enum LiriQoClient {
         if let apple { return (state(from: apple), source(of: apple)) }
         if let lrcRed { return (.synced(lrcRed), .lrcRed) }
 
-        // 別の版を見分けるために時刻を比べる基準：Apple Music の歌詞、無ければ lrc.red の歌詞
-        // （バックコーラスの行はほかの取得元の行と比べられないので外す）
-        let reference: [TimedLine] = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }?
-            .timed?.filter { $0.isBackground != true }
-            ?? (lrcRed ?? []).filter { !$0.isInterlude }.map {
-                TimedLine(text: $0.text, start: $0.time * 1000, end: $0.endTime.map { $0 * 1000 }, words: nil,
-                          agent: nil, isInstrumental: nil)
-            }
+        // 2. Apple Music の時刻なしの歌詞（ほかの取得元の時刻付きの歌詞より優先する）
+        if let applePlain = usable.first(where: { $0.provider == appleMusic && !lines(of: $0).isEmpty && sameSong($0) }),
+           case .plain(let text) = state(from: applePlain) {
+            return (.plain(text), source(of: applePlain))
+        }
+        // lrc.red の時刻なしの歌詞
+        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
 
-        // 2. Unison の時刻付きの歌詞
+        // 3. Unison の時刻付きの歌詞
         if let pick = usable.first(where: { $0.provider == unison && isTimed($0) && sameSong($0) }) {
             return (state(from: pick), source(of: pick))
         }
 
-        // 3. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
+        // 4. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
         for provider in [kugou, lrclib, youtubeMusic] {
-            if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }),
-               timingMatches(track.timed ?? [], reference) {
+            if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }) {
                 return (state(from: track), source(of: track))
             }
         }
 
-        // 4. 時刻なしの歌詞
+        // 5. 時刻なしの歌詞
         for provider in allowedProviders {
             if let track = usable.first(where: { $0.provider == provider && !lines(of: $0).isEmpty && sameSong($0) }),
                case .plain(let text) = state(from: track) {
@@ -232,38 +232,6 @@ enum LiriQoClient {
         return track
     }
 
-    // MARK: 別の版の見分け
-
-    /// 時刻が基準と同じ録音のものか。同じ文の行の時刻の差が、7 割以上で中央値から 0.5 秒以内に揃い、
-    /// 中央値が 3 秒以内なら同じとみなす。基準が無い、または比べられる行が 5 行未満なら確かめずに使う。
-    /// YouTube Music には、同じ歌詞でも前奏の長さが違う別の版（行の時刻が 90 秒ずれていた）があるため
-    static func timingMatches(_ lines: [TimedLine], _ reference: [TimedLine]) -> Bool {
-        let differences = startDifferences(of: lines, from: reference)
-        guard differences.count >= 5 else { return true }
-        let median = differences.sorted()[differences.count / 2]
-        let consistent = differences.filter { abs($0 - median) <= 500 }.count
-        return Double(consistent) >= Double(differences.count) * 0.7 && abs(median) <= 3000
-    }
-
-    /// 同じ文の行（それぞれ最初に出てくるもの）の、基準の時刻との差（ミリ秒）
-    private static func startDifferences(of lines: [TimedLine], from reference: [TimedLine]) -> [Double] {
-        func key(_ text: String) -> String {
-            text.folding(options: [.caseInsensitive, .widthInsensitive], locale: nil).filter { $0.isLetter || $0.isNumber }
-        }
-        var referenceStart: [String: Double] = [:]
-        for line in reference where !key(line.text).isEmpty && referenceStart[key(line.text)] == nil {
-            referenceStart[key(line.text)] = line.start
-        }
-        var seen = Set<String>()
-        var differences: [Double] = []
-        for line in lines {
-            let k = key(line.text)
-            guard !k.isEmpty, seen.insert(k).inserted, let start = referenceStart[k] else { continue }
-            differences.append(start - line.start)
-        }
-        return differences
-    }
-
     /// 候補が、ほかの候補（と lrc.red の歌詞）と同じ曲の歌詞か。
     /// LiriQo は別の曲に当たることがある（例：Lemon で Apple Music の候補が中国語のカバー「Lemon·柠檬气息」）。
     /// どれとも歌詞がほとんど重ならなければ別の曲とみなす。比べる相手が無ければ同じ曲とみなす
@@ -280,6 +248,11 @@ enum LiriQoClient {
     private static func lines(of track: Track) -> [String] {
         if let timed = track.timed, !timed.isEmpty { return timed.map(\.text) }
         return track.plain?.components(separatedBy: .newlines) ?? []
+    }
+
+    /// 時刻付きか時刻なしの歌詞があるか
+    static func hasLyrics(_ track: Track) -> Bool {
+        !(track.timed ?? []).isEmpty || !(track.plain ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func hasWords(_ track: Track) -> Bool {
