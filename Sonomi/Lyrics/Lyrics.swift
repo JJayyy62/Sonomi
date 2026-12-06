@@ -85,20 +85,34 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// 遅れすぎないよう、0.35 秒から 0.1 秒早めた
     static let transitionDuration: Double = 0.45
 
-    /// `index` の行へ移る時刻。次の行の歌い始めの `transitionDuration` 秒前（前の行が始まるより前には移らない）
+    /// 歌い終わってから間奏の「•••」へ移るまで、歌い終えた行を残しておく時間（秒）。余韻
+    static let interludeHold: Double = 1.0
+
+    /// 間奏の「•••」を出しておく最短の時間（秒）。短い間奏では余韻をこれに収まるだけ縮める
+    static let minimumInterludeShown: Double = 1.0
+
+    /// `index` の行へ移る時刻。次の行の歌い始めの `transitionDuration` 秒前（前の行が始まるより前には移らない）。
+    /// 曲の途中の間奏へは、歌い終わってから `interludeHold` 秒の余韻を置いてから移る
     static func switchTime(to index: Int, in lines: [LyricLine]) -> Double {
         let early = lines[index].time - transitionDuration
-        return index > 0 ? max(early, lines[index - 1].time) : early
+        guard index > 0 else { return early }
+        let normal = max(early, lines[index - 1].time)
+        guard lines[index].isInterlude else { return normal }
+        var held = lines[index].time + interludeHold
+        if index + 1 < lines.count {
+            held = min(held, lines[index + 1].time - transitionDuration - minimumInterludeShown)
+        }
+        return max(normal, held)
     }
 
     /// 画面で「いま歌っている行」として強調する行。
     /// Apple Music と同じく、次の行へ移る動きがほぼ終わる頃に次の行を歌い始めるよう、
-    /// 次の行の歌い始めの少し前（`switchTime`）に次の行へ移る
+    /// 次の行の歌い始めの少し前（`switchTime`）に次の行へ移る。間奏の余韻の間は、歌い終えた行のまま
     static func displayIndex(in lines: [LyricLine], at time: Double) -> Int? {
         let current = activeIndex(in: lines, at: time)
-        let next = (current ?? -1) + 1
-        guard next < lines.count else { return current }
-        return time >= switchTime(to: next, in: lines) ? next : current
+        var index = min((current ?? -1) + 1, lines.count - 1)
+        while index >= 0, time < switchTime(to: index, in: lines) { index -= 1 }
+        return index >= 0 ? index : nil
     }
 
     /// time 以前で最後に始まった行
