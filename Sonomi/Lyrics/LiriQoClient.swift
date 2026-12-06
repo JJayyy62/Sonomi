@@ -123,9 +123,9 @@ enum LiriQoClient {
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
     ///    どちらにもある、またはどちらも行単位のときは Apple Music
     /// 2. どちらにも時刻付きの歌詞が無ければ、Unison・PetitLyrics の時刻付きの歌詞
-    ///    （単語単位がある方。同じなら Unison）。時刻は Apple Music か lrc.red に合わせてずらす
+    ///    （単語単位がある方。同じなら Unison）
     /// 3. それも無ければ、最後の手段として LRCLIB → YouTube Music → KuGou の時刻付きの歌詞。
-    ///    時刻を 2 と同じく合わせ、合わせられないほどずれている（別の版の）ものは使わない
+    ///    Apple Music か lrc.red の歌詞と時刻が大きくずれている（別の版の）ものは使わない
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
     /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music → KuGou の時刻なしの歌詞
     ///
@@ -155,8 +155,7 @@ enum LiriQoClient {
         if let apple { return (state(from: apple), source(of: apple)) }
         if let lrcRed { return (.synced(lrcRed), .lrcRed) }
 
-        // 時刻を合わせる基準：Apple Music の歌詞（時刻なしでも、ここまで来たのは時刻付きが無いとき）、
-        // 無ければ lrc.red の歌詞（どちらも Apple Music のタイミング）
+        // 別の版を見分けるために時刻を比べる基準：Apple Music の歌詞、無ければ lrc.red の歌詞
         // （バックコーラスの行はほかの取得元の行と比べられないので外す）
         let reference: [TimedLine] = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }?
             .timed?.filter { $0.isBackground != true }
@@ -170,14 +169,14 @@ enum LiriQoClient {
             usable.first { $0.provider == provider && isTimed($0) && sameSong($0) }
         }
         if let pick = secondary.first(where: hasWords) ?? secondary.first {
-            return (state(from: aligned(pick, to: reference)), source(of: pick))
+            return (state(from: pick), source(of: pick))
         }
 
         // 3. 最後の手段：LRCLIB → YouTube Music → KuGou の時刻付きの歌詞
         for provider in [lrclib, youtubeMusic, kugou] {
             if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }),
                timingMatches(track.timed ?? [], reference) {
-                return (state(from: aligned(track, to: reference)), source(of: track))
+                return (state(from: track), source(of: track))
             }
         }
 
@@ -217,33 +216,10 @@ enum LiriQoClient {
         return track
     }
 
-    // MARK: タイミングの補正
+    // MARK: 別の版の見分け
 
-    /// Unison・PetitLyrics・LRCLIB・YouTube Music の歌詞は、曲によって 0.1〜0.9 秒ほど遅れていたり早かったりする
-    /// （同じ取得元でも曲ごとにずれ方が違う）。アプリの補正（`LyricsStore.baseOffset`）は
-    /// Apple Music（lrc.red も同じ）のタイミングに合わせてあるので、Apple Music か lrc.red の歌詞があれば、
-    /// 同じ文の行どうしの時刻の差を測って、選んだ歌詞をそれに合わせてずらす
-    static func aligned(_ track: Track, to reference: [TimedLine]) -> Track {
-        guard let timed = track.timed, !timed.isEmpty, !reference.isEmpty,
-              let shift = offset(of: timed, from: reference) else { return track }
-        var track = track
-        track.timed = timed.map { line in
-            var line = line
-            line.start += shift
-            line.end = line.end.map { $0 + shift }
-            line.words = line.words?.map { word in
-                var word = word
-                word.start += shift
-                word.end += shift
-                return word
-            }
-            return line
-        }
-        return track
-    }
-
-    /// 時刻を基準に合わせられるか。同じ文の行の時刻の差が、7 割以上で中央値から 0.5 秒以内に揃い、
-    /// 中央値が 3 秒以内なら合わせられる。基準が無い、または比べられる行が 5 行未満なら確かめずに使う。
+    /// 時刻が基準と同じ録音のものか。同じ文の行の時刻の差が、7 割以上で中央値から 0.5 秒以内に揃い、
+    /// 中央値が 3 秒以内なら同じとみなす。基準が無い、または比べられる行が 5 行未満なら確かめずに使う。
     /// YouTube Music には、同じ歌詞でも前奏の長さが違う別の版（行の時刻が 90 秒ずれていた）があるため
     static func timingMatches(_ lines: [TimedLine], _ reference: [TimedLine]) -> Bool {
         let differences = startDifferences(of: lines, from: reference)
@@ -270,20 +246,6 @@ enum LiriQoClient {
             differences.append(start - line.start)
         }
         return differences
-    }
-
-    /// `lines` を `reference` に合わせるために足す時間（ミリ秒）。
-    /// 同じ文の行（それぞれ最初に出てくるもの）の時刻の差の中央値。
-    /// 差がばらばら（別の録音や取り違え）、または 0.1 秒未満のときは nil
-    static func offset(of lines: [TimedLine], from reference: [TimedLine]) -> Double? {
-        let differences = startDifferences(of: lines, from: reference)
-        guard differences.count >= 5 else { return nil }
-        let sorted = differences.sorted()
-        let median = sorted[sorted.count / 2]
-        // 7 割以上の行が中央値から 0.5 秒以内に収まるときだけ、全体がそれだけずれているとみなす
-        let consistent = differences.filter { abs($0 - median) <= 500 }.count
-        guard Double(consistent) >= Double(differences.count) * 0.7, abs(median) >= 100 else { return nil }
-        return median
     }
 
     /// 候補が、ほかの候補（と lrc.red の歌詞）と同じ曲の歌詞か。

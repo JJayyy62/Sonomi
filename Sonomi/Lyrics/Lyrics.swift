@@ -383,8 +383,9 @@ final class LyricsStore {
     /// （v7: 最後の手段に KuGou を足したので、それ以前に保存した歌詞〈特に「見つからない」〉は使わない）
     /// （v8: Apple Music のバックコーラスが本編の行になっていたのを直したので、それ以前に保存した歌詞は使わない）
     /// （v9: LiriQo が別の版〈Sped Up など〉の歌詞を返していたのを直したので、それ以前に保存した歌詞は使わない）
+    /// （v11: Unison などの歌詞の時刻を Apple Music に合わせてずらすのをやめたので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v10|\(key)"
+        "v11|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double) {
