@@ -5,16 +5,31 @@ import SwiftUI
 
 /// 「● SPOTIFY」のような小さなサービス表示
 struct ServiceTag: View {
-    let service: StreamingService
+    let source: PlaybackSource
     var size: CGFloat = 10
+
+    init(service: StreamingService, size: CGFloat = 10) {
+        self.init(source: .service(service), size: size)
+    }
+
+    init(source: PlaybackSource, size: CGFloat = 10) {
+        self.source = source
+        self.size = size
+    }
 
     var body: some View {
         HStack(spacing: 5) {
-            Circle().fill(service.tint).frame(width: size * 0.55, height: size * 0.55)
-            Text(service.label)
+            if let symbol = source.symbol {
+                Image(systemName: symbol)
+                    .font(.system(size: size * 1.1, weight: .semibold))
+                    .foregroundStyle(source.tint)
+            } else {
+                Circle().fill(source.tint).frame(width: size * 0.55, height: size * 0.55)
+            }
+            Text(source.label)
                 .font(Theme.label(size))
                 .tracking(1)
-                .foregroundStyle(service.tint.opacity(0.9))
+                .foregroundStyle(source.tint.opacity(0.9))
         }
         .lineLimit(1)
     }

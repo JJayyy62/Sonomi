@@ -240,8 +240,8 @@ struct PlayerControls: View {
                     .foregroundStyle(.white.opacity(0.6))
                     .lineLimit(1)
                 // 音楽の取得元（Apple Music など）は歌手名の下の段に出す
-                if let service = store.currentService {
-                    ServiceTag(service: service, size: 10)
+                if let source = store.currentSource {
+                    ServiceTag(source: source, size: 10)
                         .padding(.top, 4)
                 }
             }

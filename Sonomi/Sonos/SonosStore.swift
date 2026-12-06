@@ -151,6 +151,15 @@ final class SonosStore {
         return StreamingService.detect(in: track.uri) ?? StreamingService.detect(in: track.rawMetadata)
     }
 
+    /// 再生中の音楽の取得元（AirPlay で送られている場合も含む）
+    var currentSource: PlaybackSource? {
+        guard let track else { return nil }
+        if let source = PlaybackSource.detect(uri: track.uri) ?? PlaybackSource.detect(uri: mediaInfo?.currentURI ?? "") {
+            return source
+        }
+        return currentService.map(PlaybackSource.service)
+    }
+
     // MARK: Internal bookkeeping
 
     @ObservationIgnored private let discovery = SonosDiscovery()

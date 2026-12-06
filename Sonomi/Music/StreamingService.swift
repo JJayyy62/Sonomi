@@ -80,6 +80,44 @@ enum StreamingService: String, CaseIterable, Identifiable, Codable, Sendable {
     }
 }
 
+/// 再生中の音楽の取得元（ストリーミングサービスに加え、AirPlay のようにアプリの外から送られてくるもの）
+enum PlaybackSource: Hashable, Sendable {
+    case service(StreamingService)
+    case airPlay
+
+    var displayName: String {
+        switch self {
+        case .service(let service): return service.displayName
+        case .airPlay: return "AirPlay"
+        }
+    }
+
+    var label: String { displayName.uppercased() }
+
+    var tint: Color {
+        switch self {
+        case .service(let service): return service.tint
+        case .airPlay: return Color(white: 0.62)
+        }
+    }
+
+    /// 丸の代わりに出すアイコン（SF Symbols）。サービスは丸だけで区別する
+    var symbol: String? {
+        switch self {
+        case .service: return nil
+        case .airPlay: return "airplay.audio"
+        }
+    }
+
+    /// Sonos の再生 URI から判定する。
+    /// AirPlay は `x-sonos-vli:RINCON_xxx:1,airplay:<id>` のような「仮想ライン入力」として届く
+    static func detect(uri: String) -> PlaybackSource? {
+        let lowered = uri.lowercased()
+        if lowered.hasPrefix("x-sonos-vli:"), lowered.contains(",airplay:") { return .airPlay }
+        return nil
+    }
+}
+
 /// Sonos のアカウント情報（番号と desc）
 struct ServiceAccount: Equatable, Sendable {
     var serial: Int
