@@ -181,6 +181,14 @@ enum LyricsService {
     /// - lrc.red の歌詞の取得と LiriQo への問い合わせは同時に行う。
     ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
     static func lookup(title: String, artist: String, album: String, duration: Double) async -> (LyricsStore.State, LyricsSource?) {
+        let result = await lookupForSaving(title: title, artist: artist, album: album, duration: duration)
+        return (result.state, result.source)
+    }
+
+    /// `lookup` と同じだが、結果を端末に保存してよいかも返す
+    /// （LiriQo が答えなかったときの「見つからない」は保存しない。LiriQo が戻れば、次に再生したときに見つかるかもしれないため）
+    static func lookupForSaving(title: String, artist: String, album: String,
+                                duration: Double) async -> (state: LyricsStore.State, source: LyricsSource?, saveable: Bool) {
         let search = Task { await LrcRedClient.search(title: title, artist: artist, duration: duration) }
         return await withTaskCancellationHandler {
             let isrc = await firstISRC(of: search, within: isrcWait)
@@ -195,8 +203,12 @@ enum LyricsService {
             async let liriqo = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration,
                                                   isrc: isrc)
             let (redState, liriqoResult) = await (red, liriqo)
-            return choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
-                          duration: duration)
+            let (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                                         duration: duration)
+            var liriqoFailed = false
+            if case .failed = liriqoResult { liriqoFailed = true }
+            let saveable = state != .failed && state != .idle && !(state == .notFound && liriqoFailed)
+            return (state, source, saveable)
         } onCancel: {
             search.cancel()
         }
@@ -231,11 +243,9 @@ enum LyricsService {
                                                      isrc: isrc) {
             return (state, source)
         }
-        // どちらかが通信エラーなら「失敗」（保存せず、少しして探し直す）。両方が答えて無かったときだけ「見つからない」。
-        // LiriQo はサーバーが落ちていることがあり（2026-12-06 は Cloudflare のエラー 1033 が続いた）、
-        // そのときに lrc.red に無い曲を「見つからない」として 1 日保存すると、あるはずの歌詞が出なくなる
-        if case .failed = liriqoResult { return (.failed, nil) }
-        if redState == .failed { return (.failed, nil) }
+        // 両方とも通信エラーのときだけ「失敗」（保存せず、少しして探し直す）。
+        // どちらか一方でも答えて無かったなら「見つからない」
+        if case .failed = liriqoResult, redState == .failed { return (.failed, nil) }
         return (.notFound, nil)
     }
 }
@@ -420,10 +430,10 @@ final class LyricsStore {
             // 取得元が落ちているときなどは、同じ曲を再生している間、間をあけて探し直す
             let retryDelays: [Double] = [10, 20, 40, 80, 160, 300]
             for attempt in 0... {
-                let (result, source) = await LyricsService.lookup(title: title, artist: artist, album: album,
-                                                                  duration: duration)
+                let (result, source, saveable) = await LyricsService.lookupForSaving(
+                    title: title, artist: artist, album: album, duration: duration)
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
-                if result != .failed && result != .idle {
+                if saveable {
                     self.cache[key] = (result, source)
                     await LyricsDiskCache.shared.save(diskKey, state: result, source: source)
                 }
