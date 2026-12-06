@@ -388,7 +388,7 @@ struct LyricLineView: View {
                     if let translation = line.translation, !translation.isEmpty {
                         Text(translation)
                             .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(isActive ? AnyShapeStyle(Theme.accent.opacity(0.7))
+                            .foregroundStyle(isActive ? AnyShapeStyle(Theme.lyricAccent.opacity(0.7))
                                                       : AnyShapeStyle(Color.white.opacity(dimmed * 0.8)))
                             .padding(.top, 2)
                     }
@@ -419,10 +419,10 @@ struct LyricLineView: View {
                 $0 + karaokeSegment(words[$1], index: $1)
             }
             .font(font)
-            .foregroundStyle(Theme.accent.opacity(baseOpacity))
+            .foregroundStyle(Theme.lyricAccent.opacity(baseOpacity))
             .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline, fontSize: size))
         } else if isActive {
-            Text(plain).font(font).foregroundStyle(Theme.accent.opacity(baseOpacity))
+            Text(plain).font(font).foregroundStyle(Theme.lyricAccent.opacity(baseOpacity))
         } else {
             Text(plain).font(font).foregroundStyle(Color.white.opacity(dimmed * baseOpacity))
                 .offset(y: sung && !words.isEmpty ? -KaraokeRenderer.liftHeight : 0)
@@ -454,7 +454,7 @@ struct KaraokeWord: TextAttribute {
 /// 見た目は Apple Music の画面録画（2026-12-05 23:44、単語ごとの時刻が分かっている曲）をコマごとに測った結果に合わせてある。
 /// - 塗りは単語の時間の中で一定の速さで進む。ぼかしの幅は文字の大きさの約 1.2 倍で、明るさは直線的に変わる
 /// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む
-/// - 歌う前の文字は、歌った文字の半分ほどの明るさ
+/// - 歌う前の文字は、歌った文字の半分ほどの明るさ（色は `Theme.lyricAccent` で、基本色より少し濃くして差をはっきりさせている）
 ///
 /// ただし塗りの位置は Apple Music より少し早い。Apple Music はぼかしの真ん中を歌っている位置に置くので、文字が明るくなりきるのは
 /// 歌ったあとになり、音より遅れて見えた（2026-12-06。再生位置は音と 0.05 秒以内で合っていることを録音で確かめたうえで）。

@@ -6,6 +6,9 @@ import SwiftUI
 enum Theme {
     /// 基本色（#B4A7F5 ラベンダー）
     static let accent = Color(red: 180 / 255, green: 167 / 255, blue: 245 / 255)
+    /// 歌っている行の歌詞の色（基本色を少し濃くしたラベンダー #9D8CF5）。
+    /// 歌っていない部分はこの色を薄くして描くので、基本色のままより歌ったところとの差がはっきりする
+    static let lyricAccent = Color(red: 157 / 255, green: 140 / 255, blue: 245 / 255)
     /// 基本色の上に載せる文字色（ラベンダーの最も濃い色）
     static let onAccent = Color(red: 0.11, green: 0.09, blue: 0.22)
 
