@@ -42,7 +42,9 @@ actor LyricsDiskCache {
               let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
         let lifetime = (entry.kind == .synced || entry.kind == .plain) ? Self.foundLifetime : Self.missLifetime
         guard Date().timeIntervalSince(entry.savedAt) < lifetime,
-              entry.kind != .notFound || entry.checkedAll == true else {
+              entry.kind != .notFound || entry.checkedAll == true,
+              // PetitLyrics は使わなくなったので、以前に保存したその歌詞も使わずに探し直す
+              entry.source != .liriqoPetitLyrics else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

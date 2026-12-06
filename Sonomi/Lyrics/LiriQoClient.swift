@@ -3,7 +3,8 @@ import Foundation
 /// LiriQo（https://github.com/AlFarrizi-Studio/LiriQo）の公開API。
 ///
 /// Apple Music・NetEase・PetitLyrics・KuGou・QQ Music・LRCLIB などをまとめて探し、
-/// 時刻を揃えた形で返す。このアプリでは Apple Music・Unison・PetitLyrics の候補だけを使う（`allowedProviders`）。
+/// 時刻を揃えた形で返す。このアプリでは Apple Music・Unison と、最後の手段の KuGou・LRCLIB・YouTube Music の候補だけを使う
+/// （`allowedProviders`）。
 /// - `GET /v1/lyrics?title=&artist=&album=&duration=&full=1`
 /// - `tracks[]`: 取得元ごとの候補。`syncLevel` は syllable / word / character / line / plain
 /// - `timed[]`: 行（`start` / `end` はミリ秒）。単語単位なら `words[]`（同じくミリ秒、単語間の空白は含まない）
@@ -121,7 +122,8 @@ enum LiriQoClient {
     /// 使う取得元。これ以外（Kuwo・NetEase・QQ Music など）は使わない
     /// （KuGou は中国の配信サービスの中で一番正確だったので、最後の手段として使う。
     ///   30 曲で比べて、見つかったのは 25 曲・すべて単語単位・正確さ 0.97、混ざるのはクレジット行くらい）
-    static let allowedProviders = [appleMusic, unison, petitLyrics, lrclib, youtubeMusic, kugou]
+    /// PetitLyrics は歌詞の品質が怪しいので使わない（2026-12-06）。端末に保存した PetitLyrics の歌詞も使わない（`LyricsDiskCache`）
+    static let allowedProviders = [appleMusic, unison, kugou, lrclib, youtubeMusic]
 
     /// 歌詞の下の「歌詞提供」に出す取得元
     static func source(of track: Track) -> LyricsSource {
@@ -140,12 +142,11 @@ enum LiriQoClient {
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
     ///    どちらにもある、またはどちらも行単位のときは Apple Music
-    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison・PetitLyrics の時刻付きの歌詞
-    ///    （単語単位がある方。同じなら Unison）
-    /// 3. それも無ければ、最後の手段として LRCLIB → YouTube Music → KuGou の時刻付きの歌詞。
+    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison の時刻付きの歌詞
+    /// 3. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    Apple Music か lrc.red の歌詞と時刻が大きくずれている（別の版の）ものは使わない
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 4. それも無ければ、Apple Music → Unison → PetitLyrics → LRCLIB → YouTube Music → KuGou の時刻なしの歌詞
+    /// 4. それも無ければ、Apple Music → Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞
     ///
     /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
@@ -182,16 +183,13 @@ enum LiriQoClient {
                           agent: nil, isInstrumental: nil)
             }
 
-        // 2. Unison・PetitLyrics の時刻付きの歌詞
-        let secondary = [unison, petitLyrics].compactMap { provider in
-            usable.first { $0.provider == provider && isTimed($0) && sameSong($0) }
-        }
-        if let pick = secondary.first(where: hasWords) ?? secondary.first {
+        // 2. Unison の時刻付きの歌詞
+        if let pick = usable.first(where: { $0.provider == unison && isTimed($0) && sameSong($0) }) {
             return (state(from: pick), source(of: pick))
         }
 
-        // 3. 最後の手段：LRCLIB → YouTube Music → KuGou の時刻付きの歌詞
-        for provider in [lrclib, youtubeMusic, kugou] {
+        // 3. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
+        for provider in [kugou, lrclib, youtubeMusic] {
             if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }),
                timingMatches(track.timed ?? [], reference) {
                 return (state(from: track), source(of: track))

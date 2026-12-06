@@ -176,7 +176,7 @@ enum LyricsService {
 
     /// 歌詞を探す（選び方は `LiriQoClient.select`）
     /// - まず lrc.red で曲を探し（長さで照合するので、同じ録音が見つかる）、その ISRC を付けて LiriQo
-    ///   （Apple Music・Unison・PetitLyrics、最後の手段に LRCLIB・YouTube Music・KuGou）に問い合わせる。
+    ///   （Apple Music・Unison、最後の手段に KuGou・LRCLIB・YouTube Music）に問い合わせる。
     ///   LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
     /// - lrc.red の歌詞の取得と LiriQo への問い合わせは同時に行う。
     ///   lrc.red に単語単位の歌詞があっても、Apple Music と比べるために LiriQo の答えを待つ
