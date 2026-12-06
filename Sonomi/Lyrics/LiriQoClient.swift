@@ -13,6 +13,23 @@ import Foundation
 enum LiriQoClient {
     private static let endpoint = "https://api.liriqo-alfarrizi.my.id/v1/lyrics"
 
+    /// LiriQo の利用規約で、2027-01-07 からすべての問い合わせに必須になる User-Agent（アプリ名とバージョン）。
+    /// https://github.com/AlFarrizi-Studio/LiriQo/releases/tag/policy-2027-01-07
+    static let userAgent: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "1.0"
+        return "Sonomi/\(version) (Sonos music player for iOS; +\(LrcRedClient.contactURL))"
+    }()
+
+    /// 同じく必須の X-Client-ID。インストールごとに 1 回だけ作って保存し、毎回同じものを送る
+    /// （問い合わせごとに作り直すのは規約違反）
+    static let clientID: String = {
+        let key = "liriqoClientID"
+        if let saved = UserDefaults.standard.string(forKey: key), !saved.isEmpty { return saved }
+        let id = "sonomi-ios-" + UUID().uuidString.lowercased()
+        UserDefaults.standard.set(id, forKey: key)
+        return id
+    }()
+
     struct Response: Decodable {
         let error: String?
         let tracks: [Track]?
@@ -73,7 +90,8 @@ enum LiriQoClient {
 
         var request = URLRequest(url: url, timeoutInterval: 25)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("Sonomi/1.0 (Sonos music player for iOS)", forHTTPHeaderField: "User-Agent")
+        request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(clientID, forHTTPHeaderField: "X-Client-ID")
 
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
