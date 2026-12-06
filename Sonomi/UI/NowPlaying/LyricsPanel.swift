@@ -463,7 +463,7 @@ struct KaraokeWord: TextAttribute {
 /// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる。
 /// 行の最後の単語は、歌い終わった瞬間に塗り終わる
 ///
-/// 歌い始めた単語は、少し前から約 1 秒かけて 2pt ほど浮き上がる（以前に iPhone の Apple Music の画面録画で測ったもの）
+/// 単語は、塗り（ぼかしの真ん中）が届く少し前から約 1 秒かけて 2pt ほど浮き上がる（以前に iPhone の Apple Music の画面録画で測ったもの）
 struct KaraokeRenderer: TextRenderer {
     var time: Double
     /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる（`clock`）
@@ -482,7 +482,7 @@ struct KaraokeRenderer: TextRenderer {
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
     static let liftHeight: CGFloat = 2
     static let liftDuration: Double = 1.0
-    /// 歌い始めの何秒前から浮き始めるか
+    /// 塗りが単語に届く何秒前から浮き始めるか
     static let liftLead: Double = 0.1
 
     /// 行のカラオケを描くときの時計
@@ -527,7 +527,7 @@ struct KaraokeRenderer: TextRenderer {
         return Clock(time: warped, liftDeadline: finish)
     }
 
-    /// 歌い始めてからの時間に対する浮き上がりの高さ（なめらかな S 字の曲線）
+    /// 塗りが単語に届いてからの時間に対する浮き上がりの高さ（なめらかな S 字の曲線）
     /// `deadline` があれば、それまでに浮き上がりきるよう速める（次の行へ移る前に終わらせるため）
     static func lift(sinceStart elapsed: Double, start: Double = 0, deadline: Double? = nil) -> CGFloat {
         var t = min(1, max(0, (elapsed + liftLead) / liftDuration))
@@ -552,8 +552,9 @@ struct KaraokeRenderer: TextRenderer {
     /// 断片の中では時間に比例して左端から右端へ進み、断片の間（歌っていない間）は止まる。
     /// 歌い始める前は、ぼかし（幅 `feather`）が文字にかからない位置で待ち、行の最初の断片と同じ速さで入ってくる
     /// （入ってくるのにかける時間は長くても 0.3 秒）。行の最後の断片は、歌い終わりにぼかしの後ろの端が文字の右端に来るまで進む
-    static func rowPosition(_ pieces: [Piece], feather: CGFloat, lead: CGFloat, at time: Double) -> CGFloat {
-        guard let first = pieces.first, let last = pieces.last else { return 0 }
+    /// （時刻と x の折れ線の頂点を返す。時刻も x も減らない。ある時刻の位置は `position(on:at:)`）
+    static func knots(_ pieces: [Piece], feather: CGFloat, lead: CGFloat) -> [(time: Double, x: CGFloat)] {
+        guard let first = pieces.first, let last = pieces.last else { return [] }
         let speed = first.end > first.start ? (first.maxX - first.minX) / CGFloat(first.end - first.start) : 0
         let entry = speed > 0 ? min(0.3, Double((feather - lead) / speed)) : 0
         var knots: [(time: Double, x: CGFloat)] = [(first.start - entry, first.minX - (feather - lead))]
@@ -565,10 +566,27 @@ struct KaraokeRenderer: TextRenderer {
         for index in knots.indices.dropFirst() where knots[index].time < knots[index - 1].time {
             knots[index].time = knots[index - 1].time
         }
-        guard let next = knots.firstIndex(where: { $0.time > time }) else { return knots[knots.count - 1].x }
+        return knots
+    }
+
+    static func position(on knots: [(time: Double, x: CGFloat)], at time: Double) -> CGFloat {
+        guard let lastKnot = knots.last else { return 0 }
+        guard let next = knots.firstIndex(where: { $0.time > time }) else { return lastKnot.x }
         guard next > 0 else { return knots[0].x }
         let a = knots[next - 1], b = knots[next]
         return a.x + (b.x - a.x) * CGFloat((time - a.time) / (b.time - a.time))
+    }
+
+    /// 歌っている位置が `x` に届く時刻（`position(on:at:)` の逆）
+    static func time(on knots: [(time: Double, x: CGFloat)], reaching x: CGFloat) -> Double? {
+        guard let first = knots.first else { return nil }
+        if x <= first.x { return first.time }
+        for index in knots.indices.dropFirst() where knots[index].x >= x {
+            let a = knots[index - 1], b = knots[index]
+            guard b.x > a.x else { return b.time }
+            return a.time + (b.time - a.time) * Double((x - a.x) / (b.x - a.x))
+        }
+        return knots.last?.time
     }
 
     /// 1 つの単語が複数の断片（run）に分かれて描かれるとき、それぞれの断片が受け持つ時間。
@@ -609,18 +627,37 @@ struct KaraokeRenderer: TextRenderer {
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         let segments = Self.segments(of: layout)
         let feather = fontSize * Self.featherRatio
+        let lead = feather * Self.leadRatio
+        // 表示の行ごとの塗りの進み方（行の中の単語すべてで 1 つのマスクを使う）
+        var rows: [[(time: Double, x: CGFloat)]] = []
+        // 単語ごとの、浮き上がりを合わせる時刻：塗り（ぼかしの真ん中）が単語の左端に届く時刻。
+        // 単語の歌い始めの時刻で浮かせると、塗りの位置を歌より少し早めた分（`leadRatio`）と、行の最初の単語で
+        // ぼかしが外から入ってくる分だけ、浮き上がりが塗りより遅れる。ゆっくり歌う単語ほど塗りがゆっくり進むので、
+        // ずれ方も単語ごとに違う。塗りが届く時刻で浮かせれば、どの単語でも塗りと浮き上がりの関係が同じになる。
+        // 単語が折り返しなどで複数の断片に分かれるときは、最初の断片に届く時刻で単語全体を浮かせる
+        var arrivals: [Int: Double] = [:]
         var piece = 0
         for line in layout {
-            // この表示の行の塗りの位置（行の中の単語すべてで 1 つのマスクを使う）
             var pieces: [Piece] = []
-            for run in line where run[KaraokeWord.self] != nil {
+            var words: [KaraokeWord] = []
+            for run in line {
+                guard let word = run[KaraokeWord.self] else { continue }
                 let bounds = run.typographicBounds.rect
                 let segment = segments[piece + pieces.count]
                 pieces.append(Piece(start: segment.start, end: segment.end, minX: bounds.minX, maxX: bounds.maxX))
+                words.append(word)
             }
             piece += pieces.count
-            let lead = feather * Self.leadRatio
-            let edge = Self.rowPosition(pieces, feather: feather, lead: lead, at: time) - lead
+            let knots = Self.knots(pieces, feather: feather, lead: lead)
+            rows.append(knots)
+            for (word, piece) in zip(words, pieces) where arrivals[word.index] == nil {
+                // ぼかしの真ん中は歌っている位置より (feather / 2 - lead) 先にある
+                arrivals[word.index] = Self.time(on: knots, reaching: piece.minX - (feather / 2 - lead)) ?? word.start
+            }
+        }
+
+        for (line, knots) in zip(layout, rows) {
+            let edge = Self.position(on: knots, at: time) - lead
 
             for run in line {
                 guard let word = run[KaraokeWord.self] else {
@@ -629,14 +666,17 @@ struct KaraokeRenderer: TextRenderer {
                 }
                 let bounds = run.typographicBounds.rect
                 var wordContext = context
-                // 歌い始めると、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
+                // 塗りが届くと、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
                 // 浮き上がりは単語全体で一緒にする。浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
-                wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - word.start,
-                                                             start: word.start, deadline: liftDeadline))
+                let arrival = arrivals[word.index] ?? word.start
+                wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - arrival,
+                                                             start: arrival, deadline: liftDeadline))
 
+                // 浮き上がりは 1 秒かけて 2pt しか動かないので、文字の位置をピクセルに揃えて描くと
+                // 1 ピクセルずつ段々に動いてカクついて見える。揃えずに描いて、なめらかに動かす
                 var unsung = wordContext
                 unsung.opacity = unsungOpacity
-                unsung.draw(run)
+                unsung.draw(run, options: .disablesSubpixelQuantization)
 
                 guard edge + feather > bounds.minX else { continue }
                 var sung = wordContext
@@ -647,7 +687,7 @@ struct KaraokeRenderer: TextRenderer {
                         startPoint: CGPoint(x: edge, y: 0),
                         endPoint: CGPoint(x: edge + feather, y: 0)))
                 }
-                sung.draw(run)
+                sung.draw(run, options: .disablesSubpixelQuantization)
             }
         }
     }
