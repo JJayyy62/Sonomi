@@ -142,12 +142,11 @@ enum LiriQoClient {
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
     ///    どちらにもある、またはどちらも行単位のときは Apple Music
-    /// 2. どちらにも時刻付きの歌詞が無ければ、Apple Music の時刻なしの歌詞、次に lrc.red の時刻なしの歌詞。
-    ///    lrc.red・Apple Music の歌詞があれば、ほかの取得元に時刻付きの歌詞があってもそちらを使う
-    /// 3. それも無ければ、Unison の時刻付きの歌詞
-    /// 4. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
+    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison の時刻付きの歌詞
+    /// 3. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 5. それも無ければ、Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞
+    /// 4. 時刻付きの歌詞がどこにも無ければ、Apple Music → lrc.red → Unison → KuGou → LRCLIB → YouTube Music の
+    ///    時刻なしの歌詞
     ///
     /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
@@ -176,28 +175,25 @@ enum LiriQoClient {
         if let apple { return (state(from: apple), source(of: apple)) }
         if let lrcRed { return (.synced(lrcRed), .lrcRed) }
 
-        // 2. Apple Music の時刻なしの歌詞（ほかの取得元の時刻付きの歌詞より優先する）
-        if let applePlain = usable.first(where: { $0.provider == appleMusic && !lines(of: $0).isEmpty && sameSong($0) }),
-           case .plain(let text) = state(from: applePlain) {
-            return (.plain(text), source(of: applePlain))
-        }
-        // lrc.red の時刻なしの歌詞
-        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
-
-        // 3. Unison の時刻付きの歌詞
+        // 2. Unison の時刻付きの歌詞
         if let pick = usable.first(where: { $0.provider == unison && isTimed($0) && sameSong($0) }) {
             return (state(from: pick), source(of: pick))
         }
 
-        // 4. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
+        // 3. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
         for provider in [kugou, lrclib, youtubeMusic] {
             if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }) {
                 return (state(from: track), source(of: track))
             }
         }
 
-        // 5. 時刻なしの歌詞
-        for provider in allowedProviders {
+        // 4. 時刻なしの歌詞：Apple Music、lrc.red、それからほかの取得元
+        if let applePlain = usable.first(where: { $0.provider == appleMusic && !lines(of: $0).isEmpty && sameSong($0) }),
+           case .plain(let text) = state(from: applePlain) {
+            return (.plain(text), source(of: applePlain))
+        }
+        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
+        for provider in allowedProviders where provider != appleMusic {
             if let track = usable.first(where: { $0.provider == provider && !lines(of: $0).isEmpty && sameSong($0) }),
                case .plain(let text) = state(from: track) {
                 return (.plain(text), source(of: track))
