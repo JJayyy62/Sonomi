@@ -50,13 +50,15 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | 1 | Apple Music（[LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) 経由） | LiriQo は多くの配信サービスの歌詞をまとめて探す API。その中の Apple Music の歌詞（単語・音節単位または行単位）を使います |
 | 2 | Unison（LiriQo 経由） | 1 のどちらにも時刻付きの歌詞が無いときに使います |
 | 3 | KuGou・LRCLIB・YouTube Music（LiriQo 経由） | 最後の手段。1・2 のどれにも時刻付きの歌詞が無いときに使います。KuGou は新しい日本の曲もよく持っています |
+| 4 | PetitLyrics（LiriQo 経由） | 1〜3 のどれにも歌詞（時刻なしも含む）が無いときだけ使います |
 
-LiriQo のそれ以外の取得元（PetitLyrics・Kuwo・NetEase・QQ Music・Migu など）は使いません。PetitLyrics は歌詞の品質が怪しいため使っていません（以前に端末に保存した PetitLyrics の歌詞も使わずに探し直します）。中国の配信サービスのうち KuGou だけを使うのは、30 曲で比べたとき一番正確だったためです（見つかったのは 25 曲・すべて単語単位・正確さ 0.97。Kuwo は中国語訳の行が混ざり、NetEase は行単位だけ、QQ Music は別の版に当たることが多く、Migu はあまり見つかりませんでした）。lrc.red と LiriQo には同時に問い合わせ、次の順に選びます。
+LiriQo のそれ以外の取得元（Kuwo・NetEase・QQ Music・Migu など）は使いません。PetitLyrics は歌詞の品質が怪しいため、ほかのどこにも歌詞が無いときだけ使います（ほかに無い新しい日本の曲の歌詞を持っていることがあります）。中国の配信サービスのうち KuGou だけを使うのは、30 曲で比べたとき一番正確だったためです（見つかったのは 25 曲・すべて単語単位・正確さ 0.97。Kuwo は中国語訳の行が混ざり、NetEase は行単位だけ、QQ Music は別の版に当たることが多く、Migu はあまり見つかりませんでした）。lrc.red と LiriQo には同時に問い合わせ、次の順に選びます。
 
 1. **lrc.red と Apple Music**: 音節・単語単位の歌詞がある方を使います。どちらにもある、またはどちらも行単位のときは Apple Music を使います
 2. **Unison**: 1 のどちらにも時刻付きの歌詞が無いときに使います
 3. **KuGou・LRCLIB・YouTube Music**: それも無ければ、KuGou → LRCLIB → YouTube Music の時刻付きの歌詞を使います。KuGou は、曲の頭のクレジット行（「编曲：…」「Lyrics by：…」など）と見出し行を取り除いてから使います。YouTube Music には前奏の長さが違う別の版もあるため、Apple Music か lrc.red の歌詞と時刻を合わせられないほどずれているもの（中央値が 3 秒超、または行ごとの差がばらばら）は使いません
-4. **時刻なしの歌詞**: どこにも時刻付きの歌詞が無ければ Apple Music → lrc.red → Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞。どれも無ければ「見つからない」になります
+4. **時刻なしの歌詞**: どこにも時刻付きの歌詞が無ければ Apple Music → lrc.red → Unison → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞
+5. **PetitLyrics**: それも無ければ PetitLyrics の歌詞（時刻付きがあればそれ、無ければ時刻なし）。どれも無ければ「見つからない」になります
 
 LiriQo の候補は、曲の長さが ±10 秒以上違うものと、ほかの歌詞（lrc.red を含む）とほとんど重ならない（別の曲に当たった）ものは使いません。
 - **タイミング**: lrc.red のタイミングは Apple Music と同じで、アプリは Sonos の再生位置を秒未満まで推定し、そのとおりに表示します（設定の補正 0.0 秒がこの状態）。Unison・LRCLIB・YouTube Music・KuGou は曲ごとに 0.1〜0.9 秒ずれていることがあるため、Apple Music か lrc.red の歌詞があれば、同じ文の行どうしの時刻の差の中央値だけずらして合わせます（差が 0.1 秒未満、または行ごとの差がばらばらのときはずらしません）

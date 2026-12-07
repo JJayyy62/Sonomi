@@ -452,8 +452,9 @@ final class LyricsStore {
     /// （v11: Unison などの歌詞の時刻を Apple Music に合わせてずらすのをやめたので、それ以前に保存した歌詞は使わない）
     /// （v12: Apple Music の時刻なしの歌詞を、ほかの取得元の時刻付きの歌詞より優先するようにしたので、それ以前に保存した歌詞は使わない）
     /// （v13: v12 の優先を戻し、ほかの取得元の時刻付きの歌詞を先に使うようにしたので、それ以前に保存した歌詞は使わない）
+    /// （v14: ほかに歌詞が無いときの最後の手段として PetitLyrics を戻したので、それ以前の「見つからない」は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v13|\(key)"
+        "v14|\(key)"
     }
 
     func load(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
