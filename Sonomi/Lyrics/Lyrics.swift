@@ -86,7 +86,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     static let transitionDuration: Double = 0.55
 
     /// 歌い終わってから間奏の「•••」へ移るまで、歌い終えた行を残しておく時間（秒）。余韻
-    static let interludeHold: Double = 1.0
+    static let interludeHold: Double = 0.5
 
     /// 間奏の「•••」を出しておく最短の時間（秒）。短い間奏では余韻をこれに収まるだけ縮める
     static let minimumInterludeShown: Double = 1.0
