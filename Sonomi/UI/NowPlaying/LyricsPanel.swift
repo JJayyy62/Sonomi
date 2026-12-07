@@ -356,12 +356,13 @@ struct LyricLineView: View {
     var sung = false
     /// 間奏の行の「•••」の見え具合（0 → 1）。行の位置（高さ）もこれに合わせて変わる
     var interludeVisibility: CGFloat = 0
+    private var tint: Color { Theme.lyricAccent }
 
     private var alignment: HorizontalAlignment { line.side == .trailing ? .trailing : .leading }
     private var frameAlignment: Alignment { line.side == .trailing ? .trailing : .leading }
     private var textAlignment: TextAlignment { line.side == .trailing ? .trailing : .leading }
     private var anchor: UnitPoint { line.side == .trailing ? .trailing : .leading }
-    private var dimmed: Double { unblurred ? 0.55 : 0.32 }
+    private var dimmed: Double { unblurred ? 0.55 : 0.4 }
 
     var body: some View {
         Group {
@@ -388,8 +389,7 @@ struct LyricLineView: View {
                     if let translation = line.translation, !translation.isEmpty {
                         Text(translation)
                             .font(.system(size: 19, weight: .semibold))
-                            .foregroundStyle(isActive ? AnyShapeStyle(Theme.lyricAccent.opacity(0.7))
-                                                      : AnyShapeStyle(Color.white.opacity(dimmed * 0.8)))
+                            .foregroundStyle(tint.opacity(isActive ? 0.7 : dimmed * 0.8))
                             .padding(.top, 2)
                     }
                 }
@@ -419,12 +419,13 @@ struct LyricLineView: View {
                 $0 + karaokeSegment(words[$1], index: $1)
             }
             .font(font)
-            .foregroundStyle(Theme.lyricAccent.opacity(baseOpacity))
+            .foregroundStyle(tint.opacity(baseOpacity))
             .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline, fontSize: size))
         } else if isActive {
-            Text(plain).font(font).foregroundStyle(Theme.lyricAccent.opacity(baseOpacity))
+            Text(plain).font(font).foregroundStyle(tint.opacity(baseOpacity))
         } else {
-            Text(plain).font(font).foregroundStyle(Color.white.opacity(dimmed * baseOpacity))
+            // 歌っていない行も、歌っている行と同じラベンダーで薄く出す
+            Text(plain).font(font).foregroundStyle(tint.opacity(dimmed * baseOpacity))
                 .offset(y: sung && !words.isEmpty ? -KaraokeRenderer.liftHeight : 0)
         }
     }
@@ -454,7 +455,7 @@ struct KaraokeWord: TextAttribute {
 /// 見た目は Apple Music の画面録画（2026-12-05 23:44、単語ごとの時刻が分かっている曲）をコマごとに測った結果に合わせてある。
 /// - 塗りは単語の時間の中で一定の速さで進む。ぼかしの幅は文字の大きさの約 1.2 倍で、明るさは直線的に変わる
 /// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む
-/// - 歌う前の文字は、歌った文字の半分ほどの明るさ（色は `Theme.lyricAccent` で、基本色より少し濃くして差をはっきりさせている）
+/// - 歌う前の文字は、歌った文字の半分ほどの明るさ（色は `Theme.lyricAccent` で、基本色より少し濃くして差をはっきりさせている。読みやすさは背景を暗くして保つ〈`ArtworkPalette.lyricsDimming`〉）
 ///
 /// ただし塗りの位置は Apple Music より少し早い。Apple Music はぼかしの真ん中を歌っている位置に置くので、文字が明るくなりきるのは
 /// 歌ったあとになり、音より遅れて見えた（2026-12-06。再生位置は音と 0.05 秒以内で合っていることを録音で確かめたうえで）。
@@ -463,7 +464,8 @@ struct KaraokeWord: TextAttribute {
 /// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる。
 /// 行の最後の単語は、歌い終わった瞬間に塗り終わる
 ///
-/// 単語は、塗り（ぼかしの真ん中）が届く少し前から約 1 秒かけて 2pt ほど浮き上がる（以前に iPhone の Apple Music の画面録画で測ったもの）
+/// 文字は約 1 秒かけて 2pt ほど浮き上がり（以前に iPhone の Apple Music の画面録画で測ったもの）、塗り（ぼかしの真ん中）が文字の真ん中に届くときにちょうど半分の高さになる。
+/// 塗られた順に浮き始めるので、浮き上がりは文字から文字へ波のように伝わる
 struct KaraokeRenderer: TextRenderer {
     var time: Double
     /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる（`clock`）
@@ -482,8 +484,11 @@ struct KaraokeRenderer: TextRenderer {
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
     static let liftHeight: CGFloat = 2
     static let liftDuration: Double = 1.0
-    /// 塗りが単語に届く何秒前から浮き始めるか
-    static let liftLead: Double = 0.1
+    /// 塗り（ぼかしの真ん中）が文字の真ん中に届く何秒前から浮き始めるか。
+    /// 浮き上がりのちょうど半分の高さが、塗りが文字の真ん中に届く時刻に来るようにする。
+    /// 浮き始めを塗りが届く時刻に合わせると、文字が目に見えて上がるのは塗りより 0.4 秒ほど後になり、
+    /// 浮き上がりの波が塗りから遅れて見えた（2026-12-07、シミュレータの録画で測定）
+    static let liftLead: Double = liftDuration / 2
 
     /// 行のカラオケを描くときの時計
     struct Clock: Equatable {
@@ -628,66 +633,62 @@ struct KaraokeRenderer: TextRenderer {
         let segments = Self.segments(of: layout)
         let feather = fontSize * Self.featherRatio
         let lead = feather * Self.leadRatio
-        // 表示の行ごとの塗りの進み方（行の中の単語すべてで 1 つのマスクを使う）
-        var rows: [[(time: Double, x: CGFloat)]] = []
-        // 単語ごとの、浮き上がりを合わせる時刻：塗り（ぼかしの真ん中）が単語の左端に届く時刻。
-        // 単語の歌い始めの時刻で浮かせると、塗りの位置を歌より少し早めた分（`leadRatio`）と、行の最初の単語で
-        // ぼかしが外から入ってくる分だけ、浮き上がりが塗りより遅れる。ゆっくり歌う単語ほど塗りがゆっくり進むので、
-        // ずれ方も単語ごとに違う。塗りが届く時刻で浮かせれば、どの単語でも塗りと浮き上がりの関係が同じになる。
-        // 単語が折り返しなどで複数の断片に分かれるときは、最初の断片に届く時刻で単語全体を浮かせる
-        var arrivals: [Int: Double] = [:]
         var piece = 0
         for line in layout {
+            // 表示の行ごとの塗りの進み方（行の中の単語すべてで 1 つのマスクを使う）
             var pieces: [Piece] = []
-            var words: [KaraokeWord] = []
-            for run in line {
-                guard let word = run[KaraokeWord.self] else { continue }
+            for run in line where run[KaraokeWord.self] != nil {
                 let bounds = run.typographicBounds.rect
                 let segment = segments[piece + pieces.count]
                 pieces.append(Piece(start: segment.start, end: segment.end, minX: bounds.minX, maxX: bounds.maxX))
-                words.append(word)
             }
             piece += pieces.count
             let knots = Self.knots(pieces, feather: feather, lead: lead)
-            rows.append(knots)
-            for (word, piece) in zip(words, pieces) where arrivals[word.index] == nil {
-                // ぼかしの真ん中は歌っている位置より (feather / 2 - lead) 先にある
-                arrivals[word.index] = Self.time(on: knots, reaching: piece.minX - (feather / 2 - lead)) ?? word.start
-            }
-        }
-
-        for (line, knots) in zip(layout, rows) {
             let edge = Self.position(on: knots, at: time) - lead
 
             for run in line {
-                guard let word = run[KaraokeWord.self] else {
+                guard run[KaraokeWord.self] != nil else {
                     context.draw(run)
                     continue
                 }
-                let bounds = run.typographicBounds.rect
-                var wordContext = context
-                // 塗りが届くと、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
-                // 浮き上がりは単語全体で一緒にする。浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
-                let arrival = arrivals[word.index] ?? word.start
-                wordContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - arrival,
-                                                             start: arrival, deadline: liftDeadline))
+                // 文字ごとに、塗り（ぼかしの真ん中）がその文字の真ん中に届く時刻を中心に浮き上がらせる。
+                // 塗りが文字を順に通り過ぎるのに合わせて、浮き上がりが左から右へ波のように伝わる
+                // （Mac の Apple Music の画面録画〈2026-12-05 23:44〉でも、文字は塗られた順に少しずつ遅れて浮き上がる）。
+                // 単語の歌い始めの時刻で浮かせると、塗りの位置を歌より少し早めた分（`leadRatio`）と、行の最初の単語で
+                // ぼかしが外から入ってくる分だけ、浮き上がりが塗りより遅れるので、塗りが届く時刻に合わせる。
+                // ぼかしの真ん中は歌っている位置より (feather / 2 - lead) 先にある
+                for index in run.indices {
+                    let glyph = run[index]
+                    let bounds = glyph.typographicBounds.rect
+                    let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)) ?? time
+                    var glyphContext = context
+                    // 塗りが届くと、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
+                    // 浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
+                    glyphContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - arrival,
+                                                                  start: arrival, deadline: liftDeadline))
 
-                // 浮き上がりは 1 秒かけて 2pt しか動かないので、文字の位置をピクセルに揃えて描くと
-                // 1 ピクセルずつ段々に動いてカクついて見える。揃えずに描いて、なめらかに動かす
-                var unsung = wordContext
-                unsung.opacity = unsungOpacity
-                unsung.draw(run, options: .disablesSubpixelQuantization)
+                    // 浮き上がりは 1 秒かけて 2pt しか動かないので、文字の位置をピクセルに揃えて描くと
+                    // 1 ピクセルずつ段々に動いてカクついて見える。揃えずに描いて、なめらかに動かす
+                    if edge >= bounds.maxX + 2 {
+                        // 塗り終わった文字はマスクなしで明るく描く
+                        glyphContext.draw(glyph, options: .disablesSubpixelQuantization)
+                        continue
+                    }
+                    var unsung = glyphContext
+                    unsung.opacity = unsungOpacity
+                    unsung.draw(glyph, options: .disablesSubpixelQuantization)
 
-                guard edge + feather > bounds.minX else { continue }
-                var sung = wordContext
-                let maskRect = bounds.insetBy(dx: -2, dy: -bounds.height * 0.4)
-                sung.clipToLayer { mask in
-                    mask.fill(Path(maskRect), with: .linearGradient(
-                        Gradient(stops: [.init(color: .white, location: 0), .init(color: .clear, location: 1)]),
-                        startPoint: CGPoint(x: edge, y: 0),
-                        endPoint: CGPoint(x: edge + feather, y: 0)))
+                    guard edge + feather > bounds.minX else { continue }
+                    var sung = glyphContext
+                    let maskRect = bounds.insetBy(dx: -2, dy: -bounds.height * 0.4)
+                    sung.clipToLayer { mask in
+                        mask.fill(Path(maskRect), with: .linearGradient(
+                            Gradient(stops: [.init(color: .white, location: 0), .init(color: .clear, location: 1)]),
+                            startPoint: CGPoint(x: edge, y: 0),
+                            endPoint: CGPoint(x: edge + feather, y: 0)))
+                    }
+                    sung.draw(glyph, options: .disablesSubpixelQuantization)
                 }
-                sung.draw(run, options: .disablesSubpixelQuantization)
             }
         }
     }
@@ -710,6 +711,7 @@ struct InterludeDots: View {
                         .scaleEffect(0.8 + 0.25 * (phase + 1) / 2)
                 }
             }
+            .foregroundStyle(Theme.lyricAccent)
             .padding(.vertical, 8)
         }
     }

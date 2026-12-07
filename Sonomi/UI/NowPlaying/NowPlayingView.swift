@@ -78,7 +78,7 @@ struct NowPlayingView: View {
 
     private var content: some View {
         ZStack {
-            AnimatedMeshBackground(palette: palette, animate: store.isPlaying)
+            AnimatedMeshBackground(palette: palette, animate: store.isPlaying, dimmedForLyrics: panel == .lyrics)
                 .ignoresSafeArea()
 
             VStack(spacing: 0) {

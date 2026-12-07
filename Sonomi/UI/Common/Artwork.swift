@@ -532,6 +532,36 @@ struct ArtworkPalette: Equatable {
         return ArtworkPalette(colors: colors)
     }
 
+    /// 再生画面の背景にかける黒の濃さ（歌詞を表示していないとき）
+    static let dimming: Double = 0.22
+
+    /// 歌詞を表示している間に背景にかける黒の濃さ。
+    /// 歌詞の色（`Theme.lyricAccent` のラベンダー）は変えずに、背景の一番明るい色とのコントラスト比が 2.5 に届くまで暗くする
+    /// （少なくとも 0.4、多くても 0.8）。灰色や黄色の明るいアートワークでも 0.4 ほどで足りる
+    var lyricsDimming: Double {
+        let text = Self.luminance(Self.components(of: Theme.lyricAccent))
+        let background = colors.map { Self.components(of: $0) }
+        var dimming = 0.4
+        while dimming < 0.8 {
+            let brightest = background.map { rgb in Self.luminance(rgb.map { $0 * (1 - dimming) }) }.max() ?? 0
+            if (text + 0.05) / (brightest + 0.05) >= 2.5 { break }
+            dimming += 0.02
+        }
+        return min(dimming, 0.8)
+    }
+
+    private static func components(of color: Color) -> [Double] {
+        var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+        UIColor(color).getRed(&r, green: &g, blue: &b, alpha: &a)
+        return [r, g, b].map { min(1, max(0, Double($0))) }
+    }
+
+    /// 相対輝度（WCAG）
+    private static func luminance(_ rgb: [Double]) -> Double {
+        let linear = rgb.map { $0 <= 0.04045 ? $0 / 12.92 : pow(($0 + 0.055) / 1.055, 2.4) }
+        return 0.2126 * linear[0] + 0.7152 * linear[1] + 0.0722 * linear[2]
+    }
+
     /// 白い文字が読めるように明るさを抑え、少し彩度を上げる
     private static func adjusted(red: Double, green: Double, blue: Double) -> Color {
         var hue: CGFloat = 0, saturation: CGFloat = 0, brightness: CGFloat = 0, alpha: CGFloat = 0
@@ -546,14 +576,17 @@ struct ArtworkPalette: Equatable {
 struct AnimatedMeshBackground: View {
     let palette: ArtworkPalette
     var animate: Bool
+    /// 歌詞を表示している間は、歌詞が読みやすいように暗くする（`ArtworkPalette.lyricsDimming`）
+    var dimmedForLyrics = false
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animate)) { context in
             let t = Float(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000))
             MeshGradient(width: 3, height: 3, points: Self.points(t), colors: palette.colors)
         }
-        .overlay(Color.black.opacity(0.22))
+        .overlay(Color.black.opacity(dimmedForLyrics ? palette.lyricsDimming : ArtworkPalette.dimming))
         .animation(.easeInOut(duration: 1.2), value: palette)
+        .animation(.easeInOut(duration: 0.4), value: dimmedForLyrics)
     }
 
     private static func points(_ t: Float) -> [SIMD2<Float>] {
