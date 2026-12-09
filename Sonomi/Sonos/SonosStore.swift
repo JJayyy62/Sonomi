@@ -462,6 +462,7 @@ final class SonosStore {
             // 歌詞は日本語表記でも探す（`TrackNameLocalizer.alternateNames`）。照合はカタログの曲 ID で行う
             lyrics.load(title: track.title, artist: track.artist, album: track.album, duration: track.duration,
                         catalogSongID: AppleMusicSonos.catalogSongID(in: track.uri))
+            scheduleLyricsPrefetch(after: track)
         case .tv, .lineIn:
             lyrics.clear()
         }
@@ -469,6 +470,38 @@ final class SonosStore {
         checkQualityAtStart(track, group: group)
         localizeNames(track)
         loadHighResArtwork(track)
+    }
+
+    @ObservationIgnored private var lyricsPrefetchTask: Task<Void, Never>?
+    /// 次の曲の歌詞を先読みし始めるまで、いまの曲を聴いている長さ（秒）。次々に飛ばす曲まで先読みしないように
+    private static let lyricsPrefetchDelay: Double = 20
+
+    /// キューで次に流れる曲の歌詞を先に探しておく（曲が変わったときに、待たずに歌詞を出せるように）
+    private func scheduleLyricsPrefetch(after track: TrackInfo) {
+        lyricsPrefetchTask?.cancel()
+        let identity = track.identity
+        lyricsPrefetchTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(Self.lyricsPrefetchDelay))
+            guard let self, !Task.isCancelled, self.track?.identity == identity,
+                  let next = self.nextQueueItem else { return }
+            self.lyrics.prefetch(title: next.title, artist: next.artist ?? "", album: next.album ?? "",
+                                 duration: next.durationSeconds ?? 0,
+                                 catalogSongID: next.resURI.flatMap(AppleMusicSonos.catalogSongID(in:)))
+        }
+    }
+
+    /// キューで次に流れる曲。Sonos のシャッフルモード（順番が分からない）、1 曲リピートのときは nil
+    private var nextQueueItem: DIDLItem? {
+        guard isPlayingQueue, !playMode.shuffle, playMode.repeatMode != .one, currentTrackNumber > 0,
+              !queue.isEmpty else { return nil }
+        var index = currentTrackNumber  // currentTrackNumber は 1 から数えるので、これが次の曲の位置
+        if index >= queue.count {
+            guard playMode.repeatMode == .all else { return nil }
+            index = 0
+        }
+        let item = queue[index]
+        guard !item.isContainer, !item.title.isEmpty else { return nil }
+        return item
     }
 
     /// 音楽配信の曲は、Apple のカタログで同じ曲を探して高解像度のアートワークを使う。

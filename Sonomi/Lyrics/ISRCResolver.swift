@@ -1,4 +1,40 @@
 import Foundation
+import Synchronization
+
+/// 1 回の歌詞探しの間、同じ URL への問い合わせを 1 回にまとめる（`LyricsService.lookupForSaving` が用意する）。
+/// 別の表記を調べている間に、再生元の名前での曲探し（`ISRCResolver.prewarm`）を先に始めておき、
+/// あとで `ISRCResolver.resolve` が同じ問い合わせをしたときは、その結果（または進行中の問い合わせ）を使う
+final class ResponseMemo: Sendable {
+    @TaskLocal static var current: ResponseMemo?
+
+    private let tasks = Mutex<[URL: Task<(Data, URLResponse), Error>]>([:])
+
+    /// いまの歌詞探しの中なら、同じ URL の問い合わせを使い回す
+    static func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        guard let memo = current, let url = request.url else { return try await URLSession.shared.data(for: request) }
+        return try await memo.task(for: request, url: url).value
+    }
+
+    /// 結果を待たずに問い合わせだけ始める
+    static func start(_ request: URLRequest) {
+        guard let memo = current, let url = request.url else { return }
+        _ = memo.task(for: request, url: url)
+    }
+
+    private func task(for request: URLRequest, url: URL) -> Task<(Data, URLResponse), Error> {
+        tasks.withLock { tasks in
+            if let running = tasks[url] { return running }
+            let task = Task { try await URLSession.shared.data(for: request) }
+            tasks[url] = task
+            return task
+        }
+    }
+
+    /// 歌詞探しが取り消されたら、まだ終わっていない問い合わせも止める
+    func cancelAll() {
+        tasks.withLock { $0.values.forEach { $0.cancel() } }
+    }
+}
 
 /// 曲の名前の表記ひとつ（再生元が渡す名前、または Apple のカタログで分かった別の表記）
 struct TrackNameVariant: Sendable, Hashable {
@@ -25,6 +61,14 @@ enum ISRCResolver {
         var isrcs: [String]
         /// どちらの探し先も通信エラーで、探せなかった
         var failed: Bool
+    }
+
+    /// 別の表記が分かるのを待つ間に、再生元の名前での曲探し（Deezer と lrc.red の「曲名 アーティスト」）を始めておく。
+    /// どちらも `resolve` が必ず最初にする問い合わせなので、余分な問い合わせは増えない（`ResponseMemo`）
+    static func prewarm(_ name: TrackNameVariant) {
+        guard !name.title.isEmpty else { return }
+        DeezerClient.prewarmSearch(name)
+        LrcRedClient.prewarmSearch(name)
     }
 
     /// `names` は先頭が再生元の名前。`duration` が 0 なら長さでは絞らない
@@ -94,7 +138,7 @@ enum DeezerClient {
     static func isrcs(names: [TrackNameVariant], duration: Double) async -> [String]? {
         // 表記ごとに「曲名 アーティスト」で探す。見つからなければ曲名だけで探す
         // （「Lemon 米津玄師」はカラオケ版で上位が埋まり、本人の曲が出てこない）
-        let withArtist = names.map { "\(LyricsQuery.clean($0.title)) \(LyricsQuery.primaryArtist($0.artist))" }
+        let withArtist = names.map(searchQuery)
         guard var matches = await matches(queries: withArtist, names: names, duration: duration) else { return nil }
         if matches.isEmpty {
             var titles: [String] = []
@@ -139,10 +183,25 @@ enum DeezerClient {
             .prefix(3))
     }
 
-    private static func search(_ query: String) async -> [SearchResponse.Track]? {
+    /// 表記ひとつの「曲名 アーティスト」の検索語
+    private static func searchQuery(_ name: TrackNameVariant) -> String {
+        "\(LyricsQuery.clean(name.title)) \(LyricsQuery.primaryArtist(name.artist))"
+    }
+
+    /// `isrcs` が最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
+    static func prewarmSearch(_ name: TrackNameVariant) {
+        guard let url = searchURL(searchQuery(name)) else { return }
+        ResponseMemo.start(urlRequest(url))
+    }
+
+    private static func searchURL(_ query: String) -> URL? {
         guard var components = URLComponents(string: "https://api.deezer.com/search") else { return nil }
         components.queryItems = [URLQueryItem(name: "q", value: query), URLQueryItem(name: "limit", value: "25")]
-        guard let url = components.url, let data = await get(url) else { return nil }
+        return components.url
+    }
+
+    private static func search(_ query: String) async -> [SearchResponse.Track]? {
+        guard let url = searchURL(query), let data = await get(url) else { return nil }
         return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.data ?? []
     }
 
@@ -151,11 +210,15 @@ enum DeezerClient {
         return (try? JSONDecoder().decode(TrackResponse.self, from: data))?.isrc.flatMap { $0.isEmpty ? nil : $0 }
     }
 
-    private static func get(_ url: URL) async -> Data? {
+    private static func urlRequest(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: 8)
         request.setValue("Sonomi/1.0 (Sonos music player for iOS; +\(LrcRedClient.contactURL))",
                          forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        return request
+    }
+
+    private static func get(_ url: URL) async -> Data? {
+        guard let (data, response) = try? await ResponseMemo.data(for: urlRequest(url)),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
         return data
     }

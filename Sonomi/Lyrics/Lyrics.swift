@@ -204,12 +204,33 @@ enum LyricsService {
         return (result.state, result.source)
     }
 
+    typealias Outcome = (state: LyricsStore.State, source: LyricsSource?, saveable: Bool)
+    /// 途中経過の歌詞を受け取る（最終の結果より先に表示するため）
+    typealias Interim = @MainActor (LyricsStore.State, LyricsSource?) -> Void
+
     /// `lookup` と同じだが、結果を端末に保存してよいかも返す
     /// （LiriQo が答えなかったときの「見つからない」は保存しない。LiriQo が戻れば、次に再生したときに見つかるかもしれないため）
+    ///
+    /// LiriQo は全取得元を待つので 10 秒以上かかる。lrc.red の歌詞はその前（3 秒ほど）に届くので、
+    /// 届いた時点でいちばん良い歌詞を `interim` に渡す（LiriQo の答えで Apple Music などに置き換わることがある）
     static func lookupForSaving(title: String, artist: String, album: String, duration: Double,
-                                catalogSongID: String? = nil)
-        async -> (state: LyricsStore.State, source: LyricsSource?, saveable: Bool) {
+                                catalogSongID: String? = nil, interim: Interim? = nil) async -> Outcome {
+        let memo = ResponseMemo()
+        return await withTaskCancellationHandler {
+            await ResponseMemo.$current.withValue(memo) {
+                await search(title: title, artist: artist, album: album, duration: duration,
+                             catalogSongID: catalogSongID, interim: interim)
+            }
+        } onCancel: {
+            memo.cancelAll()
+        }
+    }
+
+    private static func search(title: String, artist: String, album: String, duration: Double,
+                               catalogSongID: String?, interim: Interim?) async -> Outcome {
         let primary = TrackNameVariant(title: title, artist: artist)
+        // 別の表記を調べている間に、再生元の名前での曲探しを始めておく
+        ISRCResolver.prewarm(primary)
         // nil：回数制限などで別の表記を調べられなかった
         let others = await within(alternateNamesWait) {
             await TrackNameLocalizer.shared.alternateNames(title: title, artist: artist, album: album,
@@ -225,11 +246,16 @@ enum LyricsService {
             : LrcRedClient.lyrics(isrcs: Array(resolved.isrcs.prefix(3)))
         async let first = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration, isrc: isrc)
         let redState = await red
+        // LiriQo を待つ間、lrc.red の歌詞を先に出す
+        await report(interim, redState: redState, liriqoResult: .notFound, isrc: isrc, title: title, duration: duration)
         var liriqoResult = await first
 
         // 2 回目の問い合わせ：1 回目に ISRC を付けたなら付けずに、付けられなかったなら別の表記で
         let retryName: TrackNameVariant? = isrc != nil ? primary : names.dropFirst().first
         if let retryName, !Task.isCancelled, needsAnotherTry(liriqoResult, red: redState) {
+            // 2 回目を待つ間、1 回目までで選べる歌詞（Unison など）を出しておく
+            await report(interim, redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                         duration: duration)
             let second = await LiriQoClient.fetch(title: retryName.title, artist: retryName.artist, album: album,
                                                   duration: duration, isrc: nil)
             liriqoResult = merged(liriqoResult, second)
@@ -244,6 +270,18 @@ enum LyricsService {
         let incomplete = others == nil && source != .lrcRed && source != .liriqoAppleMusic
         let saveable = state != .failed && state != .idle && !(state == .notFound && liriqoFailed) && !incomplete
         return (state, source, saveable)
+    }
+
+    /// ここまでに届いた分で選べる歌詞があれば、途中経過として渡す
+    private static func report(_ interim: Interim?, redState: LyricsStore.State, liriqoResult: LiriQoClient.Fetch,
+                               isrc: String?, title: String, duration: Double) async {
+        guard let interim, !Task.isCancelled else { return }
+        let (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                                     duration: duration)
+        switch state {
+        case .synced, .plain: await interim(state, source)
+        default: break
+        }
     }
 
     /// LiriQo にもう一度問い合わせるか：Apple Music の歌詞が無く、lrc.red にも単語単位の歌詞が無いとき。
@@ -438,6 +476,18 @@ final class LyricsStore {
     @ObservationIgnored private var lastRequest: (title: String, artist: String, album: String, duration: Double,
                                                   catalogSongID: String?)?
 
+    /// いまの曲の最終の結果（途中経過ではないもの）を表示したか。表示したら途中経過では置き換えない
+    @ObservationIgnored private var showingFinal = false
+
+    /// 次に流れる曲の歌詞の先読み（`prefetch`）
+    private struct Prefetch {
+        let key: String
+        let task: Task<LyricsService.Outcome?, Never>
+        /// 最終の結果の前に届いた途中経過
+        var interim: (State, LyricsSource?)?
+    }
+    @ObservationIgnored private var prefetching: Prefetch?
+
     var hasSyncedLyrics: Bool { state.isSynced }
 
     func setOffset(_ value: Double) {
@@ -457,13 +507,23 @@ final class LyricsStore {
         "v14|\(key)"
     }
 
+    private static func key(title: String, artist: String) -> String {
+        "\(title)|\(artist)".lowercased()
+    }
+
     func load(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
-        let key = "\(title)|\(artist)".lowercased()
+        let key = Self.key(title: title, artist: artist)
         guard key != currentKey else { return }
         currentKey = key
         lastRequest = (title, artist, album, duration, catalogSongID)
         task?.cancel()
         resetTranslation()
+        showingFinal = false
+        // 先読みしていたのが別の曲なら、もう要らない
+        if let prefetching, prefetching.key != key {
+            prefetching.task.cancel()
+            self.prefetching = nil
+        }
 
         guard !title.isEmpty else {
             state = .idle
@@ -486,17 +546,31 @@ final class LyricsStore {
                 self.show(saved.0, source: saved.1)
                 return
             }
+            // 先読みしている曲なら、同じ問い合わせをもう一度せずにその結果を待つ
+            var adopted = await self?.adoptPrefetch(key)
             // 取得元が落ちているとき、別の表記を調べられなかったときなど（保存できない結果のとき）は、
             // 同じ曲を再生している間、間をあけて探し直す
             let retryDelays: [Double] = [10, 20, 40, 80, 160, 300]
             for attempt in 0... {
-                let (result, source, saveable) = await LyricsService.lookupForSaving(
-                    title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID)
+                let outcome: LyricsService.Outcome
+                // 先読みの結果は、先読みが保存済み（もう一度保存すると、保存した日時が変わって期限が延びる）
+                var alreadySaved = false
+                if let pending = adopted {
+                    outcome = pending
+                    adopted = nil
+                    alreadySaved = true
+                } else {
+                    outcome = await LyricsService.lookupForSaving(
+                        title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID,
+                        interim: { [weak self] state, source in self?.showInterim(state, source: source, for: key) })
+                }
+                let (result, source, saveable) = outcome
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
                 if saveable {
                     self.cache[key] = (result, source)
-                    await LyricsDiskCache.shared.save(diskKey, state: result, source: source)
+                    if !alreadySaved { await LyricsDiskCache.shared.save(diskKey, state: result, source: source) }
                 }
+                self.showingFinal = true
                 self.show(result, source: source)
                 guard !saveable, result != .idle else { return }
                 try? await Task.sleep(for: .seconds(retryDelays[min(attempt, retryDelays.count - 1)]))
@@ -505,10 +579,61 @@ final class LyricsStore {
         }
     }
 
+    /// 途中経過の歌詞を表示する（最終の結果をまだ表示していないときだけ）。
+    /// 最終の結果で置き換わることがあるので、Gemini での翻訳は最終の結果まで待つ
+    private func showInterim(_ newState: State, source: LyricsSource?, for key: String) {
+        guard currentKey == key, !showingFinal, newState != state || source != self.source else { return }
+        show(newState, source: source, translating: false)
+    }
+
+    /// 次に流れる曲の歌詞を先に探して、端末に保存しておく（曲が変わったらすぐ表示できるように）。
+    /// 先読みは 1 曲だけ。別の曲を先読みしていたらやめる
+    func prefetch(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
+        let key = Self.key(title: title, artist: artist)
+        guard !title.isEmpty, key != currentKey, cache[key] == nil, prefetching?.key != key else { return }
+        prefetching?.task.cancel()
+        let diskKey = Self.diskKey(key)
+        let task = Task<LyricsService.Outcome?, Never> { [weak self] in
+            if let saved = await LyricsDiskCache.shared.load(diskKey) {
+                self?.cache[key] = saved
+                return (saved.0, saved.1, true)
+            }
+            let outcome = await LyricsService.lookupForSaving(
+                title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID,
+                interim: { [weak self] state, source in
+                    guard let self else { return }
+                    if self.prefetching?.key == key { self.prefetching?.interim = (state, source) }
+                    // 先読みの途中でその曲になったら、途中経過をそのまま表示する
+                    self.showInterim(state, source: source, for: key)
+                })
+            guard !Task.isCancelled else { return nil }
+            if outcome.saveable {
+                self?.cache[key] = (outcome.state, outcome.source)
+                await LyricsDiskCache.shared.save(diskKey, state: outcome.state, source: outcome.source)
+            }
+            return outcome
+        }
+        prefetching = Prefetch(key: key, task: task)
+    }
+
+    /// 再生し始めた曲を先読みしていたら、その結果を待って使う（途中経過があれば先に表示する）。
+    /// 先読みしていなければ nil
+    private func adoptPrefetch(_ key: String) async -> LyricsService.Outcome? {
+        guard let prefetching, prefetching.key == key else { return nil }
+        self.prefetching = nil
+        if let interim = prefetching.interim { showInterim(interim.0, source: interim.1, for: key) }
+        let task = prefetching.task
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
     /// 取得したままの時間同期の歌詞（取得元の翻訳を含む）。翻訳の設定を変えたときに付け直すため
     @ObservationIgnored private var fetchedLines: [LyricLine]?
     /// 歌詞を表示し、必要なら翻訳を始める
-    private func show(_ newState: State, source: LyricsSource?) {
+    private func show(_ newState: State, source: LyricsSource?, translating: Bool = true) {
         if case .synced(let lines) = newState {
             fetchedLines = lines
             state = .synced(Self.keepingTargetTranslations(lines))
@@ -517,7 +642,7 @@ final class LyricsStore {
             state = newState
         }
         self.source = source
-        translateIfNeeded()
+        if translating { translateIfNeeded() }
     }
 
     /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
@@ -620,7 +745,7 @@ final class LyricsStore {
 
     func retry() {
         guard let request = lastRequest else { return }
-        let key = "\(request.title)|\(request.artist)".lowercased()
+        let key = Self.key(title: request.title, artist: request.artist)
         cache[key] = nil
         let diskKey = Self.diskKey(key)
         currentKey = nil
@@ -634,14 +759,21 @@ final class LyricsStore {
 
     func clear() {
         task?.cancel()
+        cancelPrefetch()
         resetTranslation()
         currentKey = nil
         state = .idle
         source = nil
     }
 
+    private func cancelPrefetch() {
+        prefetching?.task.cancel()
+        prefetching = nil
+    }
+
     /// メモリと端末に保存した歌詞をすべて消して、いまの曲の歌詞を取り直す
     func clearAllCaches() async {
+        cancelPrefetch()
         cache.removeAll()
         await LyricsDiskCache.shared.removeAll()
         guard let request = lastRequest else { return }

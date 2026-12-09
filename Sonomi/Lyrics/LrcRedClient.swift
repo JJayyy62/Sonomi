@@ -55,9 +55,8 @@ enum LrcRedClient {
         let perName = await withTaskGroup(of: [Hit]?.self) { group in
             for name in names {
                 group.addTask {
-                    let title = LyricsQuery.clean(name.title)
                     var found: [Hit] = []
-                    for query in ["\(title) \(LyricsQuery.primaryArtist(name.artist))", title] {
+                    for query in [searchQuery(name), LyricsQuery.clean(name.title)] {
                         guard let hits = try? await search(query) else { return found.isEmpty ? nil : found }
                         found += hits.filter(usable)
                         // アーティスト名まで合う曲があれば十分。カバーしか無ければ曲名だけでも探す
@@ -126,13 +125,25 @@ enum LrcRedClient {
         }
     }
 
+    /// 表記ひとつの「曲名 アーティスト」の検索語（`candidates` が最初に探す語）
+    private static func searchQuery(_ name: TrackNameVariant) -> String {
+        "\(LyricsQuery.clean(name.title)) \(LyricsQuery.primaryArtist(name.artist))"
+    }
+
+    /// `candidates` が最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
+    static func prewarmSearch(_ name: TrackNameVariant) {
+        guard let request = urlRequest("/search.json", query: ["q": searchQuery(name)]) else { return }
+        ResponseMemo.start(request)
+    }
+
+    /// 検索は `ResponseMemo` を通す（先に始めておいた同じ検索の結果を使えるように）
     private static func search(_ query: String) async throws -> [Hit] {
         guard !query.trimmingCharacters(in: .whitespaces).isEmpty,
-              let data = try await request("/search.json", query: ["q": query]) else { return [] }
+              let data = try await request("/search.json", query: ["q": query], memoized: true) else { return [] }
         return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.hits ?? []
     }
 
-    private static func request(_ path: String, query: [String: String]) async throws -> Data? {
+    private static func urlRequest(_ path: String, query: [String: String]) -> URLRequest? {
         guard var components = URLComponents(string: base + path) else { return nil }
         if !query.isEmpty {
             components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
@@ -141,7 +152,13 @@ enum LrcRedClient {
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        return request
+    }
+
+    private static func request(_ path: String, query: [String: String], memoized: Bool = false) async throws -> Data? {
+        guard let request = urlRequest(path, query: query) else { return nil }
+        let (data, response) = memoized ? try await ResponseMemo.data(for: request)
+                                        : try await URLSession.shared.data(for: request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         if status == 404 { return nil }
         guard status == 200 else { throw URLError(.badServerResponse) }
