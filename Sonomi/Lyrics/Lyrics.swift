@@ -115,6 +115,61 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         return index >= 0 ? index : nil
     }
 
+    /// 次の行とこれだけ（秒）以上重なる行は、歌い終えるまで次の行と一緒に強調する（2 行にわたって表示する）
+    static let overlapToShowTogether: Double = 0.5
+
+    /// 本編の歌詞を歌い終える時刻（単語単位なら最後の単語の終わり。バックコーラスは含めない）
+    var vocalEnd: Double? { words.map(\.end).max() ?? endTime }
+
+    /// `index` の行が次の行と `overlapToShowTogether` 秒以上重なるとき、その行を歌い終える時刻
+    /// （それまでは次の行に移っても強調したままにする）。重ならなければ nil
+    static func heldUntil(_ index: Int, in lines: [LyricLine]) -> Double? {
+        guard index + 1 < lines.count, !lines[index].isInterlude, !lines[index + 1].isInterlude,
+              let end = lines[index].vocalEnd,
+              end - lines[index + 1].time >= overlapToShowTogether else { return nil }
+        return end
+    }
+
+    /// 各行を画面の基準の高さ（いまの行の位置）に置き始める時刻。
+    /// ふつうは `switchTime` だが、前の行が重なって歌い続けている間は、前の行を基準の高さに残して
+    /// 次の行をその下に並べる（2 行とも見えるように）。前の行を歌い終えたら次の行へ移る。
+    /// 強調するのは 2 行までなので、さらに次の行へ移るとき（2 行目が送られるとき）は、
+    /// 前の行がまだ歌い終わっていなくても一緒に送る
+    static func anchorSwitchTimes(in lines: [LyricLine]) -> [Double] {
+        var result: [Double] = []
+        result.reserveCapacity(lines.count)
+        for index in lines.indices {
+            var at = switchTime(to: index, in: lines)
+            if index > 0, let end = heldUntil(index - 1, in: lines) {
+                at = max(at, end)
+                if index + 1 < lines.count { at = min(at, switchTime(to: index + 1, in: lines)) }
+            }
+            if index > 0 { at = max(at, result[index - 1]) }
+            result.append(at)
+        }
+        return result
+    }
+
+    /// 画面で強調する行（歌っている行）。ふつうは `displayIndex` の 1 行だが、前の行と 0.5 秒以上重なっている間は
+    /// 前の行も含める（2 行まで）。`anchor` は基準の高さに置く行（強調する行のうち上の行）
+    struct Focus: Equatable {
+        var latest: Int?
+        var anchor: Int?
+        var active: Set<Int>
+
+        static let none = Focus(latest: nil, anchor: nil, active: [])
+    }
+
+    static func focus(in lines: [LyricLine], at time: Double, anchorSwitchTimes: [Double]) -> Focus {
+        guard let latest = displayIndex(in: lines, at: time) else { return .none }
+        var active: Set<Int> = [latest]
+        if latest > 0, time < anchorSwitchTimes[latest], let end = heldUntil(latest - 1, in: lines), time < end {
+            active.insert(latest - 1)
+            return Focus(latest: latest, anchor: latest - 1, active: active)
+        }
+        return Focus(latest: latest, anchor: latest, active: active)
+    }
+
     /// time 以前で最後に始まった行
     static func activeIndex(in lines: [LyricLine], at time: Double) -> Int? {
         var low = 0, high = lines.count - 1

@@ -60,7 +60,10 @@ struct SyncedLyricsView: View {
         // 行の動き（`LyricsMotion`）と単語の塗りは再生位置から毎コマ計算するので、なめらかに動くよう毎秒 60 回描く
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isRunning)) { context in
             let time = position(at: context.date) + store.lyrics.timingOffset
-            LyricsScroller(lines: lines, activeIndex: LyricLine.displayIndex(in: lines, at: time), time: time,
+            let switches = LyricLine.anchorSwitchTimes(in: lines)
+            LyricsScroller(lines: lines,
+                           focus: LyricLine.focus(in: lines, at: time, anchorSwitchTimes: switches),
+                           anchorSwitchTimes: switches, time: time,
                            source: store.lyrics.source,
                            translationStatus: store.lyrics.translationStatus,
                            playing: isRunning) { line in
@@ -122,7 +125,10 @@ enum LyricsMotion {
 
 struct LyricsScroller: View {
     let lines: [LyricLine]
-    let activeIndex: Int?
+    /// 強調する行（ふつうは 1 行。重なって歌う間は 2 行以上）と、基準の高さに置く行
+    let focus: LyricLine.Focus
+    /// 各行を基準の高さに置き始める時刻（`LyricLine.anchorSwitchTimes`）
+    let anchorSwitchTimes: [Double]
     let time: Double
     let source: LyricsSource?
     var translationStatus: LyricsStore.TranslationStatus = .none
@@ -160,16 +166,28 @@ struct LyricsScroller: View {
         }
     }
 
-    /// いまの行のカラオケの時計（`KaraokeRenderer.clock`）。次の行へ移る時刻までに、塗りと浮き上がりを終わらせる。
+    /// 基準の高さに置く行
+    private var anchorIndex: Int? { focus.anchor }
+
+    /// 強調している行のカラオケの時計（`KaraokeRenderer.clock`）。行の強調が終わる時刻までに、塗りと浮き上がりを終わらせる。
+    /// 強調が終わるのは、ふつうは次の行へ移る時刻。次の行と重なって歌う行は、歌い終える時刻（`LyricLine.heldUntil`）。
     /// バックコーラスは次の行に食い込んで長く続くことがあるので、本編の歌詞とは別の時計にする
     /// （同じ時計だと、バックコーラスに合わせて本編の塗りまで大きく先走るため）
-    private var karaokeClock: KaraokeRenderer.LineClock? {
-        guard let index = activeIndex, lines.indices.contains(index) else { return nil }
+    private func karaokeClock(for index: Int) -> KaraokeRenderer.LineClock? {
+        guard focus.active.contains(index), lines.indices.contains(index) else { return nil }
         let line = lines[index]
-        let deadline = index + 1 < lines.count ? LyricLine.switchTime(to: index + 1, in: lines) : nil
+        let deadline = LyricLine.heldUntil(index, in: lines)
+            ?? (index + 1 < lines.count ? LyricLine.switchTime(to: index + 1, in: lines) : nil)
         return KaraokeRenderer.LineClock(
             main: KaraokeRenderer.clock(for: line.words, lineStart: line.time, switchingAt: deadline, at: time),
             background: KaraokeRenderer.clock(for: line.background, lineStart: line.time, switchingAt: deadline, at: time))
+    }
+
+    /// 強調している行（基準の高さの行からいまの行まで）から何行離れているか（離れるほどぼかす）
+    private func distance(of index: Int) -> Int {
+        let top = anchorIndex ?? 0, bottom = focus.latest ?? 0
+        if index < top { return top - index }
+        return max(0, index - bottom)
     }
 
     /// 各行の上端の位置（歌詞の先頭から）
@@ -205,11 +223,11 @@ struct LyricsScroller: View {
     /// 自動で追っているとき、`line` の行にとっての表示の位置（`scrollTargets`）。
     /// 最近の行の移り変わりそれぞれについて、行ごとに遅れて動き出すばねで、前の行の位置から次の行の位置へ進める
     private func follow(for line: Int, targets: [CGFloat]) -> CGFloat {
-        guard let active = activeIndex, targets.indices.contains(active) else { return targets.first ?? 0 }
+        guard let active = anchorIndex, targets.indices.contains(active) else { return targets.first ?? 0 }
         var position = targets[active]
         var index = active
         while index >= 1 {
-            let elapsed = time - LyricLine.switchTime(to: index, in: lines)
+            let elapsed = time - anchorSwitchTimes[index]
             if elapsed > LyricsMotion.settleTime { break }
             let remaining = 1 - LyricsMotion.progress(elapsed - LyricsMotion.delay(of: line, movingTo: index))
             position -= (targets[index] - targets[index - 1]) * remaining
@@ -232,7 +250,6 @@ struct LyricsScroller: View {
     }
 
     var body: some View {
-        let clock = karaokeClock
         let tops = tops()
         let targets = scrollTargets(tops: tops)
         let ready = heights.count >= lines.count && viewportHeight > 0
@@ -241,11 +258,11 @@ struct LyricsScroller: View {
                 let position = browsePosition ?? follow(for: line.id, targets: targets)
                 LyricLineView(
                     line: line,
-                    isActive: line.id == activeIndex,
-                    distance: abs(line.id - (activeIndex ?? 0)),
+                    isActive: focus.active.contains(line.id),
+                    distance: distance(of: line.id),
                     unblurred: userScrolling,
-                    clock: line.id == activeIndex ? clock : nil,
-                    sung: line.id < (activeIndex ?? 0),
+                    clock: karaokeClock(for: line.id),
+                    sung: line.id < (focus.latest ?? 0) && !focus.active.contains(line.id),
                     interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
                 .offset(y: tops[line.id] - position)
@@ -296,7 +313,7 @@ struct LyricsScroller: View {
             .onChanged { value in
                 if dragStart == nil {
                     resumeTask?.cancel()
-                    let current = browsePosition ?? follow(for: activeIndex ?? 0, targets: targets)
+                    let current = browsePosition ?? follow(for: anchorIndex ?? 0, targets: targets)
                     dragStart = current
                     resume = nil
                     browsePosition = current
@@ -330,7 +347,7 @@ struct LyricsScroller: View {
     private func resumeToActiveLine() {
         guard let browsing = browsePosition, dragStart == nil else { return }
         withAnimation(.easeOut(duration: 0.3)) { userScrolling = false }
-        let live = follow(for: activeIndex ?? 0, targets: scrollTargets(tops: tops()))
+        let live = follow(for: anchorIndex ?? 0, targets: scrollTargets(tops: tops()))
         if playing {
             // 再生中は、行の動きと同じく再生位置から計算して戻す（途中で次の行へ移っても途切れない）
             resume = (at: time, from: browsing - live)
