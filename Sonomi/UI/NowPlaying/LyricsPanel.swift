@@ -474,11 +474,16 @@ struct KaraokeWord: TextAttribute {
 /// - マスクは表示の 1 行（折り返した行ごと）に 1 つで、単語の変わり目でも途切れずに進む
 /// - 歌う前の文字は、歌った文字の半分ほどの明るさ（色は `Theme.lyricAccent` で、基本色より少し濃くして差をはっきりさせている。読みやすさは背景を暗くして保つ〈`ArtworkPalette.lyricsDimming`〉）
 ///
-/// ただし塗りの位置は Apple Music より少し早い。Apple Music はぼかしの真ん中を歌っている位置に置くので、文字が明るくなりきるのは
-/// 歌ったあとになり、音より遅れて見えた（2026-12-06。再生位置は音と 0.05 秒以内で合っていることを録音で確かめたうえで）。
-/// ぼかしの後ろの端（明るさが最大になるところ）を歌っている位置に置くと早すぎたので、その中間
-/// （後ろの端からぼかしの幅の 1/4、`leadRatio`）を歌っている位置に置く。
-/// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる。
+/// ただし塗りの位置は Apple Music と違い、**どの文字も、その文字を歌い始める瞬間にちょうど半分の明るさになる**ように置く（`lead(forGlyphWidth:)`）。
+/// Apple Music はぼかしの真ん中を歌っている位置に置くので、文字が半分の明るさになるのは、その文字の時間の真ん中
+/// （塗りが文字の真ん中に届くとき）になる。1 文字が長い日本語では、音より 0.1〜0.25 秒遅れて光った。
+/// 2026-12-10 に実際の歌詞（お勉強しといてよ・As It Was・Blinding Lights）で文字ごとに計算すると、
+/// Apple Music と同じ置き方では日本語の 52%・英語の 14〜16% の文字が、人が遅れに気づく 0.045 秒より遅れて光った。
+/// 文字の幅の半分だけ塗りを先に置くと、遅れて光る文字は 0〜1.3% になる
+/// （再生位置が音より約 0.05 秒早い〈2026-12-05 に録音で測定〉ので、目に見えるのは音の約 0.05 秒前。
+/// 映像が音より少し先に来るのは気づかれにくく、むしろ合って見える範囲）。
+/// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる
+/// （Apple Music のように歌い始めてから入れると、行の頭の文字がほぼすべて 0.08〜0.15 秒遅れて光った）。
 /// 行の最後の単語は、歌い終わった瞬間に塗り終わる
 ///
 /// 文字は約 1 秒かけて 2pt ほど浮き上がり（以前に iPhone の Apple Music の画面録画で測ったもの）、塗り（ぼかしの真ん中）が文字の真ん中に届くときにちょうど半分の高さになる。
@@ -494,9 +499,21 @@ struct KaraokeRenderer: TextRenderer {
 
     /// 塗りの端のぼかしの幅（文字の大きさに対する割合）
     static let featherRatio: CGFloat = 1.2
-    /// 歌っている位置を、ぼかしの後ろの端（明るくなりきったところ）からどれだけ先に置くか（ぼかしの幅に対する割合）。
-    /// 0.5 で Apple Music と同じ（ぼかしの真ん中）、0 で後ろの端
-    static let leadRatio: CGFloat = 0.25
+    /// 歌っている位置を、ぼかしの後ろの端（明るくなりきったところ）からどれだけ先に置くか（pt）。
+    /// 文字が半分の明るさになるのは、ぼかしの真ん中がその文字の真ん中に届くとき。それが文字の歌い始め
+    /// （歌っている位置が文字の左端に来るとき）と重なるよう、ぼかしの真ん中を歌っている位置より文字の幅の半分だけ先に置く。
+    /// 文字の幅は表示の行の平均（日本語は文字の大きさとほぼ同じ、英字はその 6 割ほど）。
+    /// （Apple Music はぼかしの真ん中を歌っている位置に置く。`feather / 2` にあたる）
+    /// 塗り（と浮き上がり）を、歌詞の時刻からこれだけ（秒）遅らせる。
+    /// 文字の幅の半分だけ先に置くと、シミュレータの画面の録画（2026-12-10、確認用の歌詞）で
+    /// 文字が半分の明るさになるのは歌詞の時刻の約 0.05 秒前だった。再生位置も音より約 0.05 秒早いので、
+    /// そのままだと音の約 0.1 秒前に光る（以前、塗りを歌っている位置ちょうどに置いたときに「早すぎる」とされた見え方に近い）。
+    /// 音の約 0.05 秒前に光るよう、少しだけ遅らせる
+    static let fillDelay: Double = 0.04
+
+    static func lead(feather: CGFloat, glyphWidth: CGFloat) -> CGFloat {
+        min(feather / 2, max(0, feather / 2 - glyphWidth / 2))
+    }
     /// 浮き上がる高さ（pt）と、浮き上がるのにかける時間（秒）。
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
     static let liftHeight: CGFloat = 2
@@ -649,19 +666,29 @@ struct KaraokeRenderer: TextRenderer {
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
         let segments = Self.segments(of: layout)
         let feather = fontSize * Self.featherRatio
-        let lead = feather * Self.leadRatio
         var piece = 0
         for line in layout {
             // 表示の行ごとの塗りの進み方（行の中の単語すべてで 1 つのマスクを使う）
             var pieces: [Piece] = []
+            // 文字の平均の幅（空白は除く）
+            var glyphWidths: CGFloat = 0
+            var glyphCount = 0
             for run in line where run[KaraokeWord.self] != nil {
                 let bounds = run.typographicBounds.rect
                 let segment = segments[piece + pieces.count]
                 pieces.append(Piece(start: segment.start, end: segment.end, minX: bounds.minX, maxX: bounds.maxX))
+                for glyph in run {
+                    let width = glyph.typographicBounds.rect.width
+                    guard width > fontSize * 0.35 else { continue }
+                    glyphWidths += width
+                    glyphCount += 1
+                }
             }
             piece += pieces.count
+            let lead = Self.lead(feather: feather,
+                                 glyphWidth: glyphCount > 0 ? glyphWidths / CGFloat(glyphCount) : fontSize)
             let knots = Self.knots(pieces, feather: feather, lead: lead)
-            let edge = Self.position(on: knots, at: time) - lead
+            let edge = Self.position(on: knots, at: time - Self.fillDelay) - lead
 
             for run in line {
                 guard run[KaraokeWord.self] != nil else {
@@ -671,13 +698,13 @@ struct KaraokeRenderer: TextRenderer {
                 // 文字ごとに、塗り（ぼかしの真ん中）がその文字の真ん中に届く時刻を中心に浮き上がらせる。
                 // 塗りが文字を順に通り過ぎるのに合わせて、浮き上がりが左から右へ波のように伝わる
                 // （Mac の Apple Music の画面録画〈2026-12-05 23:44〉でも、文字は塗られた順に少しずつ遅れて浮き上がる）。
-                // 単語の歌い始めの時刻で浮かせると、塗りの位置を歌より少し早めた分（`leadRatio`）と、行の最初の単語で
+                // 単語の歌い始めの時刻で浮かせると、塗りの位置を歌より少し早めた分（`lead`）と、行の最初の単語で
                 // ぼかしが外から入ってくる分だけ、浮き上がりが塗りより遅れるので、塗りが届く時刻に合わせる。
                 // ぼかしの真ん中は歌っている位置より (feather / 2 - lead) 先にある
                 for index in run.indices {
                     let glyph = run[index]
                     let bounds = glyph.typographicBounds.rect
-                    let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)) ?? time
+                    let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)).map { $0 + Self.fillDelay } ?? time
                     var glyphContext = context
                     // 塗りが届くと、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
                     // 浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
