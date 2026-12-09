@@ -486,8 +486,10 @@ struct KaraokeWord: TextAttribute {
 /// （Apple Music のように歌い始めてから入れると、行の頭の文字がほぼすべて 0.08〜0.15 秒遅れて光った）。
 /// 行の最後の単語は、歌い終わった瞬間に塗り終わる
 ///
-/// 文字は約 1 秒かけて 2pt ほど浮き上がり（以前に iPhone の Apple Music の画面録画で測ったもの）、塗り（ぼかしの真ん中）が文字の真ん中に届くときにちょうど半分の高さになる。
-/// 塗られた順に浮き始めるので、浮き上がりは文字から文字へ波のように伝わる
+/// 文字は 2pt ほど浮き上がり（以前に iPhone の Apple Music の画面録画で測ったもの）、塗り（ぼかしの真ん中）が文字の真ん中に届くときにちょうど半分の高さになる。
+/// 浮き上がりは、塗りといっしょに進むなだらかな坂（幅 `liftWaveWidth`）で、隣の文字どうしの高さの差が小さく、
+/// 文字をまたいで 1 本の波としてつながって見える（`waveLift`。以前は文字ごとに時間で浮かせていて、
+/// ゆっくりの歌では隣の文字と高さが大きく違い、文字がばらばらに跳ねて見えた）
 struct KaraokeRenderer: TextRenderer {
     var time: Double
     /// この時刻（`time` と同じ時計）までに、すべての単語の浮き上がりを終わらせる（`clock`）
@@ -518,10 +520,7 @@ struct KaraokeRenderer: TextRenderer {
     /// Apple Music の画面録画をコマ送りで測ると、単語は歌われる少し前から浮き始め、約 1 秒かけて 2pt ほど上がる
     static let liftHeight: CGFloat = 2
     static let liftDuration: Double = 1.0
-    /// 塗り（ぼかしの真ん中）が文字の真ん中に届く何秒前から浮き始めるか。
-    /// 浮き上がりのちょうど半分の高さが、塗りが文字の真ん中に届く時刻に来るようにする。
-    /// 浮き始めを塗りが届く時刻に合わせると、文字が目に見えて上がるのは塗りより 0.4 秒ほど後になり、
-    /// 浮き上がりの波が塗りから遅れて見えた（2026-12-07、シミュレータの録画で測定）
+    /// 次の行へ移る前に浮かせきるとき（`liftDeadline`）、塗りが文字の真ん中に届く何秒前から時間で押し上げ始めるか
     static let liftLead: Double = liftDuration / 2
 
     /// 行のカラオケを描くときの時計
@@ -566,15 +565,17 @@ struct KaraokeRenderer: TextRenderer {
         return Clock(time: warped, liftDeadline: finish)
     }
 
-    /// 塗りが単語に届いてからの時間に対する浮き上がりの高さ（なめらかな S 字の曲線）
-    /// `deadline` があれば、それまでに浮き上がりきるよう速める（次の行へ移る前に終わらせるため）
-    static func lift(sinceStart elapsed: Double, start: Double = 0, deadline: Double? = nil) -> CGFloat {
-        var t = min(1, max(0, (elapsed + liftLead) / liftDuration))
-        if let deadline {
-            let begin = start - liftLead
-            let forced = deadline - begin > 0.05 ? (start + elapsed - begin) / (deadline - begin) : 1
-            t = max(t, min(1, max(0, forced)))
-        }
+    /// 浮き上がりの坂の幅（文字の大きさに対する割合）。広いほど隣の文字どうしの高さの差が小さく、なめらかにつながる
+    static let liftWaveWidthRatio: CGFloat = 5
+    /// 行を歌い終えたあと、坂の残り（まだ浮ききっていない最後の文字）を浮かせきるのにかける時間（秒）
+    static let liftTailDuration: Double = 0.6
+
+    /// 浮き上がりの坂の上での高さ。`middle` は塗り（ぼかしの真ん中）の位置、`x` は文字の真ん中。
+    /// 塗りが文字の真ん中に届くときに半分の高さで、そこから坂の幅の半分だけ前から浮き始め、半分だけ後で浮ききる。
+    /// `forced`（0〜1）があれば、少なくともそこまでは浮かせる（次の行へ移る前に浮かせきるため）
+    static func waveLift(middle: CGFloat, x: CGFloat, width: CGFloat, forced: Double? = nil) -> CGFloat {
+        var t = min(1, max(0, Double((middle - x) / width) + 0.5))
+        if let forced { t = max(t, min(1, max(0, forced))) }
         let eased = t * t * t * (t * (t * 6 - 15) + 10)
         return liftHeight * CGFloat(eased)
     }
@@ -689,6 +690,11 @@ struct KaraokeRenderer: TextRenderer {
                                  glyphWidth: glyphCount > 0 ? glyphWidths / CGFloat(glyphCount) : fontSize)
             let knots = Self.knots(pieces, feather: feather, lead: lead)
             let edge = Self.position(on: knots, at: time - Self.fillDelay) - lead
+            // 浮き上がりの坂の位置（塗りの真ん中）。行を歌い終えたあとは、残りを `liftTailDuration` で浮かせきるよう進め続ける
+            let waveWidth = fontSize * Self.liftWaveWidthRatio
+            let rowEnd = (knots.last?.time ?? time) + Self.fillDelay
+            let waveMiddle = edge + feather / 2
+                + CGFloat(max(0, time - rowEnd) / Self.liftTailDuration) * waveWidth
 
             for run in line {
                 guard run[KaraokeWord.self] != nil else {
@@ -704,12 +710,17 @@ struct KaraokeRenderer: TextRenderer {
                 for index in run.indices {
                     let glyph = run[index]
                     let bounds = glyph.typographicBounds.rect
-                    let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)).map { $0 + Self.fillDelay } ?? time
                     var glyphContext = context
-                    // 塗りが届くと、単語の長さにかかわらず一定の時間をかけて、ゆっくり加速してゆっくり止まるように浮き上がる。
-                    // 浮いたまま戻さない（短い単語で上下が続くと、跳ねているように見えるため）
-                    glyphContext.translateBy(x: 0, y: -Self.lift(sinceStart: time - arrival,
-                                                                  start: arrival, deadline: liftDeadline))
+                    // 塗りといっしょに進む坂の上の高さで浮かせる。浮いたまま戻さない
+                    // 次の行へ移る時刻（`liftDeadline`）があれば、それまでに浮ききるよう、塗りが届く少し前から時間でも押し上げる
+                    var forced: Double?
+                    if let liftDeadline,
+                       let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)) {
+                        let begin = arrival + Self.fillDelay - Self.liftLead
+                        forced = liftDeadline - begin > 0.05 ? (time - begin) / (liftDeadline - begin) : 1
+                    }
+                    glyphContext.translateBy(x: 0, y: -Self.waveLift(middle: waveMiddle, x: bounds.midX,
+                                                                      width: waveWidth, forced: forced))
 
                     // 浮き上がりは 1 秒かけて 2pt しか動かないので、文字の位置をピクセルに揃えて描くと
                     // 1 ピクセルずつ段々に動いてカクついて見える。揃えずに描いて、なめらかに動かす
