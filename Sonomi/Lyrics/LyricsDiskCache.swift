@@ -12,6 +12,8 @@ actor LyricsDiskCache {
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
+    /// lrc.red を Apple Music より優先するようにした日時（2026-12-12 00:00 JST）
+    private static let lrcRedFirstSince = Date(timeIntervalSince1970: 1_797_001_200)
 
     private struct Entry: Codable {
         enum Kind: String, Codable { case synced, plain, instrumental, notFound }
@@ -42,7 +44,10 @@ actor LyricsDiskCache {
               let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
         let lifetime = (entry.kind == .synced || entry.kind == .plain) ? Self.foundLifetime : Self.missLifetime
         guard Date().timeIntervalSince(entry.savedAt) < lifetime,
-              entry.kind != .notFound || entry.checkedAll == true else {
+              entry.kind != .notFound || entry.checkedAll == true,
+              // lrc.red を Apple Music より優先するようにしたので（2026-12-12）、それより前に保存した
+              // Apple Music の歌詞は探し直す（lrc.red にもあれば lrc.red に変わる）
+              entry.source != .liriqoAppleMusic || entry.savedAt >= Self.lrcRedFirstSince else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

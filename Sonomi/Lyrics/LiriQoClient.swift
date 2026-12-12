@@ -142,11 +142,11 @@ enum LiriQoClient {
     /// lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
-    ///    どちらにもある、またはどちらも行単位のときは Apple Music
+    ///    どちらにもある、またはどちらも行単位のときは lrc.red（2026-12-12）
     /// 2. どちらにも時刻付きの歌詞が無ければ、Unison の時刻付きの歌詞
     /// 3. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 4. 時刻付きの歌詞がどこにも無ければ、Apple Music → lrc.red → Unison → KuGou → LRCLIB → YouTube Music の
+    /// 4. 時刻付きの歌詞がどこにも無ければ、lrc.red → Apple Music → Unison → KuGou → LRCLIB → YouTube Music の
     ///    時刻なしの歌詞
     /// 5. それも無ければ、PetitLyrics（時刻付きがあればそれ、無ければ時刻なし）
     ///
@@ -171,11 +171,11 @@ enum LiriQoClient {
         // 1. lrc.red と Apple Music
         let apple = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }
         if let lrcRed, let apple {
-            if lrcRed.contains(where: \.isWordSynced) && !hasWords(apple) { return (.synced(lrcRed), .lrcRed) }
-            return (state(from: apple), source(of: apple))
+            if hasWords(apple) && !lrcRed.contains(where: \.isWordSynced) { return (state(from: apple), source(of: apple)) }
+            return (.synced(lrcRed), .lrcRed)
         }
-        if let apple { return (state(from: apple), source(of: apple)) }
         if let lrcRed { return (.synced(lrcRed), .lrcRed) }
+        if let apple { return (state(from: apple), source(of: apple)) }
 
         // 2. Unison の時刻付きの歌詞
         if let pick = usable.first(where: { $0.provider == unison && isTimed($0) && sameSong($0) }) {
@@ -189,12 +189,12 @@ enum LiriQoClient {
             }
         }
 
-        // 4. 時刻なしの歌詞：Apple Music、lrc.red、それからほかの取得元
+        // 4. 時刻なしの歌詞：lrc.red、Apple Music、それからほかの取得元
+        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
         if let applePlain = usable.first(where: { $0.provider == appleMusic && !lines(of: $0).isEmpty && sameSong($0) }),
            case .plain(let text) = state(from: applePlain) {
             return (.plain(text), source(of: applePlain))
         }
-        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
         for provider in allowedProviders where provider != appleMusic && provider != petitLyrics {
             if let track = usable.first(where: { $0.provider == provider && !lines(of: $0).isEmpty && sameSong($0) }),
                case .plain(let text) = state(from: track) {
