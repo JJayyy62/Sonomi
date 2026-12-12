@@ -438,10 +438,13 @@ struct LinkPlaySheet: View {
                                 .frame(width: 180, height: 180)
                                 .overlay { if loadingPreview && preview == nil { ProgressView() } }
                                 .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
-                            Text(preview?.title ?? (loadingPreview ? "読み込み中…" : "名前を取得できませんでした"))
-                                .font(.headline)
-                                .multilineTextAlignment(.center)
-                                .foregroundStyle(preview == nil ? Theme.textSecondary : .white)
+                            HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                Text(preview?.title ?? (loadingPreview ? "読み込み中…" : "名前を取得できませんでした"))
+                                    .font(.headline)
+                                    .multilineTextAlignment(.center)
+                                    .foregroundStyle(preview == nil ? Theme.textSecondary : .white)
+                                if preview?.explicit == true { ExplicitBadge(font: .subheadline, color: Theme.textSecondary) }
+                            }
                             HStack(spacing: 8) {
                                 ServiceTag(service: parsed.service, size: 11)
                                 Text(kindLabel(parsed.kind)).font(.caption).foregroundStyle(Theme.textSecondary)
@@ -507,7 +510,7 @@ struct LinkPlaySheet: View {
         preview = nil
         guard let parsed, let url = linkURL else { return }
         loadingPreview = true
-        let loaded = await LinkPreview.load(for: url, service: parsed.service)
+        let loaded = await LinkPreview.load(for: url, content: parsed)
         guard !Task.isCancelled else { return }
         loadingPreview = false
         preview = loaded

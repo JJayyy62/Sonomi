@@ -278,14 +278,52 @@ enum ServiceLink {
 struct LinkPreview: Equatable, Sendable {
     var title: String
     var artworkURL: URL?
+    /// Explicit（E マーク）の曲・アルバムか（プレイリストは常に false）
+    var explicit = false
 
     /// - Spotify：公開されている oEmbed（ログイン不要）から名前と画像を取る
     /// - Apple Music：共有ページの meta タグ（apple:title と og:image）から取る。og:image は横長に切り抜かれているので、
     ///   Apple の画像サーバーの指定を正方形（600×600 の中央切り抜き）に変える
-    static func load(for url: URL, service: StreamingService) async -> LinkPreview? {
-        switch service {
-        case .spotify: return await spotify(url)
-        case .appleMusic: return await appleMusic(url)
+    static func load(for url: URL, content: ServiceContent) async -> LinkPreview? {
+        async let explicit = isExplicit(content, url: url)
+        var preview: LinkPreview?
+        switch content.service {
+        case .spotify: preview = await spotify(url)
+        case .appleMusic: preview = await appleMusic(url)
+        }
+        preview?.explicit = await explicit
+        return preview
+    }
+
+    /// Explicit（E マーク）か。曲とアルバムだけ調べる（Apple Music と同じく、プレイリストには E マークを付けない）
+    /// - Spotify：埋め込みプレーヤーのページ（ログイン不要）にある isExplicit。アルバムは Explicit の曲が 1 つでもあれば Explicit
+    /// - Apple Music：iTunes Search API の lookup の trackExplicitness / collectionExplicitness
+    private static func isExplicit(_ content: ServiceContent, url: URL) async -> Bool {
+        guard content.kind != .playlist else { return false }
+        switch content.service {
+        case .spotify:
+            guard let embed = URL(string: "https://open.spotify.com/embed/\(content.kind.rawValue)/\(content.id)") else { return false }
+            var request = URLRequest(url: embed)
+            request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
+            guard let (data, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { return false }
+            return String(decoding: data, as: UTF8.self).contains("\"isExplicit\":true")
+        case .appleMusic:
+            // 共有リンクの国（music.apple.com/jp/... の jp）のストアで引く
+            let storefront = url.pathComponents.dropFirst().first.flatMap { $0.count == 2 ? $0 : nil }
+            var components = URLComponents(string: "https://itunes.apple.com/lookup")!
+            components.queryItems = [URLQueryItem(name: "id", value: content.id),
+                                     URLQueryItem(name: "country", value: storefront ?? Locale.current.region?.identifier ?? "us")]
+            struct Response: Decodable {
+                struct Item: Decodable { let wrapperType: String?; let trackExplicitness: String?; let collectionExplicitness: String? }
+                let results: [Item]
+            }
+            guard let endpoint = components.url,
+                  let (data, response) = try? await URLSession.shared.data(from: endpoint),
+                  (response as? HTTPURLResponse)?.statusCode == 200,
+                  let item = (try? JSONDecoder().decode(Response.self, from: data))?.results.first else { return false }
+            let rating = item.wrapperType == "collection" ? item.collectionExplicitness : item.trackExplicitness
+            return rating == "explicit"
         }
     }
 

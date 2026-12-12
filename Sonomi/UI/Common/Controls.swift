@@ -197,6 +197,20 @@ extension View {
     func sonosToast() -> some View { modifier(ToastOverlay()) }
 }
 
+/// Explicit（E マーク）。曲名の横に置く
+struct ExplicitBadge: View {
+    var font: Font = .caption
+    var color: Color = Theme.textTertiary
+
+    var body: some View {
+        Image(systemName: "e.square.fill")
+            .font(font)
+            .foregroundStyle(color)
+            .fixedSize()
+            .accessibilityLabel("Explicit")
+    }
+}
+
 /// トラックの行（ライブラリ・検索・アルバム共通）
 struct TrackRow: View {
     let title: String
@@ -221,12 +235,7 @@ struct TrackRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(title).lineLimit(1)
-                    if explicit {
-                        Image(systemName: "e.square.fill")
-                            .font(.caption)
-                            .foregroundStyle(Theme.textTertiary)
-                            .accessibilityLabel("Explicit")
-                    }
+                    if explicit { ExplicitBadge() }
                 }
                 if let subtitle, !subtitle.isEmpty {
                     Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)

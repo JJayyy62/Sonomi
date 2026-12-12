@@ -302,13 +302,15 @@ private struct SPTrack: Decodable {
     let album: SPAlbum?
     let duration_ms: Int?
     let track_number: Int?
+    let explicit: Bool?
 
     func catalog(album container: SPAlbum? = nil) -> CatalogTrack {
         let album = self.album ?? container
         return CatalogTrack(service: .spotify, serviceID: id ?? "", title: name,
                             artist: artists?.map(\.name).joined(separator: ", ") ?? "",
                             album: album?.name, albumID: nil, artworkURL: album?.images?.bestURL,
-                            duration: duration_ms.map { Double($0) / 1000 }, number: track_number)
+                            duration: duration_ms.map { Double($0) / 1000 }, number: track_number,
+                            explicit: explicit ?? false)
     }
 }
 

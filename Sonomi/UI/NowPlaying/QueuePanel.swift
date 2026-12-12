@@ -144,6 +144,8 @@ private struct QueueRow: View {
     @State private var names: TrackNames?
     /// Apple のカタログで見つけた曲のアートワーク（再生画面と同じ画像を使うため）
     @State private var catalogArtwork: URL?
+    /// Explicit（E マーク）の曲か（Apple のカタログで照合できた曲だけ分かる）
+    @State private var explicit = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -158,7 +160,10 @@ private struct QueueRow: View {
                     }
                 }
             VStack(alignment: .leading, spacing: 2) {
-                Text(names?.title ?? item.title).lineLimit(1)
+                HStack(spacing: 5) {
+                    Text(names?.title ?? item.title).lineLimit(1)
+                    if explicit { ExplicitBadge(color: .white.opacity(0.55)) }
+                }
                 Text(names?.artist ?? item.artist ?? "")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.55))
@@ -180,14 +185,16 @@ private struct QueueRow: View {
         .foregroundStyle(.white)
         .opacity(isPast ? 0.45 : 1)
         .contentShape(Rectangle())
-        .task(id: item.id) { await localize() }
+        .task(id: item.id) { await lookUpCatalog() }
     }
 
-    private func localize() async {
+    /// Apple のカタログで曲を照合して、日本語表記・アートワーク・Explicit かどうかを得る（再生画面と同じ照合）
+    private func lookUpCatalog() async {
         let uri = item.resURI ?? ""
-        guard StreamingService.detect(in: uri) == .appleMusic,
-              TrackNameLocalizer.needsLookup(title: item.title, artist: item.artist ?? "") else { return }
+        guard let service = StreamingService.detect(in: uri) else { return }
         let artist = item.artist ?? ""
+        // 表記を置き換えるのは、Sonos がローマ字で返す Apple Music の曲だけ
+        let localizesNames = service == .appleMusic && TrackNameLocalizer.needsLookup(title: item.title, artist: artist)
         let duration = item.durationSeconds ?? 0
         let songID = AppleMusicSonos.catalogSongID(in: uri)
         // 回数制限で調べられなかったときは、少し待ってから調べ直す（行が見えている間だけ）
@@ -197,10 +204,11 @@ private struct QueueRow: View {
             // 曲名の表記と一緒に、再生画面と同じ高解像度のアートワークも得る
             if let match = await TrackNameLocalizer.shared.match(title: item.title, artist: artist, album: item.album,
                                                                  duration: duration, catalogSongID: songID) {
-                if match.title != item.title || match.artist != artist {
+                if localizesNames, match.title != item.title || match.artist != artist {
                     names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album)
                 }
                 catalogArtwork = match.artworkURL
+                explicit = match.explicit == true
                 return
             }
             guard await TrackNameLocalizer.shared.isPending(title: item.title, artist: artist, album: item.album,

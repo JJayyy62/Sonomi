@@ -176,9 +176,12 @@ struct NowPlayingView: View {
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
                 .onTapGesture { setPanel(.none) }
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.displayTitle ?? "再生停止中")
-                    .font(.headline)
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(store.displayTitle ?? "再生停止中")
+                        .font(.headline)
+                        .lineLimit(1)
+                    if store.isExplicit { ExplicitBadge(font: .footnote, color: .white.opacity(0.6)) }
+                }
                 Text(store.displayArtist ?? "")
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
@@ -232,9 +235,12 @@ struct PlayerControls: View {
     private var titleRow: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(store.displayTitle ?? "再生停止中")
-                    .font(.title3.weight(.bold))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(store.displayTitle ?? "再生停止中")
+                        .font(.title3.weight(.bold))
+                        .lineLimit(1)
+                    if store.isExplicit { ExplicitBadge(font: .subheadline, color: .white.opacity(0.6)) }
+                }
                 Text(subtitle)
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.6))

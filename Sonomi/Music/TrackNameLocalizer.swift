@@ -25,6 +25,8 @@ actor TrackNameLocalizer {
         var artist: String
         var album: String?
         var artworkURL: URL?
+        /// Explicit（E マーク）の曲か。nil は以前の版で保存した結果（まだ調べていない）
+        var explicit: Bool?
     }
 
     /// 調べた結果（nil は「見つからなかった」）。回数制限や通信エラーで調べられなかった曲は入れない。
@@ -372,13 +374,13 @@ actor TrackNameLocalizer {
             return Self.outcome(us)
         }
         return .found(CatalogMatch(title: title, artist: artistName, album: us.collectionName,
-                                   artworkURL: Self.largeArtwork(us.artworkUrl100)))
+                                   artworkURL: Self.largeArtwork(us.artworkUrl100), explicit: us.isExplicit))
     }
 
     private static func outcome(_ song: Song) -> Outcome {
         guard let title = song.trackName, let artist = song.artistName else { return .notFound }
         return .found(CatalogMatch(title: title, artist: artist, album: song.collectionName,
-                                   artworkURL: largeArtwork(song.artworkUrl100)))
+                                   artworkURL: largeArtwork(song.artworkUrl100), explicit: song.isExplicit))
     }
 
     /// アルバムの曲目から、Sonos が示す曲を探す
@@ -570,6 +572,9 @@ actor TrackNameLocalizer {
         let collectionName: String?
         let trackTimeMillis: Int?
         let artworkUrl100: String?
+        let trackExplicitness: String?
+
+        var isExplicit: Bool { trackExplicitness == "explicit" }
     }
 
     private func request(_ path: String, _ query: [String: String]) async -> [Song]? {
@@ -609,7 +614,9 @@ enum TrackNameDiskCache {
               let entries = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
         let now = Date()
         return entries.filter { _, entry in
-            now.timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
+            // Explicit かどうかを持たない（以前の版で保存した）結果は調べ直す
+            if let match = entry.match, match.explicit == nil { return false }
+            return now.timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
         }
     }
 

@@ -87,6 +87,8 @@ final class SonosStore {
     private(set) var trackNames: TrackNames?
     /// 再生中の曲の高解像度アートワーク（Apple のカタログの 1200×1200）。見つからなければ nil
     private(set) var highResArtworkURL: URL?
+    /// 再生中の曲が Explicit（E マーク）か。Apple のカタログで照合できた曲だけ分かる
+    private(set) var isExplicit = false
     /// Spotify Connect で再生中のときの情報（次の曲は Spotify が決め、Sonos のキューは使われない）
     private(set) var spotifyConnect: SpotifyConnectInfo?
 
@@ -453,6 +455,7 @@ final class SonosStore {
         quality = nil
         trackNames = nil
         highResArtworkURL = nil
+        isExplicit = false
         guard let track, let group = selectedGroup else {
             lyrics.clear()
             return
@@ -469,7 +472,7 @@ final class SonosStore {
         learnAccounts(from: [track.uri, track.rawMetadata])
         checkQualityAtStart(track, group: group)
         localizeNames(track)
-        loadHighResArtwork(track)
+        loadCatalogDetails(track)
     }
 
     @ObservationIgnored private var lyricsPrefetchTask: Task<Void, Never>?
@@ -504,14 +507,16 @@ final class SonosStore {
         return item
     }
 
-    /// 音楽配信の曲は、Apple のカタログで同じ曲を探して高解像度のアートワークを使う。
+    /// 音楽配信の曲は、Apple のカタログで同じ曲を探して、Explicit（E マーク）かどうかと高解像度のアートワークを得る。
     /// （曲名の日本語化と同じ照合を使うので、問い合わせは1曲につき1回で済む）
-    private func loadHighResArtwork(_ track: TrackInfo) {
+    private func loadCatalogDetails(_ track: TrackInfo) {
         guard track.kind == .track, StreamingService.detect(in: track.uri) != nil else { return }
         let identity = track.identity
         Task {
             let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
-            guard let url = match?.artworkURL, self.track?.identity == identity else { return }
+            guard let match, self.track?.identity == identity else { return }
+            self.isExplicit = match.explicit == true
+            guard let url = match.artworkURL else { return }
             // 画像を先に読み込んでから差し替え、読み込み中に表示が消えないようにする
             _ = await ImageLoader.shared.image(for: url)
             guard self.track?.identity == identity else { return }
