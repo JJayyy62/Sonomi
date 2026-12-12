@@ -429,20 +429,37 @@ struct LyricLineView: View {
     private func lyricView(words: [LyricWord], plain: String, clock: KaraokeRenderer.Clock?,
                            baseOpacity: Double, size: CGFloat, weight: Font.Weight) -> some View {
         let font = Font.system(size: size, weight: weight)
-        if isActive, let clock, !words.isEmpty {
+        if words.isEmpty {
+            // 単語の時刻が無い行。歌っている間だけ明るくする（同じ文字のまま、明るさをなめらかに変える）
+            Text(plain).font(font).foregroundStyle(tint.opacity((isActive ? 1 : dimmed) * baseOpacity))
+        } else {
+            // カラオケの文字と普通の文字を、いつも重ねて置き、見え具合だけを入れ替える。
+            // 文字の部品ごと入れ替えると、クロスフェードにすれば行が大きくなる途中で小さい文字と大きい文字が
+            // 重なって残像に見え、その場で入れ替えれば歌い終えた行が一瞬で暗くなってカクッと見える
+            let karaoke = isActive && clock != nil
+            // 歌っていない行のカラオケの文字（見えていない）は、歌い終えた行なら塗りきり、まだなら塗る前の姿にしておく。
+            // こうしておくと、歌い終えて暗くなるときも、歌い始めて明るくなるときも、見た目がつながる
+            let idle = KaraokeRenderer.Clock(time: sung ? 1e6 : -1e6,
+                                             liftDeadline: nil)
+            let shown = clock ?? idle
             // 文字列への埋め込み（Text("\\(a)\\(b)")）でつなぐと単語ごとの属性が消えるので、+ でつなぐ
-            words.indices.dropFirst().reduce(karaokeSegment(words[0], index: 0)) {
+            let text = words.indices.dropFirst().reduce(karaokeSegment(words[0], index: 0)) {
                 $0 + karaokeSegment(words[$1], index: $1)
             }
+            ZStack(alignment: line.side == .trailing ? .topTrailing : .topLeading) {
+                // 歌っていない行も、歌っている行と同じラベンダーで薄く出す。カラオケの文字と同じ描き方
+                // （同じ時計・同じ浮き上がり）で 1 色に描き、2 枚がずれて重なって見えないようにする
+                text
+                    .foregroundStyle(tint.opacity(dimmed * baseOpacity))
+                    .textRenderer(KaraokeRenderer(time: shown.time, liftDeadline: shown.liftDeadline,
+                                                  fontSize: size, uniform: true))
+                    .opacity(karaoke ? 0 : 1)
+                text
+                    .foregroundStyle(tint.opacity(baseOpacity))
+                    .textRenderer(KaraokeRenderer(time: shown.time, liftDeadline: shown.liftDeadline, fontSize: size))
+                    .opacity(karaoke ? 1 : 0)
+            }
             .font(font)
-            .foregroundStyle(tint.opacity(baseOpacity))
-            .textRenderer(KaraokeRenderer(time: clock.time, liftDeadline: clock.liftDeadline, fontSize: size))
-        } else if isActive {
-            Text(plain).font(font).foregroundStyle(tint.opacity(baseOpacity))
-        } else {
-            // 歌っていない行も、歌っている行と同じラベンダーで薄く出す
-            Text(plain).font(font).foregroundStyle(tint.opacity(dimmed * baseOpacity))
-                .offset(y: sung && !words.isEmpty ? -KaraokeRenderer.liftHeight : 0)
         }
     }
 }
@@ -497,6 +514,9 @@ struct KaraokeRenderer: TextRenderer {
     var fontSize: CGFloat
     /// まだ歌っていない部分の明るさ（歌った文字に対する割合）
     var unsungOpacity: Double = 0.5
+    /// 塗り分けずに、全部の文字を同じ色で描く（浮き上がりだけは同じにする）。
+    /// 歌っていない行の文字を、カラオケの文字とぴったり同じ位置に描くのに使う
+    var uniform = false
 
     /// 塗りの端のぼかしの幅（文字の大きさに対する割合）
     static let featherRatio: CGFloat = 1.2
@@ -723,7 +743,7 @@ struct KaraokeRenderer: TextRenderer {
 
                     // 浮き上がりは 1 秒かけて 2pt しか動かないので、文字の位置をピクセルに揃えて描くと
                     // 1 ピクセルずつ段々に動いてカクついて見える。揃えずに描いて、なめらかに動かす
-                    if edge >= bounds.maxX + 2 {
+                    if uniform || edge >= bounds.maxX + 2 {
                         // 塗り終わった文字はマスクなしで明るく描く
                         glyphContext.draw(glyph, options: .disablesSubpixelQuantization)
                         continue

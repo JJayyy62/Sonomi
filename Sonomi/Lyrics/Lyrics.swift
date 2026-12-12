@@ -82,8 +82,10 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// 動き終わる頃に歌い始める。Apple Music は 0.65 秒ほど前に移るが、テンポの速い曲では行を歌い終わる前に
     /// 移ってしまい、移る前に塗り終えるための先走り（`KaraokeRenderer.clock`）が大きくなるので、短めにする。
     /// 基準の補正（`LyricsStore.baseOffset`）を 0.4 秒から小さくしたときに、行の移り始めが
-    /// 遅れすぎないよう、0.35 秒から 0.1 秒早めた。基準の補正を 0.0 にしたときに、さらに 0.1 秒早めた
-    static let transitionDuration: Double = 0.55
+    /// 遅れすぎないよう、0.35 秒から 0.1 秒早めた。基準の補正を 0.0 にしたときに、さらに 0.1 秒早めた。
+    /// 次の行が動いている途中から塗り始めてよいことになったので、0.55 秒から 0.4 秒にした（2026-12-12）。
+    /// その後、行の動きが歌い始めより前に落ち着くよう、0.6 秒にした（同日）
+    static let transitionDuration: Double = 0.6
 
     /// 歌い終わってから間奏の「•••」へ移るまで、歌い終えた行を残しておく時間（秒）。余韻
     static let interludeHold: Double = 0.5
