@@ -84,8 +84,8 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// 基準の補正（`LyricsStore.baseOffset`）を 0.4 秒から小さくしたときに、行の移り始めが
     /// 遅れすぎないよう、0.35 秒から 0.1 秒早めた。基準の補正を 0.0 にしたときに、さらに 0.1 秒早めた。
     /// 次の行が動いている途中から塗り始めてよいことになったので、0.55 秒から 0.4 秒にした（2026-12-12）。
-    /// その後、行の動きが歌い始めより前に落ち着くよう、0.6 秒にした（同日）
-    static let transitionDuration: Double = 0.6
+    /// その後、行の動きが歌い始めより前に落ち着くよう、0.6 秒にした（同日）。さらに 0.5 秒にした（同日）
+    static let transitionDuration: Double = 0.5
 
     /// 歌い終わってから間奏の「•••」へ移るまで、歌い終えた行を残しておく時間（秒）。余韻
     static let interludeHold: Double = 0.5
@@ -254,6 +254,9 @@ enum LyricsService {
     ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
     ///    LiriQo の Apple Music は、問い合わせ方によって見つかったり見つからなかったりするため
     ///    （46 曲で、どれか 1 つの問い合わせ方だけでは 26〜38 曲、合わせると 43 曲）
+    /// 5. どの取得元にも歌詞が無ければ、インストゥルメンタルかを調べる。LRCLIB の同じ録音の候補に印があって、
+    ///    歌詞の付いた候補が無いときだけ、インストゥルメンタルとする（`LrclibClient`）。
+    ///    再生中の曲名にインストゥルメンタル版の印（「(Instrumental)」など）があれば、最初からインストゥルメンタルとする
     static func lookup(title: String, artist: String, album: String, duration: Double,
                        catalogSongID: String? = nil) async -> (LyricsStore.State, LyricsSource?) {
         let result = await lookupForSaving(title: title, artist: artist, album: album, duration: duration,
@@ -285,6 +288,9 @@ enum LyricsService {
 
     private static func search(title: String, artist: String, album: String, duration: Double,
                                catalogSongID: String?, interim: Interim?) async -> Outcome {
+        // 曲名にインストゥルメンタル版の印があれば、歌詞は探さない。歌の入った版の歌詞を
+        // 曲名だけで選んでしまうことがあるため（「Lemon (Instrumental)」に KuGou の歌入りの歌詞が付いた。2026-12-12）
+        if LyricsQuery.isInstrumentalVersion(title) { return (.instrumental, nil, true) }
         let primary = TrackNameVariant(title: title, artist: artist)
         // 別の表記を調べている間に、再生元の名前での曲探しを始めておく
         ISRCResolver.prewarm(primary)
@@ -318,14 +324,25 @@ enum LyricsService {
             liriqoResult = merged(liriqoResult, second)
         }
 
-        let (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+        var (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
                                      duration: duration)
         var liriqoFailed = false
         if case .failed = liriqoResult { liriqoFailed = true }
+        // どの取得元にも歌詞が無かったときだけ、インストゥルメンタルかを調べる（歌詞が 1 つでもあれば必ず歌詞を出す）
+        var instrumentalUnchecked = false
+        if state == .notFound, !liriqoFailed, !Task.isCancelled {
+            switch await LrclibClient.verdict(names: names, duration: duration) {
+            case .instrumental: state = .instrumental
+            case .notInstrumental: break
+            // 調べられなかった「見つからない」は保存しない（少しして探し直す）
+            case .failed: instrumentalUnchecked = true
+            }
+        }
         // 別の表記を調べられないまま lrc.red・Apple Music の歌詞が見つからなかったときも保存しない
         // （別の表記なら見つかるかもしれない。`LyricsStore` が少しして探し直す）
         let incomplete = others == nil && source != .lrcRed && source != .liriqoAppleMusic
-        let saveable = state != .failed && state != .idle && !(state == .notFound && liriqoFailed) && !incomplete
+        let saveable = state != .failed && state != .idle && !(state == .notFound && (liriqoFailed || instrumentalUnchecked))
+            && !incomplete
         return (state, source, saveable)
     }
 
@@ -445,6 +462,19 @@ enum LyricsQuery {
         #"\s-\s(.+)$"#,
         #"\s-([^-]+)-\s*$"#,
     ].compactMap { try? NSRegularExpression(pattern: $0) }
+
+    /// インストゥルメンタル版の印（曲名の括弧書きや「 - 」のあとに付くもの）
+    private static let instrumentalMarkers = ["instrumental", "inst", "インスト", "off vocal", "karaoke", "カラオケ"]
+
+    /// 曲名の括弧書きなどに、インストゥルメンタル版の印があるか
+    /// （例：「Lemon (Instrumental)」「アイドル - Off Vocal」。括弧の外の言葉は曲名の一部かもしれないので見ない）
+    static func isInstrumentalVersion(_ title: String) -> Bool {
+        let range = NSRange(location: 0, length: (title as NSString).length)
+        let decorations = versionDecorations.flatMap { regex in
+            regex.matches(in: title, range: range).map { (title as NSString).substring(with: $0.range(at: 1)) }
+        }
+        return instrumentalMarkers.contains { marker in decorations.contains { has(marker, in: $0) } }
+    }
 
     /// 候補の曲名（`candidate`）の括弧書きなどに、再生中の曲名（`title`）に無い版の印があるか
     /// （例：「Magnetic (Sped Up)」は「Magnetic」とは別の版。「Magnetic (Sped Up)」を再生中なら同じ版。

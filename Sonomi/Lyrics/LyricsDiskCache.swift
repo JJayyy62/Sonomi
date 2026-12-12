@@ -3,7 +3,7 @@ import Foundation
 
 /// 歌詞を端末（Library/Caches/Lyrics）に保存して、アプリを開き直しても通信なしで表示できるようにする。
 ///
-/// - 見つかった歌詞は 30 日、「見つからなかった」「インストゥルメンタル」は 1 日で期限切れにする
+/// - 見つかった歌詞と「インストゥルメンタル」は 30 日、「見つからなかった」は 1 日で期限切れにする
 ///   （あとから歌詞が追加・改善されたときに取り直せるように）
 /// - Gemini で訳した歌詞の翻訳も、翻訳先の言語ごとに 30 日保存する（同じ曲を毎回訳し直さないため）
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
@@ -42,7 +42,7 @@ actor LyricsDiskCache {
         let url = fileURL(for: key)
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
-        let lifetime = (entry.kind == .synced || entry.kind == .plain) ? Self.foundLifetime : Self.missLifetime
+        let lifetime = entry.kind == .notFound ? Self.missLifetime : Self.foundLifetime
         guard Date().timeIntervalSince(entry.savedAt) < lifetime,
               entry.kind != .notFound || entry.checkedAll == true,
               // lrc.red を Apple Music より優先するようにしたので（2026-12-12）、それより前に保存した
