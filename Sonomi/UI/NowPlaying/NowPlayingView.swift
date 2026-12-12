@@ -177,16 +177,19 @@ struct NowPlayingView: View {
                 .onTapGesture { setPanel(.none) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(store.displayTitle ?? "再生停止中")
+                    MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 10,
+                                trailingBleed: store.isExplicit ? 0 : 8)
                         .font(.headline)
-                        .lineLimit(1)
                     if store.isExplicit { ExplicitBadge(font: .footnote, color: .white.opacity(0.6)) }
                 }
-                Text(store.displayArtist ?? "")
+                MarqueeText(store.displayArtist ?? "", leadingBleed: 10, trailingBleed: 8)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
             }
+            // 曲名とアーティスト名は、そろって流れ始める
+            .marqueeGroup()
+            // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
+            .layoutPriority(1)
             Spacer(minLength: 8)
             PlayerMoreMenu(panel: $panel) { showSound = true }
         }
@@ -236,21 +239,24 @@ struct PlayerControls: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text(store.displayTitle ?? "再生停止中")
+                    // 左は画面の端（余白 26pt）までぼかしをはみ出させる
+                    MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 26,
+                                trailingBleed: store.isExplicit ? 0 : 8)
                         .font(.title3.weight(.bold))
-                        .lineLimit(1)
                     if store.isExplicit { ExplicitBadge(font: .subheadline, color: .white.opacity(0.6)) }
                 }
-                Text(subtitle)
+                MarqueeText(subtitle, leadingBleed: 26, trailingBleed: 8)
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.6))
-                    .lineLimit(1)
                 // 音楽の取得元（Apple Music など）は歌手名の下の段に出す
                 if let source = store.currentSource {
                     ServiceTag(source: source, size: 10)
                         .padding(.top, 4)
                 }
             }
+            // 曲名とアーティスト名は、そろって流れ始める
+            .marqueeGroup()
+            .layoutPriority(1)
             Spacer(minLength: 8)
             PlayerMoreMenu(panel: $panel) { showSound = true }
         }

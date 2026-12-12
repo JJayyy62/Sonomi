@@ -174,22 +174,24 @@ struct MiniPlayer: View {
                 .frame(width: 40, height: 40)
                 .shadow(color: .black.opacity(0.2), radius: 3, y: 1)
             VStack(alignment: .leading, spacing: 1) {
-                Text(store.displayTitle ?? "再生停止中")
+                MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 8, trailingBleed: 12)
                     .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
                 HStack(spacing: 5) {
                     if let service = store.currentService {
                         Circle().fill(service.tint).frame(width: 5, height: 5)
                     }
-                    Text(subtitle)
+                    MarqueeText(subtitle, leadingBleed: 4, trailingBleed: 12)
                         .font(.caption)
                         .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
                 }
             }
+            // 曲名とアーティスト名は、そろって流れ始める
+            .marqueeGroup()
             }
             .offset(x: dragOffset)
             .opacity(1 - min(abs(dragOffset) / 160, 0.5))
+            // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
+            .layoutPriority(1)
             Spacer(minLength: 4)
             // Apple Music と同じく、スキップを再生ボタンに寄せてカプセルの丸い端から離す
             HStack(spacing: 4) {

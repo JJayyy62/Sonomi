@@ -249,3 +249,204 @@ struct TrackRow: View {
         .contentShape(Rectangle())
     }
 }
+
+/// 1 行の文字列。幅に収まらないときだけ、ゆっくり横に流して全体を見せる（Apple Music の再生画面と同じ）。
+///
+/// - 収まるときはふつうの Text と同じ（同じ幅を取り、横に並べたものもその右に付く）
+/// - 収まらないときは、先頭を見せたまま少し止まり、左へ流れて、後ろに続けた同じ文字列の先頭が元の位置に来たら
+///   また止まる（繰り返す）。流れている間だけ左端もぼかす
+/// - `.marqueeGroup()` を付けたビューの中の MarqueeText（曲名とアーティスト名など）は、一緒に止まり、一緒に流れ始める。
+///   短い方は先に一周し終え、いちばん長いものが一周し終えるのを待ってから、またそろって止まる
+/// - フォントや色は、ふつうの Text と同じく外から付ける
+struct MarqueeText: View {
+    let text: String
+    /// 流れる速さ（pt/秒）
+    var speed: CGFloat = 30
+    /// 文字列と、後ろに続けた同じ文字列の間隔
+    var gap: CGFloat = 40
+    /// 流れる文字を、枠の外の余白（画面の端まで）にどれだけはみ出して見せるか。ぼかしはこの余白の中に置く
+    var leadingBleed: CGFloat = 0
+    var trailingBleed: CGFloat = 0
+
+    @Environment(MarqueeGroup.self) private var sharedGroup: MarqueeGroup?
+    /// `.marqueeGroup()` の外で使われたとき、自分だけで回す
+    @State private var ownGroup = MarqueeGroup()
+
+    init(_ text: String, speed: CGFloat = 30, gap: CGFloat = 40,
+         leadingBleed: CGFloat = 0, trailingBleed: CGFloat = 0) {
+        self.text = text
+        self.speed = speed
+        self.gap = gap
+        self.leadingBleed = leadingBleed
+        self.trailingBleed = trailingBleed
+    }
+
+    var body: some View {
+        // 文字列が変わったら（曲が変わったときなど）作り直して、流れている途中の位置やアニメーションを持ち越さない
+        MarqueeLine(text: text, speed: speed, gap: gap, leadingBleed: leadingBleed, trailingBleed: trailingBleed,
+                    group: sharedGroup ?? ownGroup)
+            .id(text)
+            .task(id: sharedGroup == nil ? ownGroup.signature : nil) {
+                // まとめ役が無いときは自分で回す
+                guard sharedGroup == nil else { return }
+                await ownGroup.run()
+            }
+    }
+}
+
+private struct MarqueeLine: View {
+    let text: String
+    let speed: CGFloat
+    let gap: CGFloat
+    let leadingBleed: CGFloat
+    let trailingBleed: CGFloat
+    let group: MarqueeGroup
+
+    @State private var id = UUID()
+    @State private var available: CGFloat = 0
+    @State private var fullWidth: CGFloat = 0
+    @State private var offset: CGFloat = 0
+    /// 流れている途中か（一周し終えて、ほかの MarqueeText を待っている間は false）
+    @State private var moving = false
+
+    /// 端をぼかす幅
+    private let fade: CGFloat = 14
+
+    private var overflows: Bool { fullWidth > available + 0.5 && available > 0 }
+    private var distance: CGFloat { fullWidth + gap }
+    /// 一周にかかる時間（収まるときは nil）
+    private var duration: Double? { overflows ? Double(distance / speed) : nil }
+
+    var body: some View {
+        // 幅を決めるのは、ふつうの 1 行の Text（収まらなければ縮む）
+        Text(text)
+            .lineLimit(1)
+            .opacity(overflows ? 0 : 1)
+            .onGeometryChange(for: CGFloat.self, of: \.size.width) { available = $0 }
+            // 省略しないときの幅
+            .background(alignment: .leading) {
+                Text(text)
+                    .lineLimit(1)
+                    .fixedSize()
+                    .hidden()
+                    .onGeometryChange(for: CGFloat.self, of: \.size.width) { fullWidth = $0 }
+            }
+            .overlay(alignment: .leading) {
+                if overflows {
+                    HStack(spacing: gap) {
+                        Text(text).lineLimit(1).fixedSize()
+                        Text(text).lineLimit(1).fixedSize()
+                    }
+                    .offset(x: offset)
+                    // 枠の外の余白にもはみ出して見せ、ぼかしは余白（画面の端寄り）に置く
+                    .padding(.leading, leadingBleed)
+                    .frame(width: available + leadingBleed + trailingBleed, alignment: .leading)
+                    .clipped()
+                    .mask {
+                        HStack(spacing: 0) {
+                            // 止まっている間は左端をぼかさない
+                            LinearGradient(colors: [moving ? .clear : .black, .black],
+                                           startPoint: .leading, endPoint: .trailing)
+                                .frame(width: max(fade, leadingBleed))
+                            Rectangle()
+                            LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                                .frame(width: max(fade, trailingBleed))
+                        }
+                        .animation(.easeOut(duration: 0.3), value: moving)
+                    }
+                    .offset(x: -leadingBleed)
+                    .allowsHitTesting(false)
+                }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(text)
+            // 一周の時間をまとめ役に知らせる（文字列や幅が変わったら、そろえて最初から回し直す）
+            .onChange(of: duration, initial: true) { _, value in group.set(value, for: id) }
+            .onDisappear { group.set(nil, for: id) }
+            .onChange(of: group.cycle) { _, _ in
+                if group.isMoving { start() } else { reset() }
+            }
+    }
+
+    private func start() {
+        guard let duration else { return }
+        moving = true
+        withAnimation(.linear(duration: duration)) {
+            offset = -distance
+        } completion: {
+            // 一周し終えた（後ろの同じ文字列の先頭が元の位置に来ている）。止まっているときと同じ見た目にする
+            moving = false
+        }
+    }
+
+    /// 後ろの同じ文字列が元の位置に来ているので、見た目を変えずに先頭へ戻す
+    private func reset() {
+        var transaction = Transaction()
+        transaction.disablesAnimations = true
+        withTransaction(transaction) { offset = 0 }
+        moving = false
+    }
+}
+
+/// 一緒に流す MarqueeText のまとめ役。止まる → そろって流れ始める → いちばん長いものが一周する、を繰り返す
+@Observable
+final class MarqueeGroup {
+    /// 流し始めるまで止めておく時間（秒）
+    let pause: Double
+    /// 流れているか
+    private(set) var isMoving = false
+    /// 止まる・流れ始めるたびに増える（各 MarqueeText はこれを見て動く）
+    private(set) var cycle = 0
+    /// 収まらない MarqueeText ごとの、一周にかかる時間
+    private var durations: [UUID: Double] = [:]
+
+    init(pause: Double = 3) { self.pause = pause }
+
+    /// 顔ぶれと一周の時間。これが変わったら最初（止まった状態）から回し直す
+    var signature: String {
+        durations.sorted { $0.key.uuidString < $1.key.uuidString }
+            .map { "\($0.key):\(Int($0.value * 10))" }.joined(separator: ",")
+    }
+
+    func set(_ duration: Double?, for id: UUID) {
+        guard durations[id] != duration else { return }
+        durations[id] = duration
+    }
+
+    @MainActor
+    func run() async {
+        stop()
+        while !Task.isCancelled, let longest = durations.values.max() {
+            try? await Task.sleep(for: .seconds(pause))
+            guard !Task.isCancelled else { break }
+            isMoving = true
+            cycle += 1
+            try? await Task.sleep(for: .seconds(longest))
+            guard !Task.isCancelled else { break }
+            stop()
+        }
+    }
+
+    private func stop() {
+        guard isMoving else { return }
+        isMoving = false
+        cycle += 1
+    }
+}
+
+extension View {
+    /// 中の MarqueeText をそろえて流す（曲名とアーティスト名の開始を合わせる）
+    func marqueeGroup(pause: Double = 3) -> some View {
+        modifier(MarqueeGroupModifier(group: MarqueeGroup(pause: pause)))
+    }
+}
+
+private struct MarqueeGroupModifier: ViewModifier {
+    @State var group: MarqueeGroup
+
+    func body(content: Content) -> some View {
+        content
+            .environment(group)
+            .task(id: group.signature) { await group.run() }
+    }
+}
