@@ -496,8 +496,9 @@ struct KaraokeWord: TextAttribute {
 /// 2026-12-10 に実際の歌詞（お勉強しといてよ・As It Was・Blinding Lights）で文字ごとに計算すると、
 /// Apple Music と同じ置き方では日本語の 52%・英語の 14〜16% の文字が、人が遅れに気づく 0.045 秒より遅れて光った。
 /// 文字の幅の半分だけ塗りを先に置くと、遅れて光る文字は 0〜1.3% になる
-/// （再生位置が音より約 0.05 秒早い〈2026-12-05 に録音で測定〉ので、目に見えるのは音の約 0.05 秒前。
-/// 映像が音より少し先に来るのは気づかれにくく、むしろ合って見える範囲）。
+/// （シミュレータの画面の録画〈2026-12-10〉では、文字が半分の明るさになるのは歌詞の時刻の約 0.05 秒前。
+/// 再生位置も音より約 0.05 秒早い〈2026-12-05 に録音で測定〉ので、目に見えるのは音の約 0.1 秒前。
+/// 映像が音より少し先に来るのは気づかれにくい範囲。2026-12-10〜12-12 は塗りを 0.04 秒遅らせていた）。
 /// 表示の行の最初の単語では、歌い始めまでの短い間にぼかしが文字の外から入ってくる
 /// （Apple Music のように歌い始めてから入れると、行の頭の文字がほぼすべて 0.08〜0.15 秒遅れて光った）。
 /// 行の最後の単語は、歌い終わった瞬間に塗り終わる
@@ -525,13 +526,6 @@ struct KaraokeRenderer: TextRenderer {
     /// （歌っている位置が文字の左端に来るとき）と重なるよう、ぼかしの真ん中を歌っている位置より文字の幅の半分だけ先に置く。
     /// 文字の幅は表示の行の平均（日本語は文字の大きさとほぼ同じ、英字はその 6 割ほど）。
     /// （Apple Music はぼかしの真ん中を歌っている位置に置く。`feather / 2` にあたる）
-    /// 塗り（と浮き上がり）を、歌詞の時刻からこれだけ（秒）遅らせる。
-    /// 文字の幅の半分だけ先に置くと、シミュレータの画面の録画（2026-12-10、確認用の歌詞）で
-    /// 文字が半分の明るさになるのは歌詞の時刻の約 0.05 秒前だった。再生位置も音より約 0.05 秒早いので、
-    /// そのままだと音の約 0.1 秒前に光る（以前、塗りを歌っている位置ちょうどに置いたときに「早すぎる」とされた見え方に近い）。
-    /// 音の約 0.05 秒前に光るよう、少しだけ遅らせる
-    static let fillDelay: Double = 0.04
-
     static func lead(feather: CGFloat, glyphWidth: CGFloat) -> CGFloat {
         min(feather / 2, max(0, feather / 2 - glyphWidth / 2))
     }
@@ -708,10 +702,10 @@ struct KaraokeRenderer: TextRenderer {
             let lead = Self.lead(feather: feather,
                                  glyphWidth: glyphCount > 0 ? glyphWidths / CGFloat(glyphCount) : fontSize)
             let knots = Self.knots(pieces, feather: feather, lead: lead)
-            let edge = Self.position(on: knots, at: time - Self.fillDelay) - lead
+            let edge = Self.position(on: knots, at: time) - lead
             // 浮き上がりの坂の位置（塗りの真ん中）。行を歌い終えたあとは、残りを `liftTailDuration` で浮かせきるよう進め続ける
             let waveWidth = fontSize * Self.liftWaveWidthRatio
-            let rowEnd = (knots.last?.time ?? time) + Self.fillDelay
+            let rowEnd = knots.last?.time ?? time
             let waveMiddle = edge + feather / 2
                 + CGFloat(max(0, time - rowEnd) / Self.liftTailDuration) * waveWidth
 
@@ -735,7 +729,7 @@ struct KaraokeRenderer: TextRenderer {
                     var forced: Double?
                     if let liftDeadline,
                        let arrival = Self.time(on: knots, reaching: bounds.midX - (feather / 2 - lead)) {
-                        let begin = arrival + Self.fillDelay - Self.liftLead
+                        let begin = arrival - Self.liftLead
                         forced = liftDeadline - begin > 0.05 ? (time - begin) / (liftDeadline - begin) : 1
                     }
                     glyphContext.translateBy(x: 0, y: -Self.waveLift(middle: waveMiddle, x: bounds.midX,
