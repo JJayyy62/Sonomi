@@ -23,8 +23,7 @@ struct LyricsPanel: View {
                 VStack(spacing: 12) {
                     message("歌詞を読み込めませんでした", symbol: "wifi.exclamationmark")
                     Button("再試行") { store.lyrics.retry() }
-                        .buttonStyle(.bordered)
-                        .tint(.white)
+                        .buttonStyle(.glass)
                 }
             }
         }

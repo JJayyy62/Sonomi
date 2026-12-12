@@ -38,7 +38,7 @@ struct SoundSettingsView: View {
                 }
             }
         }
-        .inkBackground()
+        .sheetBackground()
         .navigationTitle(sound.speaker.roomName)
         .navigationBarTitleDisplayMode(.inline)
         .task { await sound.load() }
@@ -207,7 +207,7 @@ struct SoundRoomsView: View {
                     Text("サウンド設定はスピーカーごとに保存されます。")
                 }
             }
-            .inkBackground()
+            .sheetBackground()
             .navigationTitle("サウンド")
             .navigationBarTitleDisplayMode(.inline)
         }

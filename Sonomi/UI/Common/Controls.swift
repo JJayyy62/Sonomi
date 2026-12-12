@@ -58,6 +58,20 @@ struct PressableStyle: ButtonStyle {
     }
 }
 
+extension View {
+    /// Liquid Glass の板。tint を渡すとその色のガラスになる。ボタンに付けると押したときに光って膨らむ
+    func glass<S: Shape>(_ tint: Color? = nil, in shape: S, interactive: Bool = true) -> some View {
+        var glass = Glass.regular
+        if let tint { glass = glass.tint(tint) }
+        return glassEffect(interactive ? glass.interactive() : glass, in: shape)
+    }
+
+    /// カプセル形の Liquid Glass
+    func glassCapsule(_ tint: Color? = nil, interactive: Bool = true) -> some View {
+        glass(tint, in: Capsule(), interactive: interactive)
+    }
+}
+
 /// 押すと円形のハイライトが出る再生ボタン
 struct TransportButtonStyle: ButtonStyle {
     var size: CGFloat = 76
@@ -86,7 +100,12 @@ struct PanelToggleButton: View {
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(isOn ? Theme.onAccent : Color.white.opacity(0.75))
                 .frame(width: 40, height: 34)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(isOn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.clear)))
+                // 開いている間だけ、ラベンダーのガラスを敷く
+                .background {
+                    if isOn {
+                        Color.clear.glass(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    }
+                }
                 .overlay(alignment: .topTrailing) {
                     if !badgeSymbols.isEmpty {
                         // Apple Music と同じく、バッジの左下がアイコンの右上の角に接する位置に置く。
@@ -133,14 +152,14 @@ struct ModeChip: View {
                 .foregroundStyle(isOn ? Theme.onAccent : Color.white.opacity(0.8))
                 .frame(maxWidth: .infinity)
                 .frame(height: 36)
-                .background(Capsule().fill(isOn ? AnyShapeStyle(Theme.accent) : AnyShapeStyle(.white.opacity(0.1))))
+                .glassCapsule(isOn ? Theme.accent : nil)
         }
         .buttonStyle(.plain)
         .animation(.easeOut(duration: 0.2), value: isOn)
     }
 }
 
-/// アルバム画面の「再生」「シャッフル」ボタン。primary はアンバーで塗りつぶす
+/// アルバム画面の「再生」「シャッフル」ボタン。primary はラベンダーのガラスにする
 struct PillButton: View {
     let title: String
     let symbol: String
@@ -154,10 +173,9 @@ struct PillButton: View {
                 .foregroundStyle(primary ? Theme.onAccent : .white)
                 .frame(maxWidth: .infinity)
                 .frame(height: 50)
-                .background(Capsule().fill(primary ? Theme.accent : Theme.surfaceRaised))
-                .overlay(Capsule().strokeBorder(primary ? .clear : Theme.hairline))
+                .glassCapsule(primary ? Theme.accent : nil)
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
     }
 }
 
@@ -170,9 +188,7 @@ struct ToastView: View {
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
             .padding(.vertical, 10)
-            .background(Theme.surfaceRaised, in: Capsule())
-            .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.35)))
-            .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
+            .glassCapsule(interactive: false)
             .padding(.horizontal, 24)
             .padding(.top, 8)
     }

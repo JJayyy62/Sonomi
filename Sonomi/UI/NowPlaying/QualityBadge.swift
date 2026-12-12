@@ -70,7 +70,7 @@ struct QualityInfoSheet: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .inkBackground()
+            .sheetBackground()
             .navigationTitle("オーディオ品質")
             .navigationBarTitleDisplayMode(.inline)
         }

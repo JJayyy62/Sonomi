@@ -373,7 +373,7 @@ struct PlayerMoreMenu: View {
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
                 .frame(width: 30, height: 30)
-                .background(.white.opacity(0.18), in: Circle())
+                .glass(in: Circle())
         }
     }
 }

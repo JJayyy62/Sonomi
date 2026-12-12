@@ -62,4 +62,7 @@ struct InkListBackground: ViewModifier {
 
 extension View {
     func inkBackground() -> some View { modifier(InkListBackground()) }
+
+    /// シートの中の一覧。地を塗らず、iOS 26 のシート（Liquid Glass）の背景をそのまま見せる
+    func sheetBackground() -> some View { scrollContentBackground(.hidden) }
 }

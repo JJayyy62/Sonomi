@@ -30,25 +30,18 @@ struct SonomiApp: App {
         }
     }
 
-    /// ナビゲーションバーの見出しを太字にし、背景を黒にする
+    /// ナビゲーションバーの見出しを太字にする。
+    /// 背景は塗らず、iOS 26 の Liquid Glass（スクロールした内容が上端でぼける効果）に任せる
     private static func styleNavigationBar() {
-        func rounded(_ style: UIFont.TextStyle, weight: UIFont.Weight) -> UIFont {
-            let base = UIFont.preferredFont(forTextStyle: style)
-            let font = UIFont.systemFont(ofSize: base.pointSize, weight: weight)
-            return font
+        func bold(_ style: UIFont.TextStyle) -> UIFont {
+            UIFont.systemFont(ofSize: UIFont.preferredFont(forTextStyle: style).pointSize, weight: .bold)
         }
         let appearance = UINavigationBarAppearance()
         appearance.configureWithTransparentBackground()
-        appearance.largeTitleTextAttributes = [.font: rounded(.largeTitle, weight: .bold), .foregroundColor: UIColor.white]
-        appearance.titleTextAttributes = [.font: rounded(.headline, weight: .bold), .foregroundColor: UIColor.white]
-        let scrolled = UINavigationBarAppearance()
-        scrolled.configureWithDefaultBackground()
-        scrolled.backgroundColor = UIColor(Theme.ink).withAlphaComponent(0.85)
-        scrolled.shadowColor = .clear
-        scrolled.largeTitleTextAttributes = appearance.largeTitleTextAttributes
-        scrolled.titleTextAttributes = appearance.titleTextAttributes
-        UINavigationBar.appearance().standardAppearance = scrolled
-        UINavigationBar.appearance().compactAppearance = scrolled
+        appearance.largeTitleTextAttributes = [.font: bold(.largeTitle), .foregroundColor: UIColor.white]
+        appearance.titleTextAttributes = [.font: bold(.headline), .foregroundColor: UIColor.white]
+        UINavigationBar.appearance().standardAppearance = appearance
+        UINavigationBar.appearance().compactAppearance = appearance
         UINavigationBar.appearance().scrollEdgeAppearance = appearance
     }
 }

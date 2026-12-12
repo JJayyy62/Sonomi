@@ -183,7 +183,7 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .inkBackground()
+            .sheetBackground()
             .alert("キャッシュを削除しますか？", isPresented: $confirmClearCache) {
                 Button("キャンセル", role: .cancel) {}
                 Button("削除", role: .destructive) {
@@ -264,7 +264,7 @@ struct ServiceSettingsView: View {
                 Text("再生すると「アクセスを拒否」などと表示される場合は、アカウント番号を手動で指定してみてください（多くの場合 1〜5 のいずれか）。Sonosのお気に入りに\(service.displayName)の曲を1つ登録しておくと自動検出されます。")
             }
         }
-        .inkBackground()
+        .sheetBackground()
         .navigationTitle(service.displayName)
         .navigationBarTitleDisplayMode(.inline)
     }

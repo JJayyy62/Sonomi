@@ -29,11 +29,8 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 30) {
-                VStack(alignment: .leading, spacing: 18) {
-                    HomeHeader(showRooms: $showRooms, showSettings: $showSettings)
-                    if !store.groups.isEmpty {
-                        ChipBar.services(selection: filterBinding)
-                    }
+                if !store.groups.isEmpty {
+                    ChipBar.services(selection: filterBinding)
                 }
 
                 if store.groups.isEmpty {
@@ -47,7 +44,19 @@ struct HomeView: View {
             .padding(.bottom, 24)
         }
         .background(Theme.ink.ignoresSafeArea())
-        .toolbar(.hidden, for: .navigationBar)
+        // Apple Music と同じく大きな「ホーム」の見出し。スピーカーと設定のボタンはバーのガラスに載せる
+        .navigationTitle("ホーム")
+        .toolbar {
+            if let group = store.selectedGroup {
+                ToolbarItem(placement: .topBarLeading) {
+                    RoomToolbarButton(group: group) { showRooms = true }
+                }
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("設定", systemImage: "gearshape") { showSettings = true }
+                    .tint(Theme.accent)
+            }
+        }
         .refreshable { await reload() }
         .task(id: store.selectedGroup?.coordinator.uuid) {
             await store.loadFavorites()
@@ -164,53 +173,30 @@ struct HomeView: View {
     }
 }
 
-/// ホーム上部。Apple Music と同じく大きな「ホーム」の見出しと、上にスピーカー・設定のボタン
-private struct HomeHeader: View {
+/// ホームのナビゲーションバーの左に置く、いまのスピーカーのボタン（ガラスの枠はバーが付ける）
+private struct RoomToolbarButton: View {
     @Environment(SonosStore.self) private var store
-    @Binding var showRooms: Bool
-    @Binding var showSettings: Bool
+    let group: SonosGroup
+    let action: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                if let group = store.selectedGroup {
-                    Button { showRooms = true } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
-                                .font(.system(size: 13, weight: .semibold))
-                            Text(group.name)
-                                .font(.subheadline.weight(.semibold))
-                                .lineLimit(1)
-                            if store.isPlaying {
-                                Image(systemName: "waveform")
-                                    .font(.system(size: 11, weight: .bold))
-                                    .symbolEffect(.variableColor.iterative, isActive: true)
-                            }
-                        }
-                        .foregroundStyle(Theme.accent)
-                        .padding(.horizontal, 12)
-                        .frame(height: 34)
-                        .background(Theme.surface, in: Capsule())
-                    }
-                    .buttonStyle(PressableStyle())
-                    .accessibilityLabel("スピーカー: \(group.name)")
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(group.name)
+                    .font(.subheadline.weight(.semibold))
+                    .lineLimit(1)
+                if store.isPlaying {
+                    Image(systemName: "waveform")
+                        .font(.system(size: 11, weight: .bold))
+                        .symbolEffect(.variableColor.iterative, isActive: true)
                 }
-                Spacer()
-                Button { showSettings = true } label: {
-                    Image(systemName: "gearshape")
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                        .frame(width: 34, height: 34)
-                        .background(Theme.surface, in: Circle())
-                }
-                .accessibilityLabel("設定")
             }
-            .padding(.bottom, 4)
-
-            Text("ホーム")
-                .font(.largeTitle.bold())
+            .foregroundStyle(Theme.accent)
+            .padding(.horizontal, 4)
         }
-        .padding(.horizontal, 20)
+        .accessibilityLabel("スピーカー: \(group.name)")
     }
 }
 
@@ -408,7 +394,7 @@ struct ConnectView: View {
                     } label: {
                         if adding { ProgressView() } else { Text("接続") }
                     }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(.glassProminent)
                     .disabled(manualHost.isEmpty || adding)
                 }
             }

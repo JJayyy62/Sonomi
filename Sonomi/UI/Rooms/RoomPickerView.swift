@@ -63,7 +63,7 @@ struct RoomPickerView: View {
                     }
                 }
             }
-            .inkBackground()
+            .sheetBackground()
             .navigationTitle("スピーカー")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {

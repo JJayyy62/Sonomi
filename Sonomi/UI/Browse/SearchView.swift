@@ -47,7 +47,8 @@ struct SearchView: View {
         .listStyle(.plain)
         .inkBackground()
         .navigationTitle("検索")
-        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: prompt)
+        // 検索欄はいつも見えるよう、見出しの下に固定する
+        .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Self.prompt(for: scope))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { showLink = true } label: { Image(systemName: "link") }
@@ -112,7 +113,7 @@ struct SearchView: View {
         }
     }
 
-    private var prompt: String {
+    static func prompt(for scope: Scope) -> String {
         switch scope {
         case .library: return "ライブラリのアーティスト、曲、アルバム"
         default: return "\(scope.title)のアーティスト、曲、アルバムなど"

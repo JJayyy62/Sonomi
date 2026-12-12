@@ -49,6 +49,8 @@ struct ChipBar<Value: Hashable>: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
+            // 隣どうしのガラスが、選び替えるときに溶け合って動く
+            GlassEffectContainer(spacing: 8) {
             HStack(spacing: 8) {
                 ForEach(items) { item in
                     let selected = item.value == selection
@@ -62,13 +64,15 @@ struct ChipBar<Value: Hashable>: View {
                         .foregroundStyle(selected ? Theme.onAccent : .white.opacity(0.85))
                         .padding(.horizontal, 14)
                         .frame(height: 36)
-                        .background(Capsule().fill(selected ? AnyShapeStyle(item.tint) : AnyShapeStyle(Theme.surface)))
-                        .overlay(Capsule().strokeBorder(selected ? .clear : Theme.hairline))
+                        .glassCapsule(selected ? item.tint : nil)
                     }
-                    .buttonStyle(PressableStyle())
+                    .buttonStyle(.plain)
                 }
             }
+            }
             .padding(.horizontal, 20)
+            // ガラスの影や膨らみが上下で切れないよう、少し余白を取る
+            .padding(.vertical, 4)
         }
         .sensoryFeedback(.selection, trigger: selection)
     }
@@ -327,13 +331,14 @@ private struct CardButton: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.bold))
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(tint == nil ? .white : Theme.onAccent)
                 .padding(.horizontal, 16)
                 .frame(height: 40)
-                .background(Capsule().fill(tint ?? Theme.surfaceRaised))
-                .overlay(Capsule().strokeBorder(tint == nil ? Theme.hairline : .clear))
+                .glassCapsule(tint)
         }
-        .buttonStyle(PressableStyle())
+        .buttonStyle(.plain)
     }
 }
 
@@ -474,7 +479,7 @@ struct LinkPlaySheet: View {
                     }
                 }
             }
-            .inkBackground()
+            .sheetBackground()
             .navigationTitle("リンクから再生")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
