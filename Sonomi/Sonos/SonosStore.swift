@@ -100,6 +100,15 @@ final class SonosStore {
         var nextArtist: String?
         var nextImageURL: URL?
     }
+    /// グループごとの再生状態と再生中の曲（コーディネーターの UUID ごと。ほかのグループも含む）
+    private(set) var groupPlayback: [String: GroupPlayback] = [:]
+
+    struct GroupPlayback: Equatable {
+        var state: TransportState?
+        var title: String?
+        var artist: String?
+        var artworkURL: URL?
+    }
     private(set) var favorites: [DIDLItem] = []
     private(set) var sleepTimerRemaining: Int?
     private(set) var crossfade = false
@@ -181,6 +190,14 @@ final class SonosStore {
     /// 曲の始まり・再生再開の直後に音質を続けて確認する処理（次の曲に変わったら打ち切る）
     @ObservationIgnored private var startQualityTask: Task<Void, Never>?
     @ObservationIgnored private var groupVolumeSender: LatestValueSender!
+    /// ローカル API の WebSocket（変化をすぐ受け取り、再生位置をミリ秒単位で取る）
+    @ObservationIgnored private let live = SonosLiveConnection()
+    @ObservationIgnored private var liveConnectTask: Task<Void, Never>?
+    /// WebSocket で最後に届いた、再生中の曲（キューの何番目か）と曲名・次の曲
+    @ObservationIgnored private var liveItemID: String?
+    @ObservationIgnored private var liveMetadata: SonosLiveConnection.Metadata?
+    /// WebSocket につながっている間の問い合わせの間隔（秒）。変化は通知で届くので、問い合わせは念のための確認だけ
+    private static let livePollInterval: Double = 3
 
     private init() {
         groupVolumeSender = LatestValueSender { [weak self] value in
@@ -191,6 +208,7 @@ final class SonosStore {
             }
             try await client.setGroupVolume(value)
         }
+        live.onEvent = { [weak self] event in self?.handleLive(event) }
     }
 
     private var coordinatorClient: SOAPClient? {
@@ -211,12 +229,16 @@ final class SonosStore {
         guard started else { return }
         discovery.start()
         startPolling()
+        connectLive()
     }
 
     func suspend() {
         pollTask?.cancel()
         pollTask = nil
         discovery.stop()
+        liveConnectTask?.cancel()
+        liveConnectTask = nil
+        live.disconnect()
     }
 
     func rediscover() {
@@ -257,7 +279,10 @@ final class SonosStore {
             var tick = 0
             while !Task.isCancelled {
                 guard let self else { return }
-                await self.poll(includeSlow: tick % 3 == 0, includeTopology: tick % 15 == 0)
+                // WebSocket につながっている間は 3 秒ごとなので、毎回すべて確かめる
+                let isLive = self.live.isConnected
+                await self.poll(includeSlow: isLive || tick % 3 == 0, includeTopology: tick % (isLive ? 10 : 15) == 0)
+                if !isLive, tick % 10 == 5 { self.connectLive() }
                 tick &+= 1
                 try? await Task.sleep(for: .seconds(self.nextPollDelay()))
             }
@@ -280,12 +305,15 @@ final class SonosStore {
         do {
             async let positionRequest = client.timedPositionInfo()
             async let stateRequest = client.transportState()
+            // ミリ秒単位の再生位置（WebSocket につながっていなければ nil）
+            async let preciseRequest = live.playbackStatus()
             let timed = try await positionRequest
             let state = try await stateRequest
+            let precise = await preciseRequest
             if includeSlow || mediaInfo == nil { await pollSlow(client: client, group: group) }
             guard group.coordinator.uuid == selectedGroup?.coordinator.uuid else { return }
             apply(position: timed.info, measuredAt: timed.measuredAt, uncertainty: timed.uncertainty,
-                  state: state, group: group)
+                  precise: precise, state: state, group: group)
             failureCount = 0
             if connection != .connected { connection = .connected }
         } catch {
@@ -302,7 +330,8 @@ final class SonosStore {
         // 結果は 1 つずつ順に反映する
         let current = track
         let checksMode = Date() >= modeLockUntil
-        let checksVolume = Date() >= volumeLockUntil
+        // WebSocket につながっていれば、音量の変化は通知で届く
+        let checksVolume = Date() >= volumeLockUntil && !live.isConnected
         async let mediaRequest = try? client.mediaInfo()
         async let modeRequest: PlayMode? = checksMode ? try? client.playMode() : nil
         async let volumeRequest: Int? = checksVolume ? try? client.groupVolume() : nil
@@ -355,6 +384,7 @@ final class SonosStore {
     }
 
     private func apply(position: PositionInfo, measuredAt: Date, uncertainty: Double,
+                       precise: (status: SonosLiveConnection.PlaybackStatus, measuredAt: Date, uncertainty: Double)?,
                        state: TransportState, group: SonosGroup) {
         let previousState = transportState
         if Date() >= stateLockUntil, state != transportState { transportState = state }
@@ -365,8 +395,16 @@ final class SonosStore {
         if currentTrackNumber != position.trackNumber { currentTrackNumber = position.trackNumber }
 
         if Date() >= seekLockUntil {
-            reanchor(reported: position.position, measuredAt: measuredAt, uncertainty: uncertainty,
-                     restart: changed || previousState != transportState)
+            let restart = changed || previousState != transportState
+            // ミリ秒単位の位置が取れていて、秒単位の位置と食い違っていなければ（別の曲の値でなければ）そちらを使う
+            if let precise, let millis = precise.status.positionMillis,
+               abs(Double(millis) / 1000 - position.position - 0.5) < 1.5 {
+                reanchor(reported: Double(millis) / 1000, resolution: 0.001, measuredAt: precise.measuredAt,
+                         uncertainty: precise.uncertainty, restart: restart)
+            } else {
+                reanchor(reported: position.position, measuredAt: measuredAt, uncertainty: uncertainty,
+                         restart: restart)
+            }
         }
         if changed {
             trackDidChange()
@@ -403,13 +441,18 @@ final class SonosStore {
     /// 問い合わせのたびに重ねて絞り込み、その真ん中を今の位置とする。次の問い合わせは秒の切り替わりを狙って送るので
     /// （`nextPollDelay`）、幅は数回で 0.05 秒ほどまで狭まる。測った時刻は問い合わせの行きと帰りの真ん中で、
     /// 通信にかかった時間の分も遅れない。
+    ///
+    /// ローカル API の WebSocket からはミリ秒単位の位置が届く（`resolution` が 0.001）。そのときは 1 回で幅が
+    /// 通信の往復ぶんまで狭まるので、絞り込みを待たずに正しい位置になる。
+    /// - Parameter resolution: 届いた値の細かさ（UPnP の RelTime は 1 秒、WebSocket は 0.001 秒）
     /// - Parameter restart: 曲が変わった・再生状態が変わったなど、これまでの手がかりが使えないとき
-    private func reanchor(reported: Double, measuredAt: Date, uncertainty: Double, restart: Bool) {
+    private func reanchor(reported: Double, resolution: Double = 1, measuredAt: Date, uncertainty: Double,
+                          restart: Bool) {
         guard transportState == .playing else {
             // 止まっている間は位置が進まない。今の値が届いた秒の中なら、秒未満を切り捨てた値で戻さない
             phaseRange = nil
             let current = position()
-            if current < reported || current >= reported + 1 {
+            if current < reported || current >= reported + max(resolution, 0.05) {
                 positionSeconds = reported
                 positionDate = measuredAt
             }
@@ -417,7 +460,7 @@ final class SonosStore {
         }
         positionLatency = uncertainty
         let time = measuredAt.timeIntervalSinceReferenceDate
-        let sample = (reported - time - uncertainty)...(reported + 1 - time + uncertainty)
+        let sample = (reported - time - uncertainty)...(reported + resolution - time + uncertainty)
         var range = sample
         if !restart, let previous = phaseRange {
             // 少しの時計のずれや測り違いで食い違っても位置が跳ばないよう、前の幅を少し広げてから重ねる
@@ -439,6 +482,8 @@ final class SonosStore {
     /// 再生中で秒未満の位置がまだ絞り込めていなければ、推定した位置がちょうど秒の切り替わりになる時刻に
     /// Sonos が測るよう 0.5〜1.5 秒の間で合わせる。届く値が N か N−1 かで、推定の幅がほぼ半分になる
     private func nextPollDelay() -> Double {
+        // WebSocket からはミリ秒単位の位置が届き、変化も通知で届くので、秒の切り替わりを狙う必要はない
+        if live.isConnected { return Self.livePollInterval }
         guard transportState == .playing, Date() >= seekLockUntil, let range = phaseRange,
               range.upperBound - range.lowerBound > 0.04 else { return 1 }
         let phase = (range.lowerBound + range.upperBound) / 2
@@ -479,18 +524,36 @@ final class SonosStore {
     /// 次の曲の歌詞を先読みし始めるまで、いまの曲を聴いている長さ（秒）。次々に飛ばす曲まで先読みしないように
     private static let lyricsPrefetchDelay: Double = 20
 
-    /// キューで次に流れる曲の歌詞を先に探しておく（曲が変わったときに、待たずに歌詞を出せるように）
+    /// 次に流れる曲の歌詞を先に探しておく（曲が変わったときに、待たずに歌詞を出せるように）。
+    ///
+    /// 次の曲は、WebSocket で Sonos が知らせてくる「実際に次に流れる曲」を先に使う。
+    /// Sonos のシャッフルモードや Spotify Connect のように、キューの並びからは次の曲が分からないときも先読みできる。
+    /// 分からなければ、キューの並びで次の曲を使う
     private func scheduleLyricsPrefetch(after track: TrackInfo) {
         lyricsPrefetchTask?.cancel()
         let identity = track.identity
         lyricsPrefetchTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.lyricsPrefetchDelay))
-            guard let self, !Task.isCancelled, self.track?.identity == identity,
-                  let next = self.nextQueueItem else { return }
-            self.lyrics.prefetch(title: next.title, artist: next.artist ?? "", album: next.album ?? "",
-                                 duration: next.durationSeconds ?? 0,
-                                 catalogSongID: next.resURI.flatMap(AppleMusicSonos.catalogSongID(in:)))
+            guard let self, !Task.isCancelled, self.track?.identity == identity else { return }
+            if let next = self.liveNextTrack {
+                self.lyrics.prefetch(title: next.name, artist: next.artist ?? "", album: next.album ?? "",
+                                     duration: Double(next.durationMillis ?? 0) / 1000,
+                                     catalogSongID: next.appleMusicSongID)
+            } else if let next = self.nextQueueItem {
+                self.lyrics.prefetch(title: next.title, artist: next.artist ?? "", album: next.album ?? "",
+                                     duration: next.durationSeconds ?? 0,
+                                     catalogSongID: next.resURI.flatMap(AppleMusicSonos.catalogSongID(in:)))
+            }
         }
+    }
+
+    /// WebSocket で知らされた次の曲。知らせが今の曲についてのもの（曲名が同じ）のときだけ使う
+    private var liveNextTrack: SonosLiveConnection.Track? {
+        guard live.isConnected, let metadata = liveMetadata, let next = metadata.next,
+              let current = metadata.current, let track, current.name == track.title else { return nil }
+        // 1 曲リピートでは同じ曲がまた流れるので、先読みはいらない
+        guard playMode.repeatMode != .one else { return nil }
+        return next
     }
 
     /// キューで次に流れる曲。Sonos のシャッフルモード（順番が分からない）、1 曲リピートのときは nil
@@ -605,6 +668,9 @@ final class SonosStore {
             resetPlaybackState()
             Task { await self.pollImmediately() }
         }
+        if selectedGroup?.coordinator.uuid != live.coordinatorID || selectedGroup?.coordinator.host != live.host {
+            connectLive()
+        }
         if !didInitialLoad {
             didInitialLoad = true
             Task {
@@ -619,6 +685,7 @@ final class SonosStore {
         selectedCoordinatorID = group.coordinator.uuid
         UserDefaults.standard.set(group.coordinator.uuid, forKey: Keys.selected)
         resetPlaybackState()
+        connectLive()
         Task { await pollImmediately() }
     }
 
@@ -633,6 +700,8 @@ final class SonosStore {
         positionDate = Date()
         phaseRange = nil
         needsVolumeSnapshot = true
+        liveItemID = nil
+        liveMetadata = nil
         lyrics.clear()
     }
 
@@ -1055,7 +1124,33 @@ final class SonosStore {
         }
     }
 
+    /// Sonos のお気に入りを再生する。
+    ///
+    /// WebSocket につながっていれば、純正 Sonos アプリと同じローカル API で再生する。UPnP では Sonos が
+    /// Spotify の追加を拒否するので、Spotify のお気に入りもこちらなら再生できる。
+    /// 使えないとき・断られたときは、これまでどおり UPnP で再生する
     func playFavorite(_ favorite: DIDLItem) {
+        if live.isConnected, favorite.id.hasPrefix("FV:2/") {
+            let favoriteID = String(favorite.id.dropFirst("FV:2/".count))
+            Task {
+                do {
+                    try await self.live.loadFavorite(favoriteID)
+                    if !(favorite.resURI.map(Self.isStreamURI) ?? false) {
+                        // 新しいキューなので、前のシャッフルの記録は使わない
+                        self.saveShuffleOriginal(nil)
+                    }
+                    await self.pollImmediately()
+                    await self.refreshQueue()
+                } catch {
+                    self.playFavoriteWithUPnP(favorite)
+                }
+            }
+            return
+        }
+        playFavoriteWithUPnP(favorite)
+    }
+
+    private func playFavoriteWithUPnP(_ favorite: DIDLItem) {
         guard let uri = favorite.resURI else { return }
         let metadata = favorite.resMD ?? ""
         if Self.isStreamURI(uri) {
@@ -1248,6 +1343,95 @@ final class SonosStore {
         guard let description = try? await SOAPClient(host: speaker.host).deviceDescription() else { return false }
         deviceCache[speaker.uuid] = description
         return description.supportsAtmos
+    }
+
+    // MARK: - Live connection (WebSocket)
+
+    /// 選んでいるグループのコーディネーターに WebSocket でつなぐ（つながらなければ問い合わせだけで動く）
+    private func connectLive() {
+        guard started, pollTask != nil, let group = selectedGroup else { return }
+        liveConnectTask?.cancel()
+        liveConnectTask = Task {
+            await self.live.connect(host: group.coordinator.host, coordinatorID: group.coordinator.uuid)
+        }
+    }
+
+    private func handleLive(_ event: SonosLiveConnection.Event) {
+        switch event {
+        case .playback(let status, let receivedAt):
+            let itemChanged = status.itemID != liveItemID
+            liveItemID = status.itemID
+            let previousState = transportState
+            if Date() >= stateLockUntil, status.state != transportState { transportState = status.state }
+            // 曲が変わった・再生や一時停止をしたときに届く。その瞬間の位置をミリ秒単位で合わせる
+            if Date() >= seekLockUntil, let millis = status.positionMillis {
+                reanchor(reported: Double(millis) / 1000, resolution: 0.001, measuredAt: receivedAt,
+                         uncertainty: 0.02, restart: true)
+            }
+            if let id = selectedGroup?.coordinator.uuid, groupPlayback[id]?.state != status.state {
+                groupPlayback[id, default: GroupPlayback()].state = status.state
+            }
+            // 曲の情報（UPnP のメタデータ）はすぐに問い合わせて取り直す
+            if itemChanged || previousState != transportState { Task { await self.pollImmediately() } }
+        case .metadata(let metadata):
+            let currentChanged = metadata.current?.name != liveMetadata?.current?.name
+            liveMetadata = metadata
+            if let id = selectedGroup?.coordinator.uuid {
+                var playback = groupPlayback[id] ?? GroupPlayback()
+                playback.title = metadata.current?.name
+                playback.artist = metadata.current?.artist
+                playback.artworkURL = metadata.current?.imageURL
+                if groupPlayback[id] != playback { groupPlayback[id] = playback }
+            }
+            if currentChanged { Task { await self.pollImmediately() } }
+        case .groupVolume(let volume, let muted):
+            if Date() >= volumeLockUntil, volume != groupVolume { groupVolume = volume }
+            if muted != groupMuted { groupMuted = muted }
+        case .groups(let summaries):
+            for summary in summaries where groupPlayback[summary.coordinatorID]?.state != summary.state {
+                groupPlayback[summary.coordinatorID, default: GroupPlayback()].state = summary.state
+            }
+            // グループが組み替わったら、UPnP でスピーカーの一覧（名前・アドレス）を取り直す
+            let known = Set(groups.map { Set($0.members.map(\.uuid)) })
+            let reported = Set(summaries.map { Set($0.playerIDs) })
+            if !groups.isEmpty, known != reported { Task { await self.refreshTopology() } }
+        case .favoritesChanged:
+            Task { await self.loadFavorites() }
+        case .disconnected:
+            liveMetadata = nil
+            // 少し待ってからつなぎ直す（アプリを閉じている間はつながない）
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                if !self.live.isConnected { self.connectLive() }
+            }
+        }
+    }
+
+    /// すべてのグループの再生状態と再生中の曲を取り直す（スピーカー選択の画面を開いている間）
+    func refreshGroupPlayback() async {
+        let snapshot = groups
+        guard let host = selectedGroup?.coordinator.host else { return }
+        async let summariesRequest = SonosLocalAPI.shared.groups(host: host)
+        let tracks = await withTaskGroup(of: (String, SonosLocalAPI.CurrentTrack?).self) { tasks in
+            for group in snapshot {
+                tasks.addTask { (group.coordinator.uuid, await SonosLocalAPI.shared.currentTrack(host: group.coordinator.host)) }
+            }
+            var result: [String: SonosLocalAPI.CurrentTrack?] = [:]
+            for await (uuid, track) in tasks { result[uuid] = track }
+            return result
+        }
+        let summaries = await summariesRequest ?? []
+        var result = groupPlayback
+        for summary in summaries { result[summary.coordinatorID, default: GroupPlayback()].state = summary.state }
+        for group in snapshot {
+            let track = tracks[group.coordinator.uuid] ?? nil
+            var playback = result[group.coordinator.uuid] ?? GroupPlayback()
+            playback.title = track?.name
+            playback.artist = track?.artist
+            playback.artworkURL = track?.imageURL
+            result[group.coordinator.uuid] = playback
+        }
+        if result != groupPlayback { groupPlayback = result }
     }
 
     // MARK: - Toast

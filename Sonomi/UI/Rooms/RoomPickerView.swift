@@ -14,7 +14,10 @@ struct RoomPickerView: View {
                             HStack {
                                 Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
                                     .foregroundStyle(Color.appAccent)
-                                Text(group.name).font(.headline)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(group.name).font(.headline)
+                                    GroupPlaybackLine(playback: store.groupPlayback[group.coordinator.uuid])
+                                }
                                 Spacer()
                                 Text("\(store.groupVolume)")
                                     .font(.subheadline.monospacedDigit())
@@ -57,8 +60,9 @@ struct RoomPickerView: View {
                             Button {
                                 store.select(group: group)
                             } label: {
-                                Label(group.name, systemImage: group.members.count > 1 ? "hifispeaker.2" : "hifispeaker")
+                                OtherGroupRow(group: group, playback: store.groupPlayback[group.coordinator.uuid])
                             }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -73,10 +77,77 @@ struct RoomPickerView: View {
             }
             .task {
                 while !Task.isCancelled {
-                    await store.refreshMemberVolumes()
+                    async let volumes: Void = store.refreshMemberVolumes()
+                    async let playback: Void = store.refreshGroupPlayback()
+                    _ = await (volumes, playback)
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
+        }
+    }
+}
+
+/// ほかのグループ（タップで操作先を切り替える）。何を再生しているかも出す
+private struct OtherGroupRow: View {
+    let group: SonosGroup
+    let playback: SonosStore.GroupPlayback?
+
+    var body: some View {
+        HStack(spacing: 12) {
+            if let url = playback?.artworkURL, playback?.title != nil {
+                ArtworkView(url: url, cornerRadius: 6)
+                    .frame(width: 40, height: 40)
+            } else {
+                Image(systemName: group.members.count > 1 ? "hifispeaker.2" : "hifispeaker")
+                    .font(.title3)
+                    .foregroundStyle(Color.appAccent)
+                    .frame(width: 40, height: 40)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text(group.name)
+                GroupPlaybackLine(playback: playback)
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
+    }
+}
+
+/// グループの再生状態と再生中の曲（「▶ 曲名 — アーティスト」）
+private struct GroupPlaybackLine: View {
+    let playback: SonosStore.GroupPlayback?
+
+    var body: some View {
+        if let playback, let text = description(playback) {
+            HStack(spacing: 4) {
+                if let symbol = symbol(playback.state) {
+                    Image(systemName: symbol).font(.caption2)
+                }
+                Text(text).lineLimit(1)
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    private func description(_ playback: SonosStore.GroupPlayback) -> String? {
+        if let title = playback.title, !title.isEmpty {
+            return [title, playback.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+        }
+        switch playback.state {
+        case .playing, .transitioning: return "再生中"
+        case .paused: return "一時停止中"
+        case .stopped, .noMedia: return "停止中"
+        case nil: return nil
+        }
+    }
+
+    private func symbol(_ state: TransportState?) -> String? {
+        switch state {
+        case .playing, .transitioning: return "play.fill"
+        case .paused: return "pause.fill"
+        case .stopped, .noMedia: return "stop.fill"
+        case nil: return nil
         }
     }
 }

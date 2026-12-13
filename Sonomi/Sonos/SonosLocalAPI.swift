@@ -8,7 +8,7 @@ actor SonosLocalAPI {
     static let shared = SonosLocalAPI()
 
     /// Sonos がローカル連携向けに公開している API キー
-    private static let apiKey = "123e4567-e89b-12d3-a456-426655440000"
+    static let apiKey = "123e4567-e89b-12d3-a456-426655440000"
 
     struct TrackQuality: Equatable, Sendable {
         var bitDepth: Int?
@@ -25,6 +25,7 @@ actor SonosLocalAPI {
         var artist: String?
         var album: String?
         var durationMillis: Int?
+        var imageURL: URL?
         var quality: TrackQuality?
         /// 再生元の種類（"playlist"、Spotify Connect なら "spotify.connect" や "album.spotify.connect" など）
         var containerType: String?
@@ -63,6 +64,7 @@ actor SonosLocalAPI {
         result.artist = (track["artist"] as? [String: Any])?["name"] as? String
         result.album = (track["album"] as? [String: Any])?["name"] as? String
         result.durationMillis = track["durationMillis"] as? Int
+        result.imageURL = (track["imageUrl"] as? String).flatMap(URL.init(string:))
         if let container = json["container"] as? [String: Any] {
             result.containerType = container["type"] as? String
             result.containerName = container["name"] as? String
@@ -82,6 +84,12 @@ actor SonosLocalAPI {
             result.quality = parsed.isEmpty ? nil : parsed
         }
         return result
+    }
+
+    /// 家の中のすべてのグループと、それぞれの再生状態
+    func groups(host: String) async -> [SonosLiveConnection.GroupSummary]? {
+        guard let json = await get(host: host, path: "households/local/groups") else { return nil }
+        return SonosLiveConnection.parseGroups(json)
     }
 
     private func groupID(host: String) async -> String? {
@@ -150,7 +158,7 @@ actor SonosLocalAPI {
 }
 
 /// スピーカーの自己署名証明書を、ローカルネットワークのアドレスに対してだけ受け入れる
-private final class LocalSpeakerTrust: NSObject, URLSessionDelegate {
+final class LocalSpeakerTrust: NSObject, URLSessionDelegate {
     func urlSession(_ session: URLSession, didReceive challenge: URLAuthenticationChallenge)
         async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
         let space = challenge.protectionSpace
