@@ -121,7 +121,8 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     static let overlapToShowTogether: Double = 0.5
 
     /// 本編の歌詞を歌い終える時刻（単語単位なら最後の単語の終わり。バックコーラスは含めない）
-    var vocalEnd: Double? { words.map(\.end).max() ?? endTime }
+    /// （歌詞の画面で毎コマ呼ばれるので、配列を作らずに最大を探す）
+    var vocalEnd: Double? { words.lazy.map(\.end).max() ?? endTime }
 
     /// `index` の行が次の行と `overlapToShowTogether` 秒以上重なるとき、その行を歌い終える時刻
     /// （それまでは次の行に移っても強調したままにする）。重ならなければ nil

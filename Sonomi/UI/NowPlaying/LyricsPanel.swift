@@ -53,13 +53,20 @@ struct LyricsPanel: View {
 
 struct SyncedLyricsView: View {
     let lines: [LyricLine]
+    /// 各行を基準の高さに置き始める時刻（`LyricLine.anchorSwitchTimes`）。歌詞だけで決まるので、
+    /// 歌詞が変わったときに 1 回だけ計算する（毎コマ全部の行について計算し直さない）
+    private let switches: [Double]
     @Environment(SonosStore.self) private var store
+
+    init(lines: [LyricLine]) {
+        self.lines = lines
+        switches = LyricLine.anchorSwitchTimes(in: lines)
+    }
 
     var body: some View {
         // 行の動き（`LyricsMotion`）と単語の塗りは再生位置から毎コマ計算するので、なめらかに動くよう毎秒 60 回描く
         TimelineView(.animation(minimumInterval: 1.0 / 60, paused: !isRunning)) { context in
             let time = position(at: context.date) + store.lyrics.timingOffset
-            let switches = LyricLine.anchorSwitchTimes(in: lines)
             LyricsScroller(lines: lines,
                            focus: LyricLine.focus(in: lines, at: time, anchorSwitchTimes: switches),
                            anchorSwitchTimes: switches, time: time,
@@ -263,6 +270,7 @@ struct LyricsScroller: View {
                     clock: karaokeClock(for: line.id),
                     sung: line.id < (focus.latest ?? 0) && !focus.active.contains(line.id),
                     interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0)
+                .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
                 .offset(y: tops[line.id] - position)
                 .onTapGesture { onTap(line) }
@@ -361,7 +369,9 @@ struct LyricsScroller: View {
     }
 }
 
-struct LyricLineView: View {
+/// 歌詞の 1 行。`Equatable` にして `.equatable()` で置くと、受け取る値が前のコマと同じ行（歌っていない、動いていない行）は
+/// 作り直さない（毎コマ全部の行で、単語ごとの文字をつなぎ直さない）。見た目は受け取る値だけで決まる
+struct LyricLineView: View, Equatable {
     let line: LyricLine
     let isActive: Bool
     let distance: Int
@@ -559,7 +569,8 @@ struct KaraokeRenderer: TextRenderer {
     /// 浮き上がりは `liftDeadline`（移る時刻）までに終わるよう、`KaraokeRenderer` で速める
     static func clock(for words: [LyricWord], lineStart: Double, switchingAt deadline: Double?,
                       at time: Double) -> Clock {
-        guard let deadline, let first = words.map(\.start).min(), let last = words.map(\.end).max() else {
+        // 毎コマ呼ばれるので、配列を作らずに最小・最大を探す
+        guard let deadline, let first = words.lazy.map(\.start).min(), let last = words.lazy.map(\.end).max() else {
             return Clock(time: time, liftDeadline: nil)
         }
         let finish = last

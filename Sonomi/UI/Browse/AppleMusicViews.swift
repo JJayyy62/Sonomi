@@ -60,10 +60,12 @@ struct AppleMusicAlbumView: View {
             }
         }
         .task {
+            // 音質の問い合わせは曲の一覧と関係しないので、一覧を待つ間に送っておく（表示する順はこれまでどおり）
+            async let traitsRequest = music.audioTraits(type: .albums, id: album.id.rawValue)
             if let detailed = try? await album.with([.tracks]), let loaded = detailed.tracks {
                 tracks = Array(loaded)
             }
-            let traits = Set(await music.audioTraits(type: .albums, id: album.id.rawValue))
+            let traits = Set(await traitsRequest)
             var found: [AudioQuality.Badge] = []
             if traits.contains("atmos") || traits.contains("dolby-atmos") { found.append(.dolbyAtmos) }
             if traits.contains("hi-res-lossless") { found.append(.hiResLossless) }

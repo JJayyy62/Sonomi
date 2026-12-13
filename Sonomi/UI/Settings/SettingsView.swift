@@ -20,8 +20,11 @@ struct SettingsView: View {
     @State private var hasGeminiKey = LyricsTranslator.apiKey != nil
 
     private func refreshCacheUsage() async {
-        lyricsCacheUsage = await LyricsDiskCache.shared.usage()
-        artworkCacheBytes = await Task.detached(priority: .utility) { ArtworkDiskCache.usage() }.value
+        // 歌詞と画像のフォルダは別なので、同時に数える（反映する順はこれまでどおり）
+        async let lyrics = LyricsDiskCache.shared.usage()
+        async let artwork = Task.detached(priority: .utility) { ArtworkDiskCache.usage() }.value
+        lyricsCacheUsage = await lyrics
+        artworkCacheBytes = await artwork
     }
 
     var body: some View {

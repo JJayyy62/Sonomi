@@ -278,9 +278,14 @@ struct SearchView: View {
 
     private func searchLibrary(_ term: String) async {
         let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? term
+        // 3 つの問い合わせは関係しないので同時に送り（1 つずつ待つと 3 回分待つ）、並びはこれまでどおりにする
+        async let artists = try? store.browse("A:ALBUMARTIST:\(encoded)", count: 30)
+        async let albums = try? store.browse("A:ALBUM:\(encoded)", count: 30)
+        async let tracks = try? store.browse("A:TRACKS:\(encoded)", count: 30)
+        let found = [("アーティスト", await artists), ("アルバム", await albums), ("曲", await tracks)]
         var sections: [LibrarySection] = []
-        for (title, prefix) in [("アーティスト", "A:ALBUMARTIST"), ("アルバム", "A:ALBUM"), ("曲", "A:TRACKS")] {
-            if let result = try? await store.browse("\(prefix):\(encoded)", count: 30), !result.items.isEmpty {
+        for (title, result) in found {
+            if let result, !result.items.isEmpty {
                 sections.append(LibrarySection(title: title, items: result.items))
             }
         }

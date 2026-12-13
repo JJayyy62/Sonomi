@@ -118,7 +118,8 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
                 if target == 0 || target == 100 { limit.impactOccurred() } else { selection.selectionChanged() }
                 store.setGroupVolume(target)
             }
-            hud.volume = target
+            // 指が動くたびに呼ばれるので、数字が変わったときだけ入れる（同じ値でも入れると、つまみの表示を描き直す）
+            if hud.volume != target { hud.volume = target }
         case .ended, .cancelled, .failed:
             // 回転はすべての指が離れた時点で終わる。念のため、ほかの指が残っていれば離れてから操作を戻す
             if touchWatcher.activeTouches == 0 {

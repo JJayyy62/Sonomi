@@ -966,7 +966,9 @@ final class SonosStore {
 
     func refreshMemberVolumes() async {
         guard let group = selectedGroup else { return }
-        // 各スピーカーへ同時に問い合わせる（1 台ずつ待つと、台数の分だけ遅れる）
+        // 各スピーカーとグループ全体の音量を同時に問い合わせる（1 台ずつ待つと、台数の分だけ遅れる）
+        let client = SOAPClient(host: group.coordinator.host)
+        async let groupRequest: Int? = Date() >= volumeLockUntil ? try? client.groupVolume() : nil
         let volumes = await withTaskGroup(of: (String, Int?).self) { tasks in
             for member in group.members {
                 tasks.addTask { (member.uuid, try? await SOAPClient(host: member.host).volume()) }
@@ -975,13 +977,15 @@ final class SonosStore {
             for await (uuid, volume) in tasks { result[uuid] = volume }
             return result
         }
+        // 値が変わったときだけ入れる（同じ値でも入れると、スピーカーの画面が 2 秒ごとに描き直される）
         for member in group.members {
-            guard let volume = volumes[member.uuid] else { continue }
+            guard let volume = volumes[member.uuid], memberVolumes[member.uuid] != volume else { continue }
             if Date() >= memberVolumeLocks[member.uuid, default: .distantPast] {
                 memberVolumes[member.uuid] = volume
             }
         }
-        if Date() >= volumeLockUntil, let client = coordinatorClient, let volume = try? await client.groupVolume() {
+        // 問い合わせている間に操作された値は、古い値で戻さない
+        if let volume = await groupRequest, Date() >= volumeLockUntil, volume != groupVolume {
             groupVolume = volume
         }
     }
@@ -1250,7 +1254,8 @@ final class SonosStore {
 
     func loadFavorites() async {
         guard let result = try? await browse("FV:2", count: 200) else { return }
-        favorites = result.items
+        // 変わっていなければ入れない（ホームのお気に入りの一覧を描き直さない）
+        if result.items != favorites { favorites = result.items }
         learnAccounts(from: result.items.flatMap { [$0.resURI ?? "", $0.resMD ?? ""] })
     }
 
@@ -1278,7 +1283,8 @@ final class SonosStore {
     private func learnAccounts(from texts: [String]) {
         for text in texts where !text.isEmpty {
             guard let service = StreamingService.detect(in: text) else { continue }
-            linkedServices.insert(service)
+            // 曲が変わるたびに呼ばれるので、もう入っていれば入れ直さない（入れ直すだけでも画面に変化が通知される）
+            if !linkedServices.contains(service) { linkedServices.insert(service) }
             if detectedSerials[service] == nil, let serial = service.serial(in: text) {
                 detectedSerials[service] = serial
             }
