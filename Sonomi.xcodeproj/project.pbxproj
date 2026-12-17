@@ -6,9 +6,20 @@
 	objectVersion = 77;
 	objects = {
 
+/* Begin PBXContainerItemProxy section */
+		A1A100000000000000000143 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A1A100000000000000000050 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A1A100000000000000000040;
+			remoteInfo = Sonomi;
+		};
+/* End PBXContainerItemProxy section */
+
 /* Begin PBXFileReference section */
 		A1A100000000000000000001 /* Sonomi.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Sonomi.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		A1A100000000000000000002 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		A1A100000000000000000101 /* SonomiTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = SonomiTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -17,10 +28,22 @@
 			path = Sonomi;
 			sourceTree = "<group>";
 		};
+		A1A100000000000000000110 /* SonomiTests */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = SonomiTests;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
 		A1A100000000000000000020 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1A100000000000000000120 /* Frameworks */ = {
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -34,6 +57,7 @@
 			isa = PBXGroup;
 			children = (
 				A1A100000000000000000010 /* Sonomi */,
+				A1A100000000000000000110 /* SonomiTests */,
 				A1A100000000000000000032 /* Config */,
 				A1A100000000000000000031 /* Products */,
 			);
@@ -43,6 +67,7 @@
 			isa = PBXGroup;
 			children = (
 				A1A100000000000000000001 /* Sonomi.app */,
+				A1A100000000000000000101 /* SonomiTests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -80,6 +105,29 @@
 			productReference = A1A100000000000000000001 /* Sonomi.app */;
 			productType = "com.apple.product-type.application";
 		};
+		A1A100000000000000000140 /* SonomiTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A1A100000000000000000160 /* Build configuration list for PBXNativeTarget "SonomiTests" */;
+			buildPhases = (
+				A1A100000000000000000141 /* Sources */,
+				A1A100000000000000000120 /* Frameworks */,
+				A1A100000000000000000142 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				A1A100000000000000000144 /* PBXTargetDependency */,
+			);
+			fileSystemSynchronizedGroups = (
+				A1A100000000000000000110 /* SonomiTests */,
+			);
+			name = SonomiTests;
+			packageProductDependencies = (
+			);
+			productName = SonomiTests;
+			productReference = A1A100000000000000000101 /* SonomiTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -92,6 +140,10 @@
 				TargetAttributes = {
 					A1A100000000000000000040 = {
 						CreatedOnToolsVersion = 16.0;
+					};
+					A1A100000000000000000140 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = A1A100000000000000000040;
 					};
 				};
 			};
@@ -111,12 +163,20 @@
 			projectRoot = "";
 			targets = (
 				A1A100000000000000000040 /* Sonomi */,
+				A1A100000000000000000140 /* SonomiTests */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		A1A100000000000000000042 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A1A100000000000000000142 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -133,7 +193,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		A1A100000000000000000141 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		A1A100000000000000000144 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A1A100000000000000000040 /* Sonomi */;
+			targetProxy = A1A100000000000000000143 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		A1A100000000000000000071 /* Debug */ = {
@@ -255,6 +330,40 @@
 			};
 			name = Release;
 		};
+		A1A100000000000000000161 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = YAVMK98VUG;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.aria.sonos.yavmk98vug.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sonomi.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sonomi";
+			};
+			name = Debug;
+		};
+		A1A100000000000000000162 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = YAVMK98VUG;
+				GENERATE_INFOPLIST_FILE = YES;
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = app.aria.sonos.yavmk98vug.tests;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/Sonomi.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/Sonomi";
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -272,6 +381,15 @@
 			buildConfigurations = (
 				A1A100000000000000000071 /* Debug */,
 				A1A100000000000000000072 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A1A100000000000000000160 /* Build configuration list for PBXNativeTarget "SonomiTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A1A100000000000000000161 /* Debug */,
+				A1A100000000000000000162 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

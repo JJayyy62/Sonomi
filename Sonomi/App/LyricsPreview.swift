@@ -50,7 +50,7 @@ struct LyricsPreviewView: View {
                 let offset = UserDefaults.standard.double(forKey: "SonomiLyricsPreviewStart")
                 LyricsPreviewRequest.clockStart = Date().addingTimeInterval(-offset)
             }
-            if UserDefaults.standard.bool(forKey: "SonomiCompareTranslation") { compareTranslation() }
+            if UserDefaults.standard.bool(forKey: "SonomiPrintTranslation") { printTranslation() }
             if UserDefaults.standard.bool(forKey: "SonomiPrintLyrics") { printLookup() }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
                               duration: request.duration)
@@ -58,33 +58,49 @@ struct LyricsPreviewView: View {
     }
 }
 extension LyricsPreviewView {
-    /// 開発用：-SonomiCompareTranslation YES で、歌詞を以前の頼み方（Flash-Lite のみ）と今の頼み方の両方で訳し、並べてコンソールに出す
-    /// （端末に保存した訳は使わず、保存もしない）
-    func compareTranslation() {
+    /// 開発用：-SonomiPrintTranslation YES で、歌詞を訳して原文と並べてコンソールに出す（端末に保存した訳は使わず、保存もしない）。
+    /// -SonomiTranslationModel "モデル名:考える深さ"（例: "gemini-3.8-flash:low"）で、使うモデルを指定して比べられる
+    func printTranslation() {
         Task { @MainActor in
-            // 再生中の曲の歌詞に置き換わらないよう、歌詞は直接取る
-            let (state, _) = await LyricsService.lookup(title: request.title, artist: request.artist,
-                                                        album: request.album, duration: request.duration)
-            guard case .synced(let lines) = state, let key = LyricsTranslator.apiKey else {
-                print("[Compare] lyrics or API key unavailable"); return
-            }
-            let texts = lines.filter { !$0.isInterlude && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }.map(\.text)
-            let language = LyricsTranslator.targetLanguage
-            let song = "\"\(request.title)\" by \(request.artist)"
-            do {
-                let old = try await LyricsTranslator.translate(
-                    texts, to: language, apiKey: key,
-                    options: .init(lineFlow: false, models: ["gemini-flash-lite-latest"]))
-                let new = try await LyricsTranslator.translate(texts, to: language, apiKey: key, options: .init())
-                print("[Compare] \(song) old=\(old.model) new=\(new.model)")
-                for (index, text) in texts.enumerated() {
-                    print("[Compare] \(index + 1). \(text)")
-                    print("[Compare]    前: \(old.lines[index])")
-                    print("[Compare]    新: \(new.lines[index])")
+            // 何度も比べるので、歌詞は 1 回だけ取って保存しておく
+            let cacheKey = "preview|\(request.id)"
+            var found = await LyricsDiskCache.shared.load(cacheKey)
+            if found == nil {
+                found = await LyricsService.lookup(title: request.title, artist: request.artist,
+                                                   album: request.album, duration: request.duration)
+                if let found, found.0.isSynced {
+                    await LyricsDiskCache.shared.save(cacheKey, state: found.0, source: found.1)
                 }
-                print("[Compare] done")
+            }
+            guard let (state, source) = found, case .synced(let lines) = state, let key = TranslationSettings.apiKey else {
+                print("[Translation] lyrics or API key unavailable: \(request.title) state=\(String(describing: found?.0).prefix(60)) hasKey=\(TranslationSettings.apiKey != nil)"); return
+            }
+            var engine = LyricsTranslationEngine(best: GeminiModel.best(apiKey: key), backups: GeminiModel.fast(apiKey: key))
+            if let forced = UserDefaults.standard.string(forKey: "SonomiTranslationModel") {
+                let parts = forced.split(separator: ":").map(String.init)
+                engine = LyricsTranslationEngine(best: [GeminiModel(choice: .named(parts[0]),
+                                      thinking: parts.count > 1 ? .init(rawValue: parts[1]) ?? .low : .low,
+                                      apiKey: key, timeout: 120)])
+            }
+            let sheet = LyricSheet(title: request.title, artist: request.artist, lyrics: lines)
+            let language = TranslationSettings.targetLanguage
+            print("[Translation] \(request.title) (\(source?.rawValue ?? "-")) → \(language),",
+                  "\(sheet.lines.count) lines, \(sheet.linesToTranslate.count) to translate,",
+                  "needed: \(LyricsLanguage.needsTranslation(sheet.texts, to: language))")
+            do {
+                var results: [LyricsTranslationEngine.Translation] = []
+                for try await result in engine.translations(of: sheet, to: language, patience: .seconds(30)) {
+                    print("[Translation] got \(result.model) best=\(result.isBest)")
+                    results.append(result)
+                }
+                guard let result = results.last else { return }
+                for line in sheet.lines {
+                    let note = line.repeatOf.map { " = \($0)" } ?? ""
+                    print("[Translation] \(line.id)\(note). \(line.text)\n[Translation]     \(result.lines[line.id] ?? "—")")
+                }
+                print("[Translation] done: \(result.model) best=\(result.isBest)")
             } catch {
-                print("[Compare] failed: \(error.localizedDescription)")
+                print("[Translation] failed: \(error.localizedDescription)")
             }
         }
     }

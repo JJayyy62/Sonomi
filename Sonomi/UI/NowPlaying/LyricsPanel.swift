@@ -167,7 +167,7 @@ struct LyricsScroller: View {
         case .none: return nil
         case .translating: return "翻訳中…（Gemini）"
         case .translated(_, let model):
-            return "翻訳: " + (model.map(LyricsTranslator.displayName(model:)) ?? "Gemini")
+            return "翻訳: " + GeminiModel.displayName(model)
         case .failed(let reason): return "翻訳できませんでした: \(reason)"
         }
     }

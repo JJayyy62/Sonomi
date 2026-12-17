@@ -14,10 +14,10 @@ struct SettingsView: View {
     @State private var lyricsCacheUsage: (count: Int, bytes: Int)?
     @State private var artworkCacheBytes: Int?
     @State private var confirmClearCache = false
-    @AppStorage(LyricsTranslator.enabledKey) private var translationEnabled = true
-    @AppStorage(LyricsTranslator.languageKey) private var translationLanguage = ""
-    @State private var geminiKeyDraft = LyricsTranslator.apiKey ?? ""
-    @State private var hasGeminiKey = LyricsTranslator.apiKey != nil
+    @AppStorage(TranslationSettings.enabledKey) private var translationEnabled = true
+    @AppStorage(TranslationSettings.languageKey) private var translationLanguage = ""
+    @State private var geminiKeyDraft = TranslationSettings.apiKey ?? ""
+    @State private var hasGeminiKey = TranslationSettings.apiKey != nil
 
     private func refreshCacheUsage() async {
         // 歌詞と画像のフォルダは別なので、同時に数える（反映する順はこれまでどおり）
@@ -111,9 +111,9 @@ struct SettingsView: View {
                     Toggle("歌詞を翻訳する", isOn: $translationEnabled)
                         .onChange(of: translationEnabled) { _, _ in store.lyrics.refreshTranslation() }
                     Picker("翻訳先の言語", selection: $translationLanguage) {
-                        Text("端末の言語（\(LyricsTranslator.displayName(LyricsTranslator.deviceLanguage))）").tag("")
-                        ForEach(LyricsTranslator.languages, id: \.self) { language in
-                            Text(LyricsTranslator.displayName(language)).tag(language)
+                        Text("端末の言語（\(TranslationSettings.displayName(TranslationSettings.deviceLanguage))）").tag("")
+                        ForEach(TranslationSettings.languages, id: \.self) { language in
+                            Text(TranslationSettings.displayName(language)).tag(language)
                         }
                     }
                     .onChange(of: translationLanguage) { _, _ in store.lyrics.refreshTranslation() }
@@ -124,7 +124,7 @@ struct SettingsView: View {
                     HStack {
                         Button(hasGeminiKey ? "キーを更新" : "キーを保存", action: saveGeminiKey)
                             .disabled(geminiKeyDraft.trimmingCharacters(in: .whitespaces).isEmpty
-                                      || geminiKeyDraft == (LyricsTranslator.apiKey ?? ""))
+                                      || geminiKeyDraft == (TranslationSettings.apiKey ?? ""))
                         Spacer()
                         if hasGeminiKey {
                             Button("キーを削除", role: .destructive) {
@@ -140,7 +140,7 @@ struct SettingsView: View {
                     Text("歌詞の翻訳")
                 } footer: {
                     Text(hasGeminiKey
-                         ? "時間同期の歌詞を Google の Gemini で訳し、各行の下に表示します。歌詞に翻訳が付いている曲や、翻訳先の言語で書かれた曲は訳しません。訳した結果は端末に保存し、同じ曲は通信せずに表示します。歌詞の本文が Google に送られます。"
+                         ? "時間同期の歌詞を Google の Gemini で訳し、各行の下に表示します。歌詞に翻訳が付いている曲や、翻訳先の言語で書かれた曲は訳しません。訳した結果は端末に保存し、同じ曲は通信せずに表示します。次に流れる曲は、歌詞と一緒に翻訳も先に用意します。Gemini が混んでいるときは、先に速いモデルの訳を表示し、良いモデルの訳が届いたら保存して次に再生したときに使います。曲名・アーティスト名と歌詞の本文が Google に送られます。"
                          : "Google AI Studio で無料の API キーを取得して入力すると、歌詞を翻訳できます。キーは端末のキーチェーンに保存されます。")
                 }
 
@@ -221,9 +221,9 @@ struct SettingsView: View {
     }
 
     private func saveGeminiKey() {
-        LyricsTranslator.apiKey = geminiKeyDraft
-        geminiKeyDraft = LyricsTranslator.apiKey ?? ""
-        hasGeminiKey = LyricsTranslator.apiKey != nil
+        TranslationSettings.apiKey = geminiKeyDraft
+        geminiKeyDraft = TranslationSettings.apiKey ?? ""
+        hasGeminiKey = TranslationSettings.apiKey != nil
         store.lyrics.refreshTranslation()
     }
 

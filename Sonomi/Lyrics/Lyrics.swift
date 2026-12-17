@@ -520,12 +520,12 @@ final class LyricsStore {
     private(set) var state: State = .idle
     private(set) var source: LyricsSource?
 
-    /// Gemini での翻訳の状態（歌詞の画面の一番下に出す）
+    /// 翻訳の状態（歌詞の画面の一番下に出す）
     enum TranslationStatus: Equatable {
         case none
         case translating
-        /// model：訳したモデル（以前に保存した翻訳では分からないので nil）
-        case translated(language: String, model: String?)
+        /// model：訳したモデル
+        case translated(language: String, model: String)
         case failed(String)
     }
     private(set) var translationStatus: TranslationStatus = .none
@@ -557,8 +557,6 @@ final class LyricsStore {
     @ObservationIgnored private var translationTask: Task<Void, Never>?
     /// 次の翻訳だけ、保存した訳を使わない
     @ObservationIgnored private var skipSavedTranslation = false
-    /// 翻訳を付ける前の歌詞（設定を変えたときに付け直すため）
-    @ObservationIgnored private var untranslatedLines: [LyricLine]?
     @ObservationIgnored private var cache: [String: (State, LyricsSource?)] = [:]
     @ObservationIgnored private var currentKey: String?
     @ObservationIgnored private var lastRequest: (title: String, artist: String, album: String, duration: Double,
@@ -611,6 +609,10 @@ final class LyricsStore {
         if let prefetching, prefetching.key != key {
             prefetching.task.cancel()
             self.prefetching = nil
+        }
+        if let pretranslating, pretranslating.song != key {
+            pretranslating.task.cancel()
+            self.pretranslating = nil
         }
 
         guard !title.isEmpty else {
@@ -684,6 +686,7 @@ final class LyricsStore {
         let task = Task<LyricsService.Outcome?, Never> { [weak self] in
             if let saved = await LyricsDiskCache.shared.load(diskKey) {
                 self?.cache[key] = saved
+                self?.pretranslateIfPrefetching(saved.0, key: key, title: title, artist: artist)
                 return (saved.0, saved.1, true)
             }
             let outcome = await LyricsService.lookupForSaving(
@@ -698,6 +701,7 @@ final class LyricsStore {
             if outcome.saveable {
                 self?.cache[key] = (outcome.state, outcome.source)
                 await LyricsDiskCache.shared.save(diskKey, state: outcome.state, source: outcome.source)
+                self?.pretranslateIfPrefetching(outcome.state, key: key, title: title, artist: artist)
             }
             return outcome
         }
@@ -736,10 +740,10 @@ final class LyricsStore {
     /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
     /// 外した曲は、翻訳がオンなら Gemini で翻訳先の言語に訳す
     private static func keepingTargetTranslations(_ lines: [LyricLine]) -> [LyricLine] {
-        let target = LyricsTranslator.targetLanguage
+        let target = TranslationSettings.targetLanguage
         return lines.map { line in
             guard let language = line.translationLanguage,
-                  !LyricsTranslator.isSameLanguage(language, target) else { return line }
+                  !LyricsLanguage.isSameLanguage(language, target) else { return line }
             var line = line
             line.translation = nil
             return line
@@ -749,19 +753,13 @@ final class LyricsStore {
     private func resetTranslation() {
         translationTask?.cancel()
         translationTask = nil
-        untranslatedLines = nil
         translationStatus = .none
     }
 
     /// 翻訳の設定（オン・オフ、言語、API キー）を変えたときに、いまの歌詞の翻訳を付け直す
     func refreshTranslation() {
-        let lines = untranslatedLines
         resetTranslation()
-        if let fetchedLines {
-            state = .synced(Self.keepingTargetTranslations(fetchedLines))
-        } else if let lines {
-            state = .synced(lines)
-        }
+        if let fetchedLines { state = .synced(Self.keepingTargetTranslations(fetchedLines)) }
         translateIfNeeded()
     }
 
@@ -784,51 +782,151 @@ final class LyricsStore {
         if case .failed = translationStatus { refreshTranslation() }
     }
 
-    /// 時間同期の歌詞を Gemini で訳して、各行の下に付ける。
-    /// 歌詞にもともと翻訳が付いている曲、歌詞が翻訳先の言語で書かれている曲は訳さない
-    private func translateIfNeeded() {
-        guard case .synced(let lines) = state, let key = currentKey,
-              LyricsTranslator.isEnabled, let apiKey = LyricsTranslator.apiKey,
-              !lines.contains(where: { !($0.translation ?? "").isEmpty }) else { return }
-        let targets = lines.filter { !$0.isInterlude && !$0.text.trimmingCharacters(in: .whitespaces).isEmpty }
-        let texts = targets.map(\.text)
-        let language = LyricsTranslator.targetLanguage
-        guard LyricsTranslator.needsTranslation(texts, to: language) else { return }
+    // MARK: 翻訳
 
-        untranslatedLines = lines
-        // 歌詞の本文も鍵に含める（歌詞が取り直されて変わったら訳し直す）
-        let cacheKey = "v6|\(language)|\(key)|\(texts.joined(separator: "\n"))"
-        translationTask = Task { [weak self] in
-            let useSaved = !(self?.skipSavedTranslation ?? false)
-            self?.skipSavedTranslation = false
-            var translated = useSaved ? await LyricsDiskCache.shared.loadTranslation(cacheKey) : nil
-            if translated == nil {
-                guard let self, !Task.isCancelled, self.currentKey == key else { return }
-                self.translationStatus = .translating
-                do {
-                    let result = try await LyricsTranslator.translate(texts, to: language, apiKey: apiKey)
-                    await LyricsDiskCache.shared.saveTranslation(cacheKey, lines: result.lines, model: result.model)
-                    translated = (result.lines, result.model)
-                } catch is CancellationError {
-                    return
-                } catch {
-                    guard !Task.isCancelled, self.currentKey == key else { return }
-                    self.translationStatus = .failed(error.localizedDescription)
+    /// 1 曲分の翻訳の依頼
+    private struct TranslationJob {
+        let sheet: LyricSheet
+        let language: String
+        let engine: LyricsTranslationEngine
+        let cacheKey: String
+    }
+
+    /// 次の曲の翻訳の先読み
+    private struct Pretranslation {
+        /// 曲（`LyricsStore.key`）
+        let song: String
+        let cacheKey: String
+        let task: Task<Void, Never>
+        /// 最初に届いた訳（訳せなければ nil）。このあと、より良い訳が届くこともある（`task` が保存する）
+        let first: Task<LyricsTranslationEngine.Translation?, Never>
+    }
+    @ObservationIgnored private var pretranslating: Pretranslation?
+
+    /// 翻訳を頼むまでの間。最初の 1 秒は、曲を続けて飛ばしている間は頼まないため（無料枠の回数を、聴かない曲に使わない）。
+    /// どのモデルも混んでいて訳せなかったときは、同じ曲を再生している間、間をあけてもう 2 回試す
+    private static let translationDelays: [Duration] = [.seconds(1), .seconds(15), .seconds(45)]
+    /// 良いモデルの訳をこれだけ待っても来なければ、速いモデルにも頼む
+    private static let translationPatience: Duration = .seconds(30)
+    /// 先読みのときは急がないので、良いモデルを長く待つ
+    private static let pretranslationPatience: Duration = .seconds(60)
+
+    /// 訳す必要があれば、その依頼を作る。
+    /// 翻訳がオフのとき、歌詞にもともと翻訳が付いている曲、歌詞が翻訳先の言語で書かれている曲は nil
+    private static func translationJob(for lines: [LyricLine], title: String, artist: String) -> TranslationJob? {
+        guard let engine = TranslationSettings.engine,
+              !lines.contains(where: { !($0.translation ?? "").isEmpty }) else { return nil }
+        let language = TranslationSettings.targetLanguage
+        let sheet = LyricSheet(title: title, artist: artist, lyrics: lines)
+        guard LyricsLanguage.needsTranslation(sheet.texts, to: language) else { return nil }
+        return TranslationJob(sheet: sheet, language: language, engine: engine,
+                              cacheKey: LyricsTranslationEngine.cacheKey(for: sheet, to: language))
+    }
+
+    /// 時間同期の歌詞を訳して、各行の下に付ける
+    private func translateIfNeeded() {
+        let useSaved = !skipSavedTranslation
+        skipSavedTranslation = false
+        guard case .synced(let lines) = state, let key = currentKey, let request = lastRequest,
+              let job = Self.translationJob(for: lines, title: request.title, artist: request.artist) else { return }
+        // この曲の翻訳を先読みしていたら、引き継ぐ（歌詞や言語が変わっていたら、もう要らない）
+        var pending: Pretranslation?
+        if let current = pretranslating, current.song == key {
+            if current.cacheKey == job.cacheKey, useSaved {
+                pending = current
+            } else {
+                current.task.cancel()
+                pretranslating = nil
+            }
+        }
+
+        translationTask = Task { [weak self, pending] in
+            if useSaved {
+                if let saved = await LyricsDiskCache.shared.loadTranslation(job.cacheKey) {
+                    self?.apply(saved, to: lines, language: job.language, for: key)
                     return
                 }
+                if let pending {
+                    self?.setTranslating(for: key)
+                    if let translation = await pending.first.value {
+                        self?.apply(translation, to: lines, language: job.language, for: key)
+                        return
+                    }
+                }
             }
-            guard let self, !Task.isCancelled, self.currentKey == key, let translated else { return }
-            var byID: [Int: String] = [:]
-            for (line, text) in zip(targets, translated.lines) where !text.isEmpty && text != line.text {
-                byID[line.id] = text
+            self?.setTranslating(for: key)
+            var isShown = false
+            for delay in Self.translationDelays {
+                do {
+                    try await Task.sleep(for: delay)
+                    for try await translation in job.engine.translations(of: job.sheet, to: job.language,
+                                                                         patience: Self.translationPatience) {
+                        await LyricsDiskCache.shared.saveTranslation(job.cacheKey, translation)
+                        // あとから届く、より良い訳は保存だけして、次に再生したときに使う
+                        // （読んでいる途中で訳が変わらないように）
+                        if !isShown { self?.apply(translation, to: lines, language: job.language, for: key) }
+                        isShown = true
+                    }
+                    return
+                } catch {
+                    guard let self, !isShown, !Task.isCancelled, !(error is CancellationError),
+                          self.currentKey == key else { return }
+                    let isLast = delay == Self.translationDelays.last
+                    if isLast || (error as? TranslationError)?.isTemporary != true {
+                        self.translationStatus = .failed(error.localizedDescription)
+                        return
+                    }
+                }
             }
-            self.state = .synced(lines.map { line in
-                var line = line
-                line.translation = byID[line.id]
-                return line
-            })
-            self.translationStatus = .translated(language: language, model: translated.model)
         }
+    }
+
+    private func setTranslating(for key: String) {
+        guard !Task.isCancelled, currentKey == key else { return }
+        translationStatus = .translating
+    }
+
+    /// 訳を行の番号で対応付けて表示する
+    private func apply(_ translation: LyricsTranslationEngine.Translation, to lines: [LyricLine], language: String,
+                       for key: String) {
+        guard !Task.isCancelled, currentKey == key else { return }
+        state = .synced(lines.map { line in
+            var line = line
+            line.translation = translation.lines[line.id]
+            return line
+        })
+        translationStatus = .translated(language: language, model: translation.model)
+    }
+
+    /// まだ先読み中の（再生が始まっていない）曲なら、翻訳も先読みする。始まっていれば、表示するときに訳す
+    private func pretranslateIfPrefetching(_ state: State, key: String, title: String, artist: String) {
+        guard !Task.isCancelled, prefetching?.key == key, currentKey != key else { return }
+        pretranslate(state, key: key, title: title, artist: artist)
+    }
+
+    /// 先読みした次の曲の歌詞を、先に訳して保存しておく（曲が変わったらすぐ訳を出せるように）。
+    /// 別の曲に移るまで続ける（その曲の再生が始まってからも、より良い訳が届けば保存する）
+    private func pretranslate(_ state: State, key: String, title: String, artist: String) {
+        guard case .synced(let lines) = state,
+              let job = Self.translationJob(for: Self.keepingTargetTranslations(lines), title: title, artist: artist),
+              pretranslating?.cacheKey != job.cacheKey else { return }
+        pretranslating?.task.cancel()
+        let (results, continuation) = AsyncStream.makeStream(of: LyricsTranslationEngine.Translation.self)
+        let task = Task {
+            defer { continuation.finish() }
+            if await LyricsDiskCache.shared.loadTranslation(job.cacheKey) != nil { return }
+            do {
+                for try await translation in job.engine.translations(of: job.sheet, to: job.language,
+                                                                     patience: Self.pretranslationPatience) {
+                    await LyricsDiskCache.shared.saveTranslation(job.cacheKey, translation)
+                    continuation.yield(translation)
+                }
+            } catch {} // 訳せなかった：その曲になったときに、もう一度頼む
+        }
+        pretranslating = Pretranslation(song: key, cacheKey: job.cacheKey, task: task, first: Task {
+            for await translation in results { return translation }
+            return nil
+        })
     }
 
     func retry() {
@@ -857,6 +955,8 @@ final class LyricsStore {
     private func cancelPrefetch() {
         prefetching?.task.cancel()
         prefetching = nil
+        pretranslating?.task.cancel()
+        pretranslating = nil
     }
 
     /// メモリと端末に保存した歌詞をすべて消して、いまの曲の歌詞を取り直す
