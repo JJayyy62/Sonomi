@@ -49,16 +49,19 @@ struct ChipBar<Value: Hashable>: View {
 
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            // 隣どうしのガラスが、選び替えるときに溶け合って動く
-            GlassEffectContainer(spacing: 8) {
+            // GlassEffectContainer には入れない（押してふくらんだり幅が変わったりした瞬間に、隣とつながって見えるため）
             HStack(spacing: 8) {
                 ForEach(items) { item in
                     let selected = item.value == selection
                     Button {
-                        withAnimation(.easeOut(duration: 0.2)) { selection = item.value }
+                        selection = item.value
                     } label: {
                         HStack(spacing: 6) {
-                            Circle().fill(item.tint).frame(width: 7, height: 7)
+                            // 選択中は点が背景と同じ色で見えないので外し、枠を文字の幅に合わせる
+                            if !selected {
+                                Circle().fill(item.tint).frame(width: 7, height: 7)
+                                    .transition(.opacity)
+                            }
                             Text(item.title).font(.subheadline.weight(.semibold))
                         }
                         .foregroundStyle(selected ? Theme.onAccent : .white.opacity(0.85))
@@ -69,7 +72,8 @@ struct ChipBar<Value: Hashable>: View {
                     .buttonStyle(.plain)
                 }
             }
-            }
+            // 選択は AppStorage に保存され、withAnimation では動かないので、値の変化を見て枠の幅と色を動かす
+            .animation(.smooth(duration: 0.4), value: selection)
             .padding(.horizontal, 20)
             // ガラスの影や膨らみが上下で切れないよう、少し余白を取る
             .padding(.vertical, 4)
