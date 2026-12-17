@@ -201,8 +201,8 @@ final class TTMLParser: NSObject, XMLParserDelegate {
     /// 設定の「翻訳先の言語」の翻訳を優先し、なければ最初の言語の翻訳を使う。
     /// 翻訳先と違う言語の翻訳は、表示するときに外す（`LyricsStore`）
     private var preferredTranslation: (language: String, lines: [String: String])? {
-        let target = LyricsTranslator.targetLanguage
-        guard let language = translationLanguages.first(where: { LyricsTranslator.isSameLanguage($0, target) })
+        let target = TranslationSettings.targetLanguage
+        guard let language = translationLanguages.first(where: { LyricsLanguage.isSameLanguage($0, target) })
                 ?? translationLanguages.first,
               let lines = translations[language] else { return nil }
         return (language, lines)

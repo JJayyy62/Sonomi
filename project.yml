@@ -28,3 +28,14 @@ targets:
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
         CODE_SIGN_STYLE: Automatic
+  SonomiTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: SonomiTests
+    dependencies:
+      - target: Sonomi
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+        SWIFT_VERSION: "5.0"

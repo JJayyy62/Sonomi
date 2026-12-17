@@ -5,13 +5,16 @@ import Foundation
 ///
 /// - 見つかった歌詞と「インストゥルメンタル」は 30 日、「見つからなかった」は 1 日で期限切れにする
 ///   （あとから歌詞が追加・改善されたときに取り直せるように）
-/// - Gemini で訳した歌詞の翻訳も、翻訳先の言語ごとに 30 日保存する（同じ曲を毎回訳し直さないため）
+/// - 歌詞の翻訳も、翻訳先の言語ごとに 30 日保存する（同じ曲を毎回訳し直さないため）。
+///   予備のモデルで訳したものは 3 日
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 actor LyricsDiskCache {
     static let shared = LyricsDiskCache()
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
+    /// 予備のモデルで訳した翻訳など、もっと良くできる見込みのあるもの
+    private static let provisionalTranslationLifetime: TimeInterval = 3 * 24 * 60 * 60
     /// lrc.red を Apple Music より優先するようにした日時（2026-12-12 00:00 JST）
     private static let lrcRedFirstSince = Date(timeIntervalSince1970: 1_797_001_200)
 
@@ -27,10 +30,13 @@ actor LyricsDiskCache {
         var checkedAll: Bool?
     }
 
-    private let directory: URL = {
-        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("Lyrics", isDirectory: true)
-    }()
+    private let directory: URL
+
+    /// `directory`：保存する場所（テストで別の場所を使うため）
+    init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("Lyrics", isDirectory: true)) {
+        self.directory = directory
+    }
 
     private func fileURL(for key: String) -> URL {
         let hash = SHA256.hash(data: Data(key.utf8)).hexString
@@ -77,37 +83,59 @@ actor LyricsDiskCache {
     // MARK: 翻訳
 
     private struct TranslationEntry: Codable {
-        var lines: [String]
-        /// 訳したモデル（以前に保存したものには入っていない）
-        var model: String?
+        var translation: LyricsTranslationEngine.Translation
         var savedAt: Date
     }
 
-    /// 保存してある翻訳（歌詞の行と同じ順番）。なければ、または期限切れなら nil
-    func loadTranslation(_ key: String) -> (lines: [String], model: String?)? {
+    /// 保存してある翻訳。なければ、または期限切れなら nil。
+    /// 鍵（`LyricsTranslationEngine.cacheKey`）に頼み方の指紋が入っているので、以前の方式の訳は見つからない
+    func loadTranslation(_ key: String) -> LyricsTranslationEngine.Translation? {
         let url = translationURL(for: key)
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(TranslationEntry.self, from: data) else { return nil }
-        guard Date().timeIntervalSince(entry.savedAt) < Self.foundLifetime else {
+        // 予備のモデルで訳したもの、訳せない行があったものは、早めに訳し直す
+        let lifetime = entry.translation.isBest ? Self.foundLifetime : Self.provisionalTranslationLifetime
+        guard Date().timeIntervalSince(entry.savedAt) < lifetime else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return (entry.lines, entry.model)
+        return entry.translation
     }
 
-    func saveTranslation(_ key: String, lines: [String], model: String) {
-        guard let data = try? JSONEncoder().encode(TranslationEntry(lines: lines, model: model, savedAt: Date()))
+    func saveTranslation(_ key: String, _ translation: LyricsTranslationEngine.Translation) {
+        guard let data = try? JSONEncoder().encode(TranslationEntry(translation: translation, savedAt: Date()))
         else { return }
+        sweepTranslations()
         let url = translationURL(for: key)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }
 
-    /// 翻訳は歌詞とは別のフォルダ（Lyrics/Translations）に置く（「保存した歌詞」の曲数に数えないため）
+    /// 二度と読まれない翻訳を消す（アプリを開いてから最初に保存するときに 1 回だけ）。
+    /// - 以前の方式で保存したもの（Lyrics/Translations）：行の順番だけで対応付けていて、新しい方式では読めない
+    /// - 期限を過ぎたもの：頼み方が変わると鍵も変わり、古い鍵のファイルは読まれないまま残るため
+    private func sweepTranslations() {
+        guard !sweptTranslations else { return }
+        sweptTranslations = true
+        let files = FileManager.default
+        try? files.removeItem(at: directory.appendingPathComponent("Translations", isDirectory: true))
+        let saved = (try? files.contentsOfDirectory(at: translationsDirectory,
+                                                    includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for url in saved {
+            let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let modified, Date().timeIntervalSince(modified) > Self.foundLifetime { try? files.removeItem(at: url) }
+        }
+    }
+    private var sweptTranslations = false
+
+    /// 翻訳は歌詞とは別のフォルダに置く（「保存した歌詞」の曲数に数えないため）
+    private var translationsDirectory: URL {
+        directory.appendingPathComponent("TranslationsByLine", isDirectory: true)
+    }
+
     private func translationURL(for key: String) -> URL {
         let hash = SHA256.hash(data: Data(key.utf8)).hexString
-        return directory.appendingPathComponent("Translations", isDirectory: true)
-            .appendingPathComponent(hash).appendingPathExtension("json")
+        return translationsDirectory.appendingPathComponent(hash).appendingPathExtension("json")
     }
 
     func remove(_ key: String) {
@@ -121,7 +149,7 @@ actor LyricsDiskCache {
                 ?? []).filter { $0.pathExtension == "json" }
         }
         let lyrics = files(in: directory)
-        let translations = files(in: directory.appendingPathComponent("Translations", isDirectory: true))
+        let translations = files(in: translationsDirectory)
         let bytes = (lyrics + translations).reduce(0) { total, url in
             total + ((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
         }

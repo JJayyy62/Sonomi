@@ -73,7 +73,13 @@ struct RootView: View {
         // つまみ（2本指の回転）で音量を変えている間は、指の下のボタンが押されないようにする
         .disabled(KnobState.shared.isTurning)
         .background(RotationGestureInstaller())
-        .task { store.start() }
+        .task {
+            #if DEBUG
+            // 歌詞の確認画面では、スピーカーで再生中の曲の歌詞に置き換わらないよう、つながない
+            if LyricsPreviewRequest.fromLaunchArguments != nil { return }
+            #endif
+            store.start()
+        }
     }
 }
 
