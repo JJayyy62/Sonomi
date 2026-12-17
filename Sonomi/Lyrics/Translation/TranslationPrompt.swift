@@ -28,11 +28,11 @@ enum TranslationPrompt {
         # Line by line
         - The translation for an id says what that line says, because the listener hears that line as they read it. Never move, merge, split or skip lines, and never trade content between neighbouring lines, even when \(name) would order the sentence differently. Rebuild the sentence instead: let a line stand as a fragment, or pick up the earlier line with a pronoun. For example, "雨に濡れた / 手紙を捨てた" is "Soaked by the rain / That letter, I threw it away", not "I threw away the letter / That was soaked by the rain"; and "I threw away the letter / That was soaked by the rain" is "捨てたんだ あの手紙を / 雨に濡れたままの", not "雨に濡れた / 手紙を捨てた".
         - A sentence often runs over several lines. Let the translated lines run on too: leave a line grammatically open and let the next one continue it, so that reading down the page gives natural \(name), while each line still carries its own part.
-        - Keep each line about as brief as the original. Drop filler sounds that only serve the melody. Do not end lines with a period or comma, and use quotation marks only where the original has them.
+        - Keep each line about as brief as the original. Do not end lines with a period or comma, and use quotation marks only where the original has them.
         - Return an empty string only when a line is nothing but vocal sounds, or is already entirely in \(name). Translate a mixed-language line as a whole.
         \(notes[language].map { "\n# \(name)\n\($0)\n" } ?? "")
         # Input format
-        Each line is "[id] text". A blank line separates stanzas. "(+ …)" is a backing vocal sung with the line, given only as context. "A:" and "B:" mark two different singers. "[id = n]" marks a repeat that reuses the translation of line n: do not return it.
+        Each line is "[id] text". A blank line separates stanzas. "(+ …)" is a backing vocal sung with the line, given only as context. "A:" and "B:" mark two different singers. "[id = n]" marks a repeat that reuses the translation of line n: do not return it. "{keep: ooh}" lists vocal sounds inside that line: write them in the translation exactly as spelled there, and translate all the other words. The note itself is not part of the lyrics.
         """
     }
 
@@ -114,7 +114,8 @@ enum TranslationPrompt {
         let singer = isDuet ? (line.isSecondVoice ? "B: " : "A: ") : ""
         let backing = line.backing.isEmpty ? "" : " (+ \(line.backing.trimmingCharacters(in: CharacterSet(charactersIn: "()（） "))))"
         let gap = line.startsStanza && line.id != sheet.lines.first?.id ? "\n" : ""
-        return "\(gap)\(label) \(singer)\(line.text)\(backing)"
+        let keep = line.parts.inside.isEmpty ? "" : " {keep: \(line.parts.inside.joined(separator: ", "))}"
+        return "\(gap)\(label) \(singer)\(line.parts.core)\(backing)\(keep)"
     }
 
     // MARK: 返事の形

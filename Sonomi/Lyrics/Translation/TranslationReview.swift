@@ -3,7 +3,7 @@ import Foundation
 /// モデルの返事を読み取り、行ごとに使えるかを確かめる。
 /// 意味の良し悪しは見ない。モデルにもう一度読ませて直させると、どの曲でも回数と待ち時間が倍になるため
 /// （意味は、訳す前の読み解きと、良いモデルを使うことで確かなものにする）。
-/// 機械的に分かる間違い（抜け、訳していない行、隣の行との混同、繰り返しの暴走）だけを見つけて、その行だけ訳し直す
+/// 機械的に分かる間違い（抜け、訳していない行、訳してしまった感嘆詞、隣の行との混同、繰り返しの暴走）だけを見つけて、その行だけ訳し直す
 enum TranslationReview {
     struct Draft: Equatable {
         /// 曲の読み解き（訳し直すときに渡す）
@@ -37,7 +37,10 @@ enum TranslationReview {
     }
 
     private static func clean(_ text: String) -> String {
-        text.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        // 歌詞に添えた注記（バックコーラスの「(+ …)」と「{keep: …}」）まで書き写してくることがあるので、取り除く
+        text.split(whereSeparator: \.isNewline).joined(separator: " ")
+            .replacing(/\s*(?:[(（]\+[^)）]*[)）]|\{keep:[^}]*\})/, with: "")
+            .trimmingCharacters(in: .whitespaces)
     }
 
     /// 訳し直す必要のある行の番号（歌詞の順）
@@ -46,17 +49,23 @@ enum TranslationReview {
         var previous: (source: String, text: String)?
         for line in sheet.linesToTranslate {
             let text = lines[line.id]
-            if isProblem(text, source: line.text, language: language) {
+            if isProblem(text, source: line.parts.core, language: language)
+                || text.map({ losesSound($0, of: line) }) ?? false {
                 result.append(line.id)
             } else if let text, let previous, !text.isEmpty, text == previous.text,
-                      words(line.text).count >= 3, words(line.text).isDisjoint(with: words(previous.source)) {
+                      words(line.parts.core).count >= 3, words(line.parts.core).isDisjoint(with: words(previous.source)) {
                 // 共通の言葉が無い行なのに、前の行と同じ訳：2 行を 1 つにまとめてしまっている
                 // （「All the time, yeah」「All the time」のように似た行なら、同じ訳でよい）
                 result.append(line.id)
             }
-            previous = text.map { (line.text, $0) }
+            previous = text.map { (line.parts.core, $0) }
         }
         return result
+    }
+
+    /// 訳はあるが、行の途中の感嘆詞が消えたり訳されたりしているか
+    static func losesSound(_ text: String, of line: LyricSheet.Line) -> Bool {
+        !text.isEmpty && !line.parts.keepsInside(text)
     }
 
     private static func isProblem(_ text: String?, source: String, language: String) -> Bool {
@@ -71,7 +80,23 @@ enum TranslationReview {
         if LyricSheet.normalized(text) == LyricSheet.normalized(source) {
             return !LyricsLanguage.isWritten(source, in: language)
         }
-        return LyricsLanguage.usesScript(of: language, text) == false
+        guard let usesScript = LyricsLanguage.usesScript(of: language, text) else { return false }
+        return !usesScript || keepsPhrase(of: source, in: text)
+    }
+
+    /// 原文のラテン文字の言葉が 3 語以上続けて残っているか（「待っていたの All this time」のような訳し残し）。
+    /// 感嘆詞は残してよいので数えない。固有名詞は残ることがあるので、2 語までは見逃す
+    private static func keepsPhrase(of source: String, in text: String) -> Bool {
+        func latinWords(_ text: String) -> [String] {
+            text.lowercased().matches(of: /[\p{Latin}'’]+/).map { String($0.output) }
+                .filter { !Interjections.isOnly($0) }
+        }
+        let kept = latinWords(text)
+        guard kept.count >= 3 else { return false }
+        let original = " " + latinWords(source).joined(separator: " ") + " "
+        return (0...(kept.count - 3)).contains {
+            original.contains(" " + kept[$0..<($0 + 3)].joined(separator: " ") + " ")
+        }
     }
 
     /// 行に出てくる言葉（同じ言葉は 1 つ）。空白で区切らない漢字・かなは 2 文字ずつに区切る
@@ -93,12 +118,14 @@ enum TranslationReview {
         return result
     }
 
-    /// 画面に出す訳だけを残す（空の行と、原文と同じ行は出さない）
-    static func displayable(_ lines: [Int: String], of sheet: LyricSheet) -> [Int: String] {
-        let sources = Dictionary(uniqueKeysWithValues: sheet.lines.map { ($0.id, LyricSheet.normalized($0.text)) })
-        return lines.filter { id, text in
-            guard let source = sources[id] else { return false }
-            return !text.isEmpty && LyricSheet.normalized(text) != source
+    /// 画面に出す訳だけを残す（空の行と、原文と同じ行は出さない）。切り離しておいた感嘆詞は、ここで付け直す
+    static func displayable(_ lines: [Int: String], of sheet: LyricSheet, to language: String) -> [Int: String] {
+        var result: [Int: String] = [:]
+        for line in sheet.lines {
+            guard let text = lines[line.id], !text.isEmpty,
+                  LyricSheet.normalized(text) != LyricSheet.normalized(line.parts.core) else { continue }
+            result[line.id] = line.parts.wrapping(text, in: language)
         }
+        return result
     }
 }

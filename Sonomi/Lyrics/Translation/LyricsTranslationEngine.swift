@@ -2,7 +2,7 @@ import Foundation
 
 /// 歌詞の翻訳エンジン。
 ///
-/// 1. `LyricSheet`：歌詞を、段落・歌い手・バックコーラス・繰り返しの分かる形にする
+/// 1. `LyricSheet`：歌詞を、段落・歌い手・バックコーラス・繰り返しの分かる形にし、「Oh」などの感嘆詞を切り離す
 /// 2. `TranslationPrompt`：1 回の依頼で、曲全体の読み解きと各行の訳を書いてもらう
 /// 3. `TranslationReview`：行ごとに確かめ、抜けや訳していない行があれば、その行だけもう一度頼む（1 回だけ）
 /// 4. 行の番号（`LyricLine.id`）ごとの訳を返す
@@ -25,9 +25,12 @@ struct LyricsTranslationEngine: Sendable {
 
     private static let maxOutputTokens = 32_768
 
+    /// 訳の組み立て方（感嘆詞の付け直しなど、頼み方以外）を変えたら上げる。以前の保存を使わないため
+    private static let format = "3"
+
     /// 保存した訳の照合に使う指紋。頼み方・言語・歌詞のどれかが変われば変わる
     static func cacheKey(for sheet: LyricSheet, to language: String) -> String {
-        [TranslationPrompt.fingerprint(for: language), language, sheet.fingerprint].joined(separator: "|")
+        [TranslationPrompt.fingerprint(for: language), format, language, sheet.fingerprint].joined(separator: "|")
     }
 
     /// 訳す。`best` のモデルの訳を待ち、どれも答えられなければ予備のモデルに頼む。
@@ -141,10 +144,14 @@ struct LyricsTranslationEngine: Sendable {
             print("[Translation] repairing", problems.map { "\($0): \(draft.lines[$0] ?? "(missing)")" })
             #endif
             let fixed = try await repair(problems, in: draft, of: sheet, instructions: instructions, with: model)
-            for id in problems { draft.lines[id] = fixed[id] }
+            for line in sheet.lines where problems.contains(line.id) {
+                // 感嘆詞が欠けただけの訳は、訳し直せなくても意味は合っているので残す
+                let usable = draft.lines[line.id].flatMap { TranslationReview.losesSound($0, of: line) ? $0 : nil }
+                draft.lines[line.id] = fixed[line.id] ?? usable
+            }
             problems = problems.filter { draft.lines[$0] == nil }
         }
-        let lines = TranslationReview.displayable(sheet.fillingRepeats(draft.lines), of: sheet)
+        let lines = TranslationReview.displayable(sheet.fillingRepeats(draft.lines), of: sheet, to: language)
         return Translation(lines: lines, model: reply.model, isBest: problems.isEmpty)
     }
 
