@@ -54,6 +54,17 @@ struct LyricsPreviewView: View {
             if UserDefaults.standard.bool(forKey: "SonomiPrintLyrics") { printLookup() }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
                               duration: request.duration)
+            // -SonomiLyricsPreviewSwitch "曲名|アーティスト|アルバム|秒数@待つ秒数"：その秒数のあとで別の曲に切り替える
+            // （曲を変えたときの翻訳の扱いを確かめるため）
+            if let value = UserDefaults.standard.string(forKey: "SonomiLyricsPreviewSwitch"),
+               let at = value.lastIndex(of: "@"), let wait = Double(value[value.index(after: at)...]) {
+                let parts = value[..<at].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
+                try? await Task.sleep(for: .seconds(wait))
+                print("[Preview] switching to \(parts[0])")
+                store.lyrics.load(title: parts[0], artist: parts.count > 1 ? parts[1] : "",
+                                  album: parts.count > 2 ? parts[2] : "",
+                                  duration: parts.count > 3 ? Double(parts[3]) ?? 0 : 0)
+            }
         }
     }
 }

@@ -20,13 +20,10 @@ struct LyricSheet: Equatable, Sendable {
         /// 前後の行まで同じ行が前にあれば、その番号。訳はその行のものを使う（サビの繰り返しなど）。
         /// 前後が違うときは、文のつながりが変わることがあるので、繰り返しとみなさない
         var repeatOf: Int?
-        /// 前後の感嘆詞を切り離したもの。`core` だけを訳す
-        let parts: Interjections.Parts
 
         init(id: Int, text: String, backing: String = "", isSecondVoice: Bool = false, startsStanza: Bool = false) {
             (self.id, self.text, self.backing) = (id, text, backing)
             (self.isSecondVoice, self.startsStanza) = (isSecondVoice, startsStanza)
-            parts = Interjections.split(text)
         }
     }
 

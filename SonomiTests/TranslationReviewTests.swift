@@ -69,9 +69,31 @@ struct TranslationReviewTests {
                                                 3: "今夜は Grey Poupon を味わう"], of: song, to: "ja") == [1])
     }
 
+    @Test func findsPartsOfMixedLinesLeftUntranslated() {
+        let song = sheet(["말해 줘 Say it back", "그 봄날이 올까, friend?", "널 사랑해 Ditto", "Walk in this 미로",
+                          "君のせいで A mi seh crazy", "I miss you so much tonight"])
+        let draft = [1: "教えて Say it back", 2: "あの春の日は来るのだろう friend", 3: "君が好き Ditto",
+                     4: "この 미로 を歩く", 5: "", 6: "今夜はすごく会いたい"]
+        #expect(TranslationReview.issues(in: draft, of: song, to: "ja") ==
+                [1: .keptForeign("Say it"), 2: .keptForeign("friend"), 4: .keptForeign("미로"), 5: .broken])
+        // 曲名の言葉、擬音、重ねた言葉は残してよい
+        let hook = LyricSheet(title: "Bling-Bang-Bang-Born", artist: "", lyrics: [
+            LyricLine(id: 1, time: 0, text: "Bling-Bang-Bang, Bling-Bang-Bang-Born"),
+            LyricLine(id: 2, time: 1, text: "今夜も三股 Bang Bang"), LyricLine(id: 3, time: 2, text: "愛馬は Green Green")])
+        #expect(TranslationReview.issues(in: [1: "Bling-Bang-Bang, Bling-Bang-Bang-Born", 2: "오늘 밤도 세 다리 Bang Bang",
+                                              3: "애마는 Green Green"], of: hook, to: "ko").isEmpty)
+        // 英語への訳では、英語の部分はそのままでよい
+        #expect(TranslationReview.issues(in: [1: "Tell me, say it back", 2: "Will that spring day come, friend?",
+                                              3: "I love you, Ditto", 4: "Walk in this maze",
+                                              5: "Because of you, a mi seh crazy", 6: ""], of: song, to: "en").isEmpty)
+        // 韓国語への訳に残ったハングル以外の部分
+        #expect(TranslationReview.issues(in: [1: "너 때문에 A mi seh crazy"], of: sheet(["君のせいで A mi seh crazy"]),
+                                         to: "ko") == [1: .keptForeign("A mi")])
+    }
+
     @Test func showsOnlyRealTranslationsOfKnownLines() {
         let song = sheet(["Baby", "Hello", "Na na"])
-        #expect(TranslationReview.displayable([1: "baby", 2: "こんにちは", 3: "", 99: "?"], of: song, to: "ja") == [2: "こんにちは"])
+        #expect(TranslationReview.displayable([1: "baby", 2: "こんにちは", 3: "", 99: "?"], of: song) == [2: "こんにちは"])
     }
 }
 
@@ -93,43 +115,15 @@ struct InterjectionsTests {
         #expect(TranslationReview.read(reply).lines == [1: "痛みは雷鳴", 2: "言った ooh", 3: "君 (僕)"])
     }
 
-    @Test func splitsWoo() {
-        #expect(Interjections.split("It, it make me feel like, woo!") == .init(core: "It, it make me feel like", tail: "woo!"))
-        #expect(Interjections.split("Du, du hast mich") == .init(core: "Du, du hast mich"))
-    }
-
-    @Test func asksToKeepSoundsInsideALine() {
+    @Test func asksTheModelToKeepInterjections() {
         let sheet = LyricSheet(title: "", artist: "", lyrics: [
-            LyricLine(id: 1, time: 0, text: "I said, ooh, I'm blinded by the lights")])
-        #expect(TranslationPrompt.translate(sheet).contains("[1] I said, ooh, I'm blinded by the lights {keep: ooh}"))
-        #expect(TranslationReview.problems(in: [1: "言ったんだ ああ 光に目がくらむ"], of: sheet, to: "ja") == [1])
-        #expect(TranslationReview.problems(in: [1: "言ったんだ Ooh 光に目がくらむ"], of: sheet, to: "ja").isEmpty)
-    }
-
-    @Test func splitsSoundsFromBothEnds() {
-        #expect(Interjections.split("Oh, oh, I miss you, yeah") == .init(lead: "Oh, oh", core: "I miss you", tail: "yeah"))
-        #expect(Interjections.split("Do you love me? Yeah!") == .init(core: "Do you love me?", tail: "Yeah!"))
-        #expect(Interjections.split("널 좋아한다고 Woah, woah, woah") == .init(core: "널 좋아한다고", tail: "Woah, woah, woah"))
-        #expect(Interjections.split("La la la I can't hear") == .init(lead: "La la la", core: "I can't hear"))
-        #expect(Interjections.split("I miss you (oh yeah)") == .init(core: "I miss you", tail: "(oh yeah)"))
-        // 冠詞や、括弧の途中では切らない
-        for text in ["La noche es larga", "So say it"] {
-            #expect(Interjections.split(text) == .init(core: text), "\(text)")
-        }
-        #expect(Interjections.split("(Oh I know)") == .init(core: "(Oh I know)", inside: ["oh"]))
-    }
-
-    @Test func putsSoundsBackAsWritten() {
-        let parts = Interjections.split("Oh, I miss you, yeah")
-        #expect(parts.wrapping("会いたい", in: "ja") == "Oh 会いたい yeah")
-        #expect(parts.wrapping("te extraño", in: "es") == "Oh, te extraño, yeah")
-    }
-
-    @Test func sheetAndDisplayKeepSounds() {
-        let sheet = LyricSheet(title: "", artist: "", lyrics: [
-            LyricLine(id: 1, time: 0, text: "Oh, yeah"), LyricLine(id: 2, time: 1, text: "Oh, I miss you")])
+            LyricLine(id: 1, time: 0, text: "Oh, yeah"), LyricLine(id: 2, time: 1, text: "It make me feel like, woo!")])
+        // 感嘆詞だけの行は渡さない。ほかの行は原文のまま渡す（感嘆詞を残すのはモデルに頼む）
         #expect(sheet.lines.map(\.id) == [2])
-        #expect(TranslationPrompt.translate(sheet).contains("[2] I miss you"))
-        #expect(TranslationReview.displayable([2: "会いたい"], of: sheet, to: "ja") == [2: "Oh 会いたい"])
+        #expect(TranslationPrompt.translate(sheet).contains("[2] It make me feel like, woo!"))
+        #expect(TranslationPrompt.instructions(for: "ja").contains("Do not translate interjections"))
+        // 訳に残った感嘆詞は、訳し残しとみなさない。そのまま表示する
+        #expect(TranslationReview.issues(in: [2: "そんな気分にさせる woo!"], of: sheet, to: "ja").isEmpty)
+        #expect(TranslationReview.displayable([2: "そんな気分にさせる woo!"], of: sheet) == [2: "そんな気分にさせる woo!"])
     }
 }

@@ -21,6 +21,10 @@ struct GeminiModel: LanguageModel {
     /// 混雑（503 など）のとき、待ってから試し直す間隔（秒）
     var retryDelays: [Double] = [1.5, 4]
     var session: URLSession = .shared
+    /// 上限に達したモデルを覚えておく場所
+    var quota: GeminiQuota = .shared
+    /// 1 分あたりの上限に当たったとき、これ以内に回復するなら待って試し直す（秒）
+    var rateLimitWait: TimeInterval = 20
 
     /// 良い訳を書くモデル。無料枠でも使えるが、1 日 20 回ずつと少ない。回数も混み具合もモデルごとなので、並べておくと長く使える。
     /// 実測（2026-12-18、無料枠）では、空いていれば 1 曲 13〜30 秒、混んでいると 1 分以上何も返らないこともある
@@ -51,18 +55,38 @@ struct GeminiModel: LanguageModel {
         }
         var thinking: Thinking? = thinking
         var delays = retryDelays[...]
+        var waitedForRate = false
         while true {
+            // 上限に達したモデルには、回復するまで頼まない（頼んでも断られるだけ）
+            if let until = quota.blockedUntil(name) {
+                let wait = until.timeIntervalSinceNow
+                guard !waitedForRate, wait <= rateLimitWait else {
+                    throw wait <= 5 * 60 ? TranslationError.rateLimited : TranslationError.quota
+                }
+                waitedForRate = true
+                try await Task.sleep(for: .seconds(max(wait, 0)))
+            }
             do {
-                return try await generate(request, model: name, thinking: thinking)
+                let reply = try await generate(request, model: name, thinking: thinking)
+                quota.learn(alias: name, model: reply.model)
+                return reply
             } catch GeminiError.thinkingUnsupported where thinking != nil {
                 thinking = nil // この深さを受け付けないモデル：モデルの既定にまかせる
+            } catch GeminiError.overLimit(let message) {
+                // 1 分あたりの上限なら、上で待って 1 回だけ試し直す。1 日の上限なら、次のモデルへ
+                let limit = quota.record(message, for: name)
+                if limit.isDaily { throw TranslationError.quota }
             } catch TranslationError.busy where !delays.isEmpty {
                 try await Task.sleep(for: .seconds(delays.removeFirst()))
             }
         }
     }
 
-    private enum GeminiError: Error { case thinkingUnsupported }
+    private enum GeminiError: Error {
+        case thinkingUnsupported
+        /// 429。返事の本文（上限の種類と、回復までの時間が入っている）
+        case overLimit(String)
+    }
 
     private func generate(_ request: ModelRequest, model: String, thinking: Thinking?) async throws -> ModelReply {
         // temperature は既定のまま（Gemini 3 以降は既定より下げると、同じ文を繰り返して終わらなくなることがある）
@@ -105,6 +129,7 @@ struct GeminiModel: LanguageModel {
                 if status == 400, thinking != nil, message.lowercased().contains("thinking") {
                     throw GeminiError.thinkingUnsupported
                 }
+                if status == 429 { throw GeminiError.overLimit(message) }
                 throw Self.error(status: status, message: message)
             }
             var answer = Answer(model: model)
@@ -115,7 +140,11 @@ struct GeminiModel: LanguageModel {
                 #if DEBUG
                 if line.contains("\"error\"") { log(String(line.prefix(400))) }
                 #endif
-                try answer.add(Data(line.dropFirst(5).utf8))
+                do {
+                    try answer.add(Data(line.dropFirst(5).utf8))
+                } catch TranslationError.quota {
+                    throw GeminiError.overLimit(String(line))
+                }
             }
             #if DEBUG
             log("→ 200 \(answer.model) \(answer.usage) \(answer.finishReason ?? "cut off")")

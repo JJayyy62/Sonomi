@@ -1,4 +1,5 @@
 import Foundation
+import os
 import Testing
 @testable import Sonomi
 
@@ -75,6 +76,20 @@ struct TranslationEngineTests {
         #expect(results[0].isBest)
         #expect(model.requests.count == 2)
         #expect(model.requests[1].input.contains("→ ???"))
+    }
+
+    @Test func doesNotAskAgainOverADroppedInterjection() async throws {
+        let sheet = LyricSheet(title: "", artist: "", lyrics: [
+            LyricLine(id: 1, time: 0, text: "I said, ooh, I'm blinded by the lights"),
+            LyricLine(id: 2, time: 3, text: "No, I can't sleep until I feel your touch")])
+        let model = FakeModel("m", [.reply(#"{"lines":[{"id":1,"text":"言った 光に目がくらむ"},{"id":2,"text":"眠れない 君に触れるまで"}]}"#)])
+        var results: [LyricsTranslationEngine.Translation] = []
+        for try await result in LyricsTranslationEngine(best: [model]).translations(of: sheet, to: "ja", patience: .seconds(30)) {
+            results.append(result)
+        }
+        #expect(results.map(\.lines) == [[1: "言った 光に目がくらむ", 2: "眠れない 君に触れるまで"]])
+        #expect(results.first?.isBest == true)
+        #expect(model.requests.count == 1)
     }
 
     @Test func keepsTheRestWhenRepairFails() async throws {
@@ -154,7 +169,25 @@ struct TranslationPromptTests {
         ])
         let input = TranslationPrompt.translate(sheet)
         #expect(input.contains("[1] A: one\n[2] B: two (+ yeah)\n\n[3] A: three"))
-        #expect(input.contains("these 3 lines: 1, 2, 3"))
+        #expect(input.contains("translate every line except"))
+    }
+
+    @Test func keepsTheRequestShort() {
+        // 繰り返しの行は本文を送らない
+        let words = ["la la love you", "hold me tight", "never let go"]
+        let sheet = LyricSheet(title: "T", artist: "A", lyrics: (0..<12).map {
+            LyricLine(id: $0, time: Double($0), text: words[$0 % 3]) })
+        let input = TranslationPrompt.translate(sheet)
+        #expect(input.contains("[4 = 1]"))
+        #expect(input.components(separatedBy: "hold me tight").count - 1 == 1)
+        // 決まりごとは短く（日本語の注意を含めて 3,000 文字まで）
+        #expect(TranslationPrompt.instructions(for: "ja").count < 3_000)
+        // 訳し直しでは、直す行の前後だけを見せる
+        let long = LyricSheet(title: "T", artist: "A", lyrics: (0..<40).map {
+            LyricLine(id: $0, time: Double($0) * 10, text: "line \($0)") })
+        let repair = TranslationPrompt.repair(long, reading: "r", translations: [:], ids: [20])
+        #expect(repair.contains("[18] line 18") && repair.contains("[22] line 22"))
+        #expect(!repair.contains("[17]") && !repair.contains("[23]") && repair.contains("→ ???"))
     }
 
     @Test func cacheKeyDependsOnLanguageLyricsAndPrompt() {
@@ -259,4 +292,73 @@ struct TranslationCacheTests {
         await cache.removeAll()
         #expect(await cache.loadTranslation("key") == nil)
     }
+}
+
+struct GeminiQuotaTests {
+    private func fresh() -> GeminiQuota {
+        let name = "quota-test-\(UUID().uuidString)"
+        return GeminiQuota(defaults: UserDefaults(suiteName: name)!)
+    }
+
+    private let daily = #"""
+    {"error": {"code": 429, "message": "Quota exceeded ... model: gemini-3.8-flash ... Please retry in 16h19m10.7s.",
+     "details": [{"violations": [{"quotaId": "GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+       "quotaDimensions": {"model": "gemini-3.8-flash", "location": "global"}, "quotaValue": "20"}]},
+      {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "58770s"}]}}
+    """#
+
+    @Test func remembersADailyLimitUntilItResets() {
+        let quota = fresh()
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let limit = quota.record(daily, for: "gemini-flash-latest", now: now)
+        #expect(limit.isDaily)
+        #expect(abs(limit.until.timeIntervalSince(now) - (16 * 3600 + 19 * 60 + 11.7)) < 1)
+        // 別名でも、実際のモデル名でも避ける
+        #expect(quota.blockedUntil("gemini-flash-latest", now: now) != nil)
+        #expect(quota.blockedUntil("gemini-3.8-flash", now: now) != nil)
+        #expect(quota.blockedUntil("gemini-3.6-flash", now: now) == nil)
+        #expect(quota.blockedUntil("gemini-flash-latest", now: limit.until.addingTimeInterval(1)) == nil)
+    }
+
+    @Test func waitsOnlyBrieflyForAPerMinuteLimit() {
+        let now = Date()
+        let limit = GeminiQuota.limit(in: #""quotaId": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier", "retryDelay": "12s""#,
+                                      now: now)
+        #expect(!limit.isDaily)
+        #expect(abs(limit.until.timeIntervalSince(now) - 13) < 0.5)
+        let unknown = GeminiQuota.limit(in: "", now: now)
+        #expect(!unknown.isDaily && abs(unknown.until.timeIntervalSince(now) - 60) < 0.5)
+    }
+
+    @Test func resetsAtMidnightPacific() {
+        // 2026-12-18 12:00 JST → 2026-12-18 17:00 JST（太平洋標準時の 0 時）
+        let noon = ISO8601DateFormatter().date(from: "2026-12-18T03:00:00Z")!
+        #expect(GeminiQuota.nextReset(after: noon) == ISO8601DateFormatter().date(from: "2026-12-18T08:00:00Z")!)
+    }
+
+    @Test func skipsAModelThatIsOutOfQuotaWithoutAsking() async throws {
+        let quota = fresh()
+        quota.record(daily, for: "gemini-flash-latest")
+        let protocolClass = CountingURLProtocol.self
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [protocolClass]
+        let model = GeminiModel(choice: .named("gemini-flash-latest"), thinking: .low, apiKey: "k",
+                                session: URLSession(configuration: configuration), quota: quota)
+        await #expect(throws: TranslationError.quota) {
+            try await model.reply(to: ModelRequest(instructions: "", input: "", output: .string(""), maxOutputTokens: 10))
+        }
+        #expect(CountingURLProtocol.requests.withLock { $0 } == 0)
+    }
+}
+
+/// 通信せずに数だけ数える
+final class CountingURLProtocol: URLProtocol {
+    static let requests = OSAllocatedUnfairLock(initialState: 0)
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.requests.withLock { $0 += 1 }
+        client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+    }
+    override func stopLoading() {}
 }

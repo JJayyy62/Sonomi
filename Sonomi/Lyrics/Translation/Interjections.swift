@@ -1,10 +1,10 @@
 import Foundation
 
-/// 「Oh」「woo」「yeah」のような感嘆詞・掛け声の扱い。訳さず、原文のつづりのまま残す。
+/// 「Oh」「woo」「yeah」のような感嘆詞・掛け声の見分け。
 ///
-/// モデルに「そのまま残して」と頼むと、軽いモデルでは外国語の行まで訳さずに残したり、逆に消したりして安定しない。
-/// そのため行の前後に付くものは先に切り離し、残りだけを訳してもらって、訳に付け直す。
-/// 行の途中のもの（`inside`）だけは切り離せないので、その行と言葉を名指しして頼み、残っているかを確かめる
+/// 行の中の感嘆詞を訳さずに残すのは、プロンプトでモデルに頼む（`TranslationPrompt`）。ここで見分けるのは、
+/// - 感嘆詞だけの行：モデルに渡さず、訳も付けない
+/// - 訳に原文のまま残った言葉のうち、感嘆詞：訳し残しとみなさない（`TranslationReview`）
 enum Interjections {
     /// 1 回だけでも感嘆詞・掛け声とみなすつづり。伸ばした書き方（ohhh, yeahhh, woooo など）も含める。
     /// ほかの言語でふつうの言葉になるもの（ha, ho, he, la, no など）は入れない
@@ -73,61 +73,5 @@ enum Interjections {
         if pieces.count >= 6, pieces.allSatisfy({ isSound($0) || isSyllable($0) || $0.wholeMatch(of: chant) != nil }),
            !pieces.allSatisfy(ambiguous.contains) { return true }
         return pieces.allSatisfy { isSound($0) || isSyllable($0) } && !pieces.allSatisfy(ambiguous.contains) && (pieces.contains(where: isSound) || pieces.count >= 3)
-    }
-
-    /// 行の前後の感嘆詞を切り離したもの
-    struct Parts: Equatable, Sendable {
-        var lead = ""
-        /// 訳す部分
-        var core: String
-        var tail = ""
-        /// `core` の途中に残っている感嘆詞（小文字）
-        var inside: [String] = []
-
-        /// 訳に感嘆詞を付け直す。読点の代わりに空白で区切る言語（日本語など）では、空白だけでつなぐ
-        func wrapping(_ translation: String, in language: String) -> String {
-            let isSpaced = ["ja", "zh-Hans", "zh-Hant", "ko", "th"].contains(language)
-            func join(_ a: String, _ b: String) -> String {
-                if a.isEmpty || b.isEmpty { return a + b }
-                let needsNoComma = a.last.map { "!?.…~)".contains($0) } ?? false || b.first == "("
-                return a + (isSpaced || needsNoComma ? " " : ", ") + b
-            }
-            return join(join(lead, translation), tail)
-        }
-
-        /// 途中の感嘆詞が、訳にも原文のつづりのまま入っているか
-        func keepsInside(_ translation: String) -> Bool {
-            let translated = translation.lowercased()
-            return inside.allSatisfy(translated.contains)
-        }
-    }
-
-    static func split(_ text: String) -> Parts {
-        let tokens = tokens(text)
-        let marks = marks(tokens)
-        /// 括弧や引用符が閉じているか（閉じていないところでは切らない）
-        func isBalanced(_ part: ArraySlice<Substring>) -> Bool {
-            let text = part.joined()
-            return text.filter { "(（[".contains($0) }.count == text.filter { ")）]".contains($0) }.count
-                && !text.contains { "\"“”「」«»".contains($0) }
-        }
-        var lead = marks.prefix { $0 }.count
-        guard lead < tokens.count else { return Parts(core: text) }
-        while lead > 0, !isBalanced(tokens[..<lead]) { lead -= 1 }
-        var tail = marks.reversed().prefix { $0 }.count
-        while tail > 0, !isBalanced(tokens[(tokens.count - tail)...]) { tail -= 1 }
-        func joined(_ part: ArraySlice<Substring>) -> String {
-            var result = part.joined(separator: " ")
-            while let last = result.last, ",、，".contains(last) { result.removeLast() }
-            return result
-        }
-        let middle = lead..<(tokens.count - tail)
-        var inside: [String] = []
-        for index in middle where marks[index] {
-            let word = tokens[index].lowercased().trimmingCharacters(in: CharacterSet.letters.inverted)
-            if !inside.contains(word) { inside.append(word) }
-        }
-        return Parts(lead: joined(tokens[..<lead]), core: joined(tokens[middle]),
-                     tail: joined(tokens[(tokens.count - tail)...]), inside: inside)
     }
 }

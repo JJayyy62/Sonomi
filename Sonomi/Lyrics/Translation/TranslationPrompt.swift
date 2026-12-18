@@ -9,44 +9,39 @@ import Foundation
 enum TranslationPrompt {
     // MARK: 決まりごと
 
+    /// 曲ごとに毎回送るので、言いたいことを保ったまま短く書く（長いと入力のトークンがかさむ）
     static func instructions(for language: String) -> String {
         let name = englishName(language)
         return """
-        You translate song lyrics into \(name) (\(language)). You are both a careful reader of the original language and a lyricist whose native language is \(name). Your translation is shown in small type under each original line while the song plays: the listener hears the original and reads your line at the same moment.
+        You translate song lyrics into \(name) (\(language)) as a native \(name) lyricist. Each translation is shown under its original line while the song plays.
 
-        # Read first
-        Read the whole song before translating any of it, then write down your reading: who is speaking and to whom, what has happened between them, how the feeling moves from the first line to the last, and how the singer talks. Note the phrases that a word-for-word translation would get wrong: idioms, slang and its abbreviations, wordplay, double meanings, irony, cultural references, recurring images, and words whose sense only becomes clear later in the song. Work only from the lyrics you are given. The title and artist are background and may be inaccurate.
+        First write your reading of the whole song: who speaks to whom, what happened, how the feeling moves, how the singer talks, and the phrases a literal translation would get wrong (idioms, slang, wordplay, irony, cultural references). Use only the lyrics; the title and artist may be wrong.
 
-        # Translate
-        - Say what the line says. Everything in the line is in your translation, and nothing else is: no added feelings, reasons, intensifiers, images or explanations. What the singer leaves unsaid stays unsaid.
-        - Carry the feeling at the same strength, neither harsher nor softer. Understatement stays understated, bluntness stays blunt, and crude, playful, sarcastic or tender lines stay that way.
-        - Make it read as if it had been written in \(name). When the literal wording sounds translated, ask what a native songwriter would write to mean the same thing. If fidelity and smoothness pull apart, keep the meaning and look for another natural wording.
-        - Translate idioms and slang by what they mean here. Keep metaphors and images as images. Recreate wordplay when \(name) allows it without changing the meaning; otherwise keep the sense that matters most to the song.
-        - Where the original is open (who is meant, their gender, literal or figurative, past or present), stay just as open instead of choosing for the listener.
-        - Keep one voice. Use the pronouns, forms of address and speech level you settled on for each singer, and change them only where the song itself shifts. Render recurring lines and key words the same way each time.
-
-        # Line by line
-        - The translation for an id says what that line says, because the listener hears that line as they read it. Never move, merge, split or skip lines, and never trade content between neighbouring lines, even when \(name) would order the sentence differently. Rebuild the sentence instead: let a line stand as a fragment, or pick up the earlier line with a pronoun. For example, "雨に濡れた / 手紙を捨てた" is "Soaked by the rain / That letter, I threw it away", not "I threw away the letter / That was soaked by the rain"; and "I threw away the letter / That was soaked by the rain" is "捨てたんだ あの手紙を / 雨に濡れたままの", not "雨に濡れた / 手紙を捨てた".
-        - A sentence often runs over several lines. Let the translated lines run on too: leave a line grammatically open and let the next one continue it, so that reading down the page gives natural \(name), while each line still carries its own part.
-        - Keep each line about as brief as the original. Do not end lines with a period or comma, and use quotation marks only where the original has them.
-        - Return an empty string only when a line is nothing but vocal sounds, or is already entirely in \(name). Translate a mixed-language line as a whole.
-        \(notes[language].map { "\n# \(name)\n\($0)\n" } ?? "")
-        # Input format
-        Each line is "[id] text". A blank line separates stanzas. "(+ …)" is a backing vocal sung with the line, given only as context. "A:" and "B:" mark two different singers. "[id = n]" marks a repeat that reuses the translation of line n: do not return it. "{keep: ooh}" lists vocal sounds inside that line: write them in the translation exactly as spelled there, and translate all the other words. The note itself is not part of the lyrics.
+        Rules:
+        - Say exactly what the line says. Add nothing (no feelings, reasons or explanations), drop nothing, keep the strength of feeling, and leave open what the original leaves open.
+        - Write what a native \(name) songwriter would write. If natural and faithful conflict, keep the meaning and find other natural wording. Idioms and slang by meaning; images stay images.
+        - One voice: keep the pronouns, address and speech level you chose. Translate repeated lines and key words the same way.
+        - Each id's translation carries only that line's content. Never move, merge or split content across lines, even when \(name) word order differs: use fragments ("雨に濡れた / 手紙を捨てた" → "Soaked by the rain / That letter, I threw it away"). A line may stay grammatically open so reading down flows.
+        - About as short as the original. No final period or comma; quotation marks only where the original has them.
+        - Translate every line, and every part of a line, that is not in \(name): English lines and phrases in a Korean or Japanese song too ("기다렸어 All this time" becomes one \(name) line meaning "I waited all this time"). Keep only names, the song title and sound words such as "Bling-Bang".
+        - Do not translate interjections and vocal sounds (oh, ooh, ah, yeah, hey, whoa, woo, la la…): keep them as spelled, in place. Do not drop or transliterate them.
+        - Return an empty string only for a line that is only vocal sounds or already entirely in \(name).
+        \(notes[language].map { "\n\(name):\n\($0)\n" } ?? "")
+        Input: "[id] text". A blank line starts a stanza. "(+ …)" is a backing vocal, context only. "A:"/"B:" are two singers. "[id = n]" repeats line n: do not return it.
         """
     }
 
     /// 言語ごとの注意（その言語への訳で、直訳らしさや不統一が出やすいところ）
     static let notes: [String: String] = [
         "ja": """
-        - Leave out pronouns wherever Japanese would. When one is needed, pick the first and second person that suit this singer (僕, 俺, 私, あたし; 君, あなた, お前…) and keep to them. Do not scatter あなた, 彼 or 彼女 where the English only needs them for grammar.
-        - Use plain speech unless the singer is clearly being polite, and let the feeling show in the sentence endings. Avoid stock gendered endings (〜わ, 〜だわ, 〜のよ, 〜だぜ) unless the way the singer talks, not just their gender, calls for them.
-        - Separate phrases inside a line with a single space, as Japanese lyrics and subtitles do, not with 、 or 。
-        - Avoid translationese such as 〜することができる, 〜ということ, 〜によって and stacked の. Use katakana only for words Japanese people actually say.
+        - Omit pronouns where Japanese would; keep one first and second person that suit the singer (僕/俺/私/あたし, 君/あなた/お前). No needless あなた/彼/彼女.
+        - Plain speech; feeling in sentence endings. Avoid stock gendered endings (〜わ, 〜のよ, 〜だぜ) unless the singer's manner calls for them.
+        - Separate phrases with a space, not 、 or 。
+        - No translationese (〜することができる, 〜ということ, stacked の); katakana only for words Japanese people say.
         """,
         "ko": """
-        - Choose 반말 or 존댓말 from the relationship in the song and keep it. Leave out pronouns where Korean would, and avoid 당신, 그녀 and 그 where 너, a name or nothing is natural.
-        - Avoid translationese such as ~에 의해, ~하는 것, 가지고 있다 and needless plural 들.
+        - Pick 반말 or 존댓말 from the relationship and keep it. Omit pronouns where Korean would; avoid 당신/그녀/그 where 너, a name or nothing fits.
+        - No translationese (~에 의해, ~하는 것, 가지고 있다, needless 들).
         """,
         "zh-Hans": """
         - Write Simplified Chinese as used in Mandarin song lyrics. Avoid strings of 的, 被 passives and unnecessary 你/我/他 carried over from the original.
@@ -55,7 +50,7 @@ enum TranslationPrompt {
         - Write Traditional Chinese with Taiwan usage. Avoid strings of 的, 被 passives and unnecessary 你/我/他 carried over from the original.
         """,
         "en": """
-        - Use contractions and everyday phrasing. English needs subjects that other languages omit: take them from your reading of the song, and where the original is truly open prefer wording that does not force a choice.
+        - Contractions and everyday phrasing. Take omitted subjects from your reading; where the original is open, avoid forcing a choice.
         """,
         "es": "- Use tú unless the song is formal, drop subject pronouns, and avoid forcing the singer's or listener's gender when the song does not reveal it.",
         "fr": "- Settle on tu or vous and keep it, use spoken French where the song is spoken in tone, and avoid forcing a gender the song does not reveal.",
@@ -76,29 +71,39 @@ enum TranslationPrompt {
 
         \(sheet.lines.map { render($0, in: sheet) }.joined(separator: "\n"))
 
-        Write your reading, then translate these \(sheet.linesToTranslate.count) lines: \(idList(sheet.linesToTranslate.map(\.id)))
+        Write your reading, then translate every line except the "[id = n]" repeats.
         """
     }
 
-    /// 訳し直しの依頼。ほかの行の訳と揃うよう、曲全体とこれまでの訳を一緒に見せる
-    static func repair(_ sheet: LyricSheet, reading: String, translations: [Int: String], ids: [Int]) -> String {
+    /// 訳し直しの依頼。曲の読み解きと、直す行の前後 2 行（とその訳）だけを見せる（曲全体を送り直すと入力がかさむ）。
+    /// `hints`：前回、訳さずに残した部分（行の番号 → その部分）
+    static func repair(_ sheet: LyricSheet, reading: String, translations: [Int: String], ids: [Int],
+                       hints: [Int: String] = [:]) -> String {
         let missing = Set(ids)
-        let lines = sheet.lines.map { line -> String in
-            let rendered = render(line, in: sheet)
-            if missing.contains(line.id) { return rendered + "\n    → ???" }
-            guard let done = translations[line.id], !done.isEmpty, line.repeatOf == nil else { return rendered }
-            return rendered + "\n    → \(done)"
+        let shown = Set(sheet.lines.indices.filter { missing.contains(sheet.lines[$0].id) }
+            .flatMap { max($0 - 2, 0)...min($0 + 2, sheet.lines.count - 1) })
+        var lines: [String] = []
+        for index in sheet.lines.indices where shown.contains(index) {
+            if index > 0, !shown.contains(index - 1) { lines.append("…") }
+            let line = sheet.lines[index]
+            let rendered = render(line, in: sheet).trimmingCharacters(in: .newlines)
+            if missing.contains(line.id) {
+                let hint = hints[line.id].map { " (\"\($0)\" was left untranslated)" } ?? ""
+                lines.append(rendered + "\n    → ???" + hint)
+            } else if let done = translations[line.id], !done.isEmpty, line.repeatOf == nil {
+                lines.append(rendered + "\n    → \(done)")
+            } else {
+                lines.append(rendered)
+            }
         }
         return """
         \(header(sheet))
 
         Reading of the song: \(reading)
 
-        Most of this song is already translated (shown after "→"). The lines marked "???" came back missing, untranslated or misaligned.
+        Excerpts, with translations after "→". Translate the lines marked "???" so they fit around them: \(idList(ids))
 
         \(lines.joined(separator: "\n"))
-
-        Translate only these lines, so that they fit with the translations around them: \(idList(ids))
         """
     }
 
@@ -110,31 +115,35 @@ enum TranslationPrompt {
 
     private static func render(_ line: LyricSheet.Line, in sheet: LyricSheet) -> String {
         let isDuet = sheet.lines.contains(where: \.isSecondVoice)
-        let label = line.repeatOf.map { "[\(line.id) = \($0)]" } ?? "[\(line.id)]"
+        // 繰り返しの行は、本文を送らない（同じ行の訳を使うので、どこで繰り返すかだけ分かればよい）
+        if let first = line.repeatOf {
+            let gap = line.startsStanza && line.id != sheet.lines.first?.id ? "\n" : ""
+            return "\(gap)[\(line.id) = \(first)]"
+        }
+        let label = "[\(line.id)]"
         let singer = isDuet ? (line.isSecondVoice ? "B: " : "A: ") : ""
         let backing = line.backing.isEmpty ? "" : " (+ \(line.backing.trimmingCharacters(in: CharacterSet(charactersIn: "()（） "))))"
         let gap = line.startsStanza && line.id != sheet.lines.first?.id ? "\n" : ""
-        let keep = line.parts.inside.isEmpty ? "" : " {keep: \(line.parts.inside.joined(separator: ", "))}"
-        return "\(gap)\(label) \(singer)\(line.parts.core)\(backing)\(keep)"
+        return "\(gap)\(label) \(singer)\(line.text)\(backing)"
     }
 
     // MARK: 返事の形
 
     private static let lines = ModelRequest.OutputShape.array(
-        .object([.init(name: "id", shape: .integer("The id of the original line")),
-                 .init(name: "text", shape: .string("The translation of that line"))], "One line"),
-        "One entry per requested line, in order")
+        .object([.init(name: "id", shape: .integer("Line id")),
+                 .init(name: "text", shape: .string("Translation"))], "Line"),
+        "One per line, in order")
 
     static let translation = ModelRequest.OutputShape.object([
         .init(name: "reading", shape: .object([
-            .init(name: "story", shape: .string("Who speaks to whom, the situation, and how the feeling moves. 2-3 sentences")),
-            .init(name: "voice", shape: .string("How the singer talks, and the pronouns, forms of address and speech level to use in the translation. 1-2 sentences")),
+            .init(name: "story", shape: .string("Who speaks to whom, situation, emotional arc. 2-3 sentences")),
+            .init(name: "voice", shape: .string("Singer's tone; pronouns and speech level to use. 1-2 sentences")),
             .init(name: "phrases", shape: .array(
-                .string("original phrase = what it means here"),
-                "Only phrases a word-for-word translation would get wrong. At most 12")),
-        ], "Your reading of the whole song")),
+                .string("phrase = meaning here"),
+                "Phrases a literal translation would get wrong. Max 12")),
+        ], "Reading of the song")),
         .init(name: "lines", shape: lines),
-    ], "The reading and the translation")
+    ], "Reading and translation")
 
     static let repaired = ModelRequest.OutputShape.object([.init(name: "lines", shape: lines)], "The translation")
 

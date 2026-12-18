@@ -38,7 +38,10 @@ protocol LanguageModel: Sendable {
 
 enum TranslationError: LocalizedError, Equatable {
     case invalidKey
+    /// 1 日の上限に達した
     case quota
+    /// 短い間に頼みすぎた（1 分あたりの上限）。少し待てば通る
+    case rateLimited
     case busy
     case timedOut
     /// モデルが廃止された、またはこのキーでは使えない
@@ -52,7 +55,9 @@ enum TranslationError: LocalizedError, Equatable {
     var errorDescription: String? {
         switch self {
         case .invalidKey: "Gemini の API キーが正しくありません"
-        case .quota: "Gemini の利用回数の上限に達しました。しばらくしてからお試しください"
+        case .quota:
+            "Gemini の無料枠の 1 日の上限に達しました。\(GeminiQuota.nextReset(after: Date()).formatted(date: .omitted, time: .shortened)) ごろに回復します"
+        case .rateLimited: "Gemini への依頼が続きすぎました。少し待ってからもう一度試します"
         case .timedOut: "Gemini の返事が遅すぎました。歌詞を開き直すともう一度試します"
         case .busy: "Gemini が混み合っています。歌詞を開き直すともう一度試します"
         case .modelUnavailable: "使える Gemini のモデルが見つかりませんでした。API キーを確認してください"
@@ -64,7 +69,7 @@ enum TranslationError: LocalizedError, Equatable {
     }
 
     /// 少し待てば通りそうか
-    var isTemporary: Bool { self == .busy || self == .timedOut }
+    var isTemporary: Bool { self == .busy || self == .timedOut || self == .rateLimited }
 
     /// 別のモデルなら答えられるかもしれないか（キーの誤りや通信の問題は、モデルを替えても変わらない）
     var isWorthAnotherModel: Bool {

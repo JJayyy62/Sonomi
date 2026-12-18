@@ -2,7 +2,7 @@ import Foundation
 
 /// 歌詞の翻訳エンジン。
 ///
-/// 1. `LyricSheet`：歌詞を、段落・歌い手・バックコーラス・繰り返しの分かる形にし、「Oh」などの感嘆詞を切り離す
+/// 1. `LyricSheet`：歌詞を、段落・歌い手・バックコーラス・繰り返しの分かる形にし（感嘆詞だけの行は訳さない）
 /// 2. `TranslationPrompt`：1 回の依頼で、曲全体の読み解きと各行の訳を書いてもらう
 /// 3. `TranslationReview`：行ごとに確かめ、抜けや訳していない行があれば、その行だけもう一度頼む（1 回だけ）
 /// 4. 行の番号（`LyricLine.id`）ごとの訳を返す
@@ -26,7 +26,7 @@ struct LyricsTranslationEngine: Sendable {
     private static let maxOutputTokens = 32_768
 
     /// 訳の組み立て方（感嘆詞の付け直しなど、頼み方以外）を変えたら上げる。以前の保存を使わないため
-    private static let format = "3"
+    private static let format = "4"
 
     /// 保存した訳の照合に使う指紋。頼み方・言語・歌詞のどれかが変われば変わる
     static func cacheKey(for sheet: LyricSheet, to language: String) -> String {
@@ -135,34 +135,45 @@ struct LyricsTranslationEngine: Sendable {
         print("[Translation] reading:", reply.text.prefix { $0 != "[" })
         #endif
         var draft = TranslationReview.read(reply.text)
-        var problems = TranslationReview.problems(in: draft.lines, of: sheet, to: language)
-        // 半分以上使えないなら、直すより別のモデルに頼む
-        guard problems.count * 2 <= sheet.linesToTranslate.count else { throw TranslationError.badResponse }
+        let issues = TranslationReview.issues(in: draft.lines, of: sheet, to: language)
+        var problems = sheet.linesToTranslate.map(\.id).filter { issues[$0] != nil }
+        // 半分以上使えないなら、直すより別のモデルに頼む（訳し残しなど、表示はできる行は数えない）
+        guard problems.filter({ issues[$0]?.isUsable != true }).count * 2 <= sheet.linesToTranslate.count else {
+            #if DEBUG
+            print("[Translation] too many problems", problems.map { "\($0): \(issues[$0]!) \(draft.lines[$0] ?? "(missing)")" })
+            #endif
+            throw TranslationError.badResponse
+        }
 
         if !problems.isEmpty {
             #if DEBUG
             print("[Translation] repairing", problems.map { "\($0): \(draft.lines[$0] ?? "(missing)")" })
             #endif
-            let fixed = try await repair(problems, in: draft, of: sheet, instructions: instructions, with: model)
-            for line in sheet.lines where problems.contains(line.id) {
-                // 感嘆詞が欠けただけの訳は、訳し直せなくても意味は合っているので残す
-                let usable = draft.lines[line.id].flatMap { TranslationReview.losesSound($0, of: line) ? $0 : nil }
-                draft.lines[line.id] = fixed[line.id] ?? usable
+            let fixed = try await repair(problems, issues: issues, in: draft, of: sheet,
+                                         instructions: instructions, with: model)
+            for id in problems {
+                // 一部を訳し残した訳は、訳し直せなくても、ほかの部分の意味は合っているので残す
+                let usable = issues[id]?.isUsable == true ? draft.lines[id] : nil
+                draft.lines[id] = fixed[id] ?? usable
             }
             problems = problems.filter { draft.lines[$0] == nil }
         }
-        let lines = TranslationReview.displayable(sheet.fillingRepeats(draft.lines), of: sheet, to: language)
+        let lines = TranslationReview.displayable(sheet.fillingRepeats(draft.lines), of: sheet)
         return Translation(lines: lines, model: reply.model, isBest: problems.isEmpty)
     }
 
     /// 問題のあった行だけを訳し直す。失敗しても、ほかの行の訳は使えるので続ける
-    private func repair(_ ids: [Int], in draft: TranslationReview.Draft, of sheet: LyricSheet, instructions: String,
+    private func repair(_ ids: [Int], issues: [Int: TranslationReview.Issue], in draft: TranslationReview.Draft,
+                        of sheet: LyricSheet, instructions: String,
                         with model: any LanguageModel) async throws -> [Int: String] {
         let kept = draft.lines.filter { !ids.contains($0.key) }
         do {
             let reply = try await model.reply(to: ModelRequest(
                 instructions: instructions,
-                input: TranslationPrompt.repair(sheet, reading: draft.reading, translations: kept, ids: ids),
+                input: TranslationPrompt.repair(sheet, reading: draft.reading, translations: kept, ids: ids,
+                                                hints: issues.compactMapValues {
+                                                    if case .keptForeign(let part) = $0 { part } else { nil }
+                                                }),
                 output: TranslationPrompt.repaired, maxOutputTokens: Self.maxOutputTokens))
             return TranslationReview.read(reply.text).lines
         } catch let error as TranslationError {
@@ -175,7 +186,7 @@ struct LyricsTranslationEngine: Sendable {
 
     /// どのモデルも答えられなかったとき、利用者に伝える理由（早く直るものを優先する）
     static func summary(of failures: [TranslationError]) -> TranslationError {
-        let order: [TranslationError] = [.busy, .timedOut, .quota, .declined, .badResponse]
+        let order: [TranslationError] = [.busy, .timedOut, .rateLimited, .quota, .declined, .badResponse]
         return order.first(where: failures.contains) ?? failures.last ?? .modelUnavailable
     }
 }
