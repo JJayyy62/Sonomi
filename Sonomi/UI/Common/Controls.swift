@@ -416,7 +416,7 @@ final class MarqueeGroup {
     /// 収まらない MarqueeText ごとの、一周にかかる時間
     private var durations: [UUID: Double] = [:]
 
-    init(pause: Double = 3) { self.pause = pause }
+    init(pause: Double = 5) { self.pause = pause }
 
     /// 顔ぶれと一周の時間。これが変わったら最初（止まった状態）から回し直す
     var signature: String {
@@ -452,7 +452,7 @@ final class MarqueeGroup {
 
 extension View {
     /// 中の MarqueeText をそろえて流す（曲名とアーティスト名の開始を合わせる）
-    func marqueeGroup(pause: Double = 3) -> some View {
+    func marqueeGroup(pause: Double = 5) -> some View {
         modifier(MarqueeGroupModifier(group: MarqueeGroup(pause: pause)))
     }
 }
