@@ -113,7 +113,7 @@ private struct OtherGroupRow: View {
     }
 }
 
-/// グループの再生状態と再生中の曲（「▶ 曲名 — アーティスト」）
+/// グループの再生状態と再生中の曲（「⏸ 曲名 — アーティスト」）
 private struct GroupPlaybackLine: View {
     let playback: SonosStore.GroupPlayback?
 
@@ -142,10 +142,11 @@ private struct GroupPlaybackLine: View {
         }
     }
 
+    /// 再生ボタンと同じ見せ方にする（再生中は一時停止の記号、一時停止中は再生の記号）
     private func symbol(_ state: TransportState?) -> String? {
         switch state {
-        case .playing, .transitioning: return "play.fill"
-        case .paused: return "pause.fill"
+        case .playing, .transitioning: return "pause.fill"
+        case .paused: return "play.fill"
         case .stopped, .noMedia: return "stop.fill"
         case nil: return nil
         }
