@@ -165,6 +165,22 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// ロック画面のボタンで音量を変えたときに、つまみの表示を少しの間だけ出す
+    func flashVolume(_ volume: Int, roomName: String) {
+        guard !engaged else { return }
+        hideTask?.cancel()
+        hud.roomName = roomName
+        if hud.volume != volume { hud.volume = volume }
+        // ボタンでは一度に変わるので、輪は少しだけ動きを付けて回す
+        withAnimation(hud.visible ? .snappy(duration: 0.15) : nil) { hud.dial = Double(volume) }
+        hud.visible = true
+        hideTask = Task { [hud] in
+            try? await Task.sleep(for: .seconds(1.2))
+            guard !Task.isCancelled else { return }
+            hud.visible = false
+        }
+    }
+
     /// 回転を検出するまではほかの操作と同時に認識させる（1本指のスクロールやタップを邪魔しない）。
     /// 検出したあとは suspendOtherGestures でほかを止める
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,

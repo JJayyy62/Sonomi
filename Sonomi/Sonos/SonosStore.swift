@@ -176,6 +176,12 @@ final class SonosStore {
     @ObservationIgnored private let discovery = SonosDiscovery()
     @ObservationIgnored private var pollTask: Task<Void, Never>?
     @ObservationIgnored private var started = false
+    /// アプリが閉じている間、問い合わせを止めている
+    @ObservationIgnored private var suspended = false
+    /// アプリが裏にいる（ロック画面の表示のために動き続けている）。この間は歌詞を探さない
+    @ObservationIgnored private(set) var isInBackground = false
+    /// 裏にいる間に曲が変わり、歌詞を探すのを後回しにした
+    @ObservationIgnored private var lyricsDeferred = false
     @ObservationIgnored private var failureCount = 0
     @ObservationIgnored private var seekLockUntil = Date.distantPast
     @ObservationIgnored private var stateLockUntil = Date.distantPast
@@ -226,19 +232,47 @@ final class SonosStore {
     }
 
     func resume() {
-        guard started else { return }
+        guard started, suspended else { return }
+        suspended = false
         discovery.start()
         startPolling()
         connectLive()
     }
 
     func suspend() {
+        guard started, !suspended else { return }
+        suspended = true
         pollTask?.cancel()
         pollTask = nil
         discovery.stop()
         liveConnectTask?.cancel()
         liveConnectTask = nil
         live.disconnect()
+    }
+
+    /// アプリが裏に回った。ロック画面の表示のために動き続けるときも、歌詞と翻訳は前に出てくるまで探さない
+    /// （見ない曲のために Gemini の回数を使わないように）
+    func enterBackground() {
+        isInBackground = true
+    }
+
+    func enterForeground() {
+        isInBackground = false
+        resume()
+        if lyricsDeferred {
+            lyricsDeferred = false
+            if let track { loadLyrics(for: track) }
+        }
+    }
+
+    /// ロック画面のボタンで操作する前に呼ぶ。アプリが止まっていた・裏で起動されたばかりのときは、つなぎ直す
+    func prepareForRemoteCommand() async {
+        if !started {
+            start()
+        } else {
+            resume()
+        }
+        if selectedGroup == nil { await refreshTopology() }
     }
 
     func rediscover() {
@@ -287,6 +321,11 @@ final class SonosStore {
                 try? await Task.sleep(for: .seconds(self.nextPollDelay()))
             }
         }
+    }
+
+    /// 今の再生状態と曲をすぐ読み直す（ロック画面のボタンで裏で起こされたときに使う）
+    func refreshNow() async {
+        await pollImmediately()
     }
 
     private func pollImmediately() async {
@@ -484,6 +523,8 @@ final class SonosStore {
     private func nextPollDelay() -> Double {
         // WebSocket からはミリ秒単位の位置が届き、変化も通知で届くので、秒の切り替わりを狙う必要はない
         if live.isConnected { return Self.livePollInterval }
+        // 裏にいる間は秒未満の位置はいらない（ロック画面の表示は 1.5 秒以内のずれなら書き換えない）
+        if isInBackground { return 3 }
         guard transportState == .playing, Date() >= seekLockUntil, let range = phaseRange,
               range.upperBound - range.lowerBound > 0.04 else { return 1 }
         let phase = (range.lowerBound + range.upperBound) / 2
@@ -505,6 +546,18 @@ final class SonosStore {
             lyrics.clear()
             return
         }
+        if isInBackground {
+            lyricsDeferred = true
+        } else {
+            loadLyrics(for: track)
+        }
+        learnAccounts(from: [track.uri, track.rawMetadata])
+        checkQualityAtStart(track, group: group)
+        localizeNames(track)
+        loadCatalogDetails(track)
+    }
+
+    private func loadLyrics(for track: TrackInfo) {
         switch track.kind {
         case .track, .radio:
             // 歌詞は日本語表記でも探す（`TrackNameLocalizer.alternateNames`）。照合はカタログの曲 ID で行う
@@ -514,10 +567,6 @@ final class SonosStore {
         case .tv, .lineIn:
             lyrics.clear()
         }
-        learnAccounts(from: [track.uri, track.rawMetadata])
-        checkQualityAtStart(track, group: group)
-        localizeNames(track)
-        loadCatalogDetails(track)
     }
 
     @ObservationIgnored private var lyricsPrefetchTask: Task<Void, Never>?
@@ -534,7 +583,7 @@ final class SonosStore {
         let identity = track.identity
         lyricsPrefetchTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.lyricsPrefetchDelay))
-            guard let self, !Task.isCancelled, self.track?.identity == identity else { return }
+            guard let self, !Task.isCancelled, self.track?.identity == identity, !self.isInBackground else { return }
             if let next = self.liveNextTrack {
                 self.lyrics.prefetch(title: next.name, artist: next.artist ?? "", album: next.album ?? "",
                                      duration: Double(next.durationMillis ?? 0) / 1000,
@@ -680,13 +729,24 @@ final class SonosStore {
         }
     }
 
-    func select(group: SonosGroup) {
-        guard group.coordinator.uuid != selectedGroup?.coordinator.uuid else { return }
+    /// 操作するルーム（グループ）を選ぶ。返す Task は、新しいルームの再生状態を読み終えたら終わる
+    @discardableResult
+    func select(group: SonosGroup) -> Task<Void, Never>? {
+        guard group.coordinator.uuid != selectedGroup?.coordinator.uuid else { return nil }
         selectedCoordinatorID = group.coordinator.uuid
         UserDefaults.standard.set(group.coordinator.uuid, forKey: Keys.selected)
         resetPlaybackState()
         connectLive()
-        Task { await pollImmediately() }
+        return Task { await pollImmediately() }
+    }
+
+    /// 名前の順で次のルーム（グループ）に切り替える（最後のルームの次は最初に戻る）。ロック画面のボタン用
+    @discardableResult
+    func selectNextGroup() -> Task<Void, Never>? {
+        let ordered = groups.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        guard ordered.count > 1, let current = selectedGroup,
+              let index = ordered.firstIndex(where: { $0.id == current.id }) else { return nil }
+        return select(group: ordered[(index + 1) % ordered.count])
     }
 
     private func resetPlaybackState() {
@@ -733,12 +793,14 @@ final class SonosStore {
 
     // MARK: - Transport commands
 
-    private func run(_ operation: @escaping @MainActor (SOAPClient) async throws -> Void) {
+    /// Sonos に操作を送る。終わるまで待ちたいとき（ロック画面のボタン）は、返る Task を待つ
+    @discardableResult
+    private func run(_ operation: @escaping @MainActor (SOAPClient) async throws -> Void) -> Task<Void, Never>? {
         guard let client = coordinatorClient else {
             show(SonosError.noGroup)
-            return
+            return nil
         }
-        Task {
+        return Task {
             do {
                 try await operation(client)
             } catch {
@@ -751,13 +813,14 @@ final class SonosStore {
         }
     }
 
-    func togglePlayPause() {
+    @discardableResult
+    func togglePlayPause() -> Task<Void, Never>? {
         let wasPlaying = isPlaying
         positionSeconds = position()
         positionDate = Date()
         transportState = wasPlaying ? .paused : .playing
         stateLockUntil = Date().addingTimeInterval(1.5)
-        run { client in
+        return run { client in
             if wasPlaying {
                 do {
                     try await client.pause()
@@ -770,15 +833,17 @@ final class SonosStore {
         }
     }
 
-    func next() {
+    @discardableResult
+    func next() -> Task<Void, Never>? {
         run { try await $0.next() }
     }
 
-    func previous() {
+    @discardableResult
+    func previous() -> Task<Void, Never>? {
         if duration > 0, position() > 3 {
-            seek(to: 0)
+            return seek(to: 0)
         } else {
-            run { try await $0.previous() }
+            return run { try await $0.previous() }
         }
     }
 
@@ -787,8 +852,9 @@ final class SonosStore {
         run { try await $0.previous() }
     }
 
-    func seek(to seconds: Double) {
-        guard duration > 0 else { return }
+    @discardableResult
+    func seek(to seconds: Double) -> Task<Void, Never>? {
+        guard duration > 0 else { return nil }
         // Sonos へは秒単位でしか送れない（秒未満は切り捨てられる）ので、表示もその位置から進める
         let target = max(0, min(seconds, duration - 0.5)).rounded(.down)
         positionSeconds = target
@@ -797,7 +863,7 @@ final class SonosStore {
         let now = positionDate.timeIntervalSinceReferenceDate
         phaseRange = (target - now - 0.2)...(target - now + 0.05)
         seekLockUntil = Date().addingTimeInterval(2)
-        run { try await $0.seek(to: target) }
+        return run { try await $0.seek(to: target) }
     }
 
     // MARK: - Shuffle
@@ -962,6 +1028,19 @@ final class SonosStore {
         }
         memberSenders[speaker.uuid] = sender
         sender.submit(volume)
+    }
+
+    /// グループの音量とミュートをスピーカーから読み直す。読めなければ false。
+    /// ロック画面のボタンで裏で起動された直後は、まだ音量を読んでおらず 0 のままなので、変える前に呼ぶ
+    func refreshGroupVolume() async -> Bool {
+        guard let group = selectedGroup else { return false }
+        let client = SOAPClient(host: group.coordinator.host)
+        async let volumeRequest = try? client.groupVolume()
+        async let muteRequest = try? client.groupMute()
+        guard let volume = await volumeRequest, group.id == selectedGroup?.id else { return false }
+        if volume != groupVolume { groupVolume = volume }
+        if let muted = await muteRequest, muted != groupMuted { groupMuted = muted }
+        return true
     }
 
     func refreshMemberVolumes() async {

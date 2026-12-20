@@ -8,6 +8,7 @@ struct SettingsView: View {
 
     @AppStorage(RotationVolumeController.enabledKey) private var rotationEnabled = true
     @AppStorage(RotationVolumeController.sensitivityKey) private var degreesPerStep = RotationVolumeController.standardDegreesPerStep
+    @AppStorage(LockScreenPlayback.liveActivityKey) private var lockScreenEnabled = true
     @Environment(SpotifyService.self) private var spotify
     @State private var manualHost = ""
     @State private var showLink = false
@@ -79,6 +80,15 @@ struct SettingsView: View {
                 } footer: {
                     Text("画面のどこでも、2本指でつまみを回すように時計回りにひねると音量が上がり、反時計回りで下がります。")
                 }
+
+                Section {
+                    Toggle("ロック画面に再生中の曲を表示", isOn: $lockScreenEnabled)
+                } header: {
+                    Text("ロック画面")
+                } footer: {
+                    Text("ロック画面とダイナミックアイランドに再生中の曲と操作ボタン（曲の送り・再生／一時停止・音量・ルームの切り替え）を表示します。表示が新しくなるのは、アプリを開いているときと、ロック画面のボタンを押したときです。アプリを閉じている間に曲が変わったときは、前の曲が終わる頃に表示が薄くなります。ジャケット画像を押すと、表示を新しくできます。")
+                }
+                .onChange(of: lockScreenEnabled) { LockScreenPlayback.shared.settingsChanged() }
 
                 Section {
                     Toggle("クロスフェード", isOn: Binding(get: { store.crossfade }, set: { store.setCrossfade($0) }))

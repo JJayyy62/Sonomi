@@ -70,6 +70,10 @@ struct RootView: View {
         }
         #endif
         .sonosToast()
+        // ロック画面・ダイナミックアイランドの表示をタップして開かれたら、再生画面を出す
+        .onOpenURL { url in
+            if url == NowPlayingLink.url { showNowPlaying = true }
+        }
         // つまみ（2本指の回転）で音量を変えている間は、指の下のボタンが押されないようにする
         .disabled(KnobState.shared.isTurning)
         .background(RotationGestureInstaller())

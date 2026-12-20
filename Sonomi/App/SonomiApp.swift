@@ -10,6 +10,8 @@ struct SonomiApp: App {
     init() {
         Self.styleNavigationBar()
         LyricsService.removeLegacySourceSettings()
+        // ロック画面のボタンでアプリが裏で起動されたときにも受け取れるよう、起動してすぐ用意する
+        LockScreenPlayback.shared.start()
     }
 
     var body: some Scene {
@@ -22,11 +24,8 @@ struct SonomiApp: App {
                 .preferredColorScheme(.dark)
         }
         .onChange(of: scenePhase) { _, phase in
-            switch phase {
-            case .active: store.resume()
-            case .background: store.suspend()
-            default: break
-            }
+            // 裏に回ったときに Sonos への問い合わせを止めるか、ロック画面のために続けるかは LockScreenPlayback が決める
+            LockScreenPlayback.shared.scenePhaseChanged(phase)
         }
     }
 
