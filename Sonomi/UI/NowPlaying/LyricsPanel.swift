@@ -452,10 +452,7 @@ struct LyricLineView: View, Equatable {
             let idle = KaraokeRenderer.Clock(time: sung ? 1e6 : -1e6,
                                              liftDeadline: nil)
             let shown = clock ?? idle
-            // 文字列への埋め込み（Text("\\(a)\\(b)")）でつなぐと単語ごとの属性が消えるので、+ でつなぐ
-            let text = words.indices.dropFirst().reduce(karaokeSegment(words[0], index: 0)) {
-                $0 + karaokeSegment(words[$1], index: $1)
-            }
+            let text = karaokeText(words)
             ZStack(alignment: line.side == .trailing ? .topTrailing : .topLeading) {
                 // 歌っていない行も、歌っている行と同じラベンダーで薄く出す。カラオケの文字と同じ描き方
                 // （同じ時計・同じ浮き上がり）で 1 色に描き、2 枚がずれて重なって見えないようにする
@@ -471,6 +468,15 @@ struct LyricLineView: View, Equatable {
             }
             .font(font)
         }
+    }
+}
+
+/// 1 行の単語を、単語ごとに歌う時間（KaraokeWord）を付けた 1 つの Text にする。
+/// Text の + は iOS 26 で非推奨になったので、埋め込みでつなぐ（埋め込みでも単語ごとの属性は残る。KaraokeTextTests で確かめている）
+func karaokeText(_ words: [LyricWord]) -> Text {
+    guard let first = words.first else { return Text(verbatim: "") }
+    return words.indices.dropFirst().reduce(karaokeSegment(first, index: 0)) {
+        Text("\($0)\(karaokeSegment(words[$1], index: $1))")
     }
 }
 
