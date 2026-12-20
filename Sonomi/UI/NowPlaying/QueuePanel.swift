@@ -154,8 +154,7 @@ private struct QueueRow: View {
                 .overlay {
                     if isCurrent {
                         RoundedRectangle(cornerRadius: 5).fill(.black.opacity(0.45))
-                        Image(systemName: "waveform")
-                            .symbolEffect(.variableColor.iterative, isActive: isPlaying)
+                        PlayingBars(isAnimating: isPlaying, height: 16)
                             .foregroundStyle(.white)
                     }
                 }

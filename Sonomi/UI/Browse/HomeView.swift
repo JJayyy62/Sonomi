@@ -187,10 +187,9 @@ private struct RoomToolbarButton: View {
                 Text(group.name)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
-                if store.isPlaying {
-                    Image(systemName: "waveform")
-                        .font(.system(size: 11, weight: .bold))
-                        .symbolEffect(.variableColor.iterative, isActive: true)
+                // 一時停止中も、止まった波形（低くそろえたバー）を出す。停止中や曲がないときは出さない
+                if store.isPlaying || store.transportState == .paused {
+                    PlayingBars(isAnimating: store.isPlaying, height: 11)
                 }
             }
             .foregroundStyle(Theme.accent)
@@ -289,9 +288,7 @@ struct FavoriteTile: View {
                     .frame(width: 160, height: 160)
                     .overlay(alignment: .bottomTrailing) {
                         if isCurrent && store.isPlaying {
-                            Image(systemName: "waveform")
-                                .font(.system(size: 12, weight: .bold))
-                                .symbolEffect(.variableColor.iterative, isActive: true)
+                            PlayingBars(isAnimating: true, height: 12)
                                 .foregroundStyle(.white)
                                 .frame(width: 28, height: 28)
                                 .background(.black.opacity(0.55), in: Circle())
