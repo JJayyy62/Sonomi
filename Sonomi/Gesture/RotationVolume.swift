@@ -18,6 +18,10 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
     private let limit = UIImpactFeedbackGenerator(style: .rigid)
 
     private var startVolume = 0
+    /// 音量を変え始めたときの角度（ここから数える）
+    private var baseDegrees = 0.0
+    /// 開始時の音量から何段動かしたか
+    private var currentStep = 0
     private var engaged = false
     private var hideTask: Task<Void, Never>?
     /// 音量調節中に止めているほかのジェスチャー（スクロール・タップ・スライダーなど）
@@ -30,6 +34,9 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
 
     /// 回転開始とみなす角度（ピンチ等の誤動作防止）
     private let engageThreshold = 8.0
+    /// 段の区切りを、どれだけ越えたら次の段に変えるか（1 段に対する割合）。
+    /// 区切りの上で指が少し震えても、数字が行ったり来たりしないようにする
+    private let stepHysteresis = 0.25
 
     /// 純正 Sonos アプリと同じく、2.5° 回すごとに音量が 1 変わる（画面録画をコマ送りして測った値）
     nonisolated static let standardDegreesPerStep = 2.5
@@ -81,6 +88,7 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
         if UserDefaults.standard.object(forKey: "SonomiVolumeHUDPreview") != nil {
             hud.roomName = "Sonos Beam"
             hud.volume = UserDefaults.standard.integer(forKey: "SonomiVolumeHUDPreview")
+            hud.dial = Double(hud.volume)
             hud.visible = true
         }
         #endif
@@ -102,24 +110,40 @@ final class RotationVolumeController: NSObject, UIGestureRecognizerDelegate {
                 guard abs(degrees) >= engageThreshold else { return }
                 engaged = true
                 startVolume = store.groupVolume
+                // 回し始めとみなす角度（engageThreshold）を越えたところから数える。
+                // 気づいたときの角度から数えると、指の動きがまとめて届いたときに、その分の音量が抜け落ちる。
+                // 戻すときは開始位置を素通りする（数字が変わらない区間を作らない）
+                baseDegrees = degrees >= 0 ? engageThreshold : -engageThreshold
+                currentStep = 0
                 store.beginVolumeChange()
                 selection.prepare()
                 hideTask?.cancel()
                 hud.roomName = group.name
                 hud.volume = startVolume
+                hud.dial = Double(startVolume)
                 hud.visible = true
             }
-            // 開始位置の前後 engageThreshold 度は「動かしていない」扱いにする。
-            // 回して戻したとき、この範囲に入れば開始時の音量にぴったり戻る
-            let effective = degrees >= 0 ? max(0, degrees - engageThreshold) : min(0, degrees + engageThreshold)
-            let steps = Int((effective / degreesPerStep).rounded(.towardZero))
-            let target = max(0, min(100, startVolume + steps))
-            if target != store.groupVolume {
-                if target == 0 || target == 100 { limit.impactOccurred() } else { selection.selectionChanged() }
-                store.setGroupVolume(target)
+            let raw = (degrees - baseDegrees) / degreesPerStep
+            // 今の段の真ん中から (0.5 + 遊び) 段以上離れたら、いちばん近い段に移る
+            if abs(raw - Double(currentStep)) >= 0.5 + stepHysteresis {
+                var step = Int(raw.rounded())
+                let lowest = -startVolume, highest = 100 - startVolume
+                if step < lowest || step > highest {
+                    // 端を越えて回した分はためない（逆に回したらすぐ数字が動くよう、数え始めをずらす）
+                    step = min(max(step, lowest), highest)
+                    baseDegrees = degrees - Double(step) * degreesPerStep
+                }
+                if step != currentStep {
+                    currentStep = step
+                    let target = startVolume + step
+                    if target == 0 || target == 100 { limit.impactOccurred() } else { selection.selectionChanged() }
+                    store.setGroupVolume(target)
+                }
             }
+            let target = startVolume + currentStep
             // 指が動くたびに呼ばれるので、数字が変わったときだけ入れる（同じ値でも入れると、つまみの表示を描き直す）
             if hud.volume != target { hud.volume = target }
+            hud.dial = min(100, max(0, Double(startVolume) + (degrees - baseDegrees) / degreesPerStep))
         case .ended, .cancelled, .failed:
             // 回転はすべての指が離れた時点で終わる。念のため、ほかの指が残っていれば離れてから操作を戻す
             if touchWatcher.activeTouches == 0 {
@@ -354,6 +378,8 @@ final class VolumeHUDModel {
 
     var visible = false
     var volume = 0
+    /// 輪の回り具合（音量の単位）。純正と同じく、数字は 1 ずつ変わるが、輪は指に合わせてなめらかに回る
+    var dial = 0.0
     var roomName = ""
 }
 
@@ -368,7 +394,7 @@ struct VolumeHUDView: View {
                 if model.visible {
                     Color.black.opacity(0.72)
                         .transition(.opacity)
-                    VolumeKnob(volume: model.volume, roomName: model.roomName,
+                    VolumeKnob(volume: model.volume, dial: model.dial, roomName: model.roomName,
                                diameter: geometry.size.width * 0.8)
                         .position(x: geometry.size.width / 2,
                                   y: geometry.size.height * VolumeHUDModel.centerFraction)
@@ -382,10 +408,12 @@ struct VolumeHUDView: View {
     }
 }
 
-/// 白い目盛りが並んだ輪。音量に合わせて輪そのものが回る（音量 1 につき 2.5°。つまみを回した量と同じ）。
-/// 輪の上にルーム名、中央に音量の数字を出す
+/// 白い目盛りが並んだ輪。指に合わせて輪そのものがなめらかに回る（音量 1 につき 2.5°。つまみを回した量と同じ）。
+/// 輪の上にルーム名、中央に音量の数字を出す。
+/// 純正と同じく、数字は動きを付けずにすぐ切り替える（転がる動きを付けると、速く回したときに数字が震えて見える）
 private struct VolumeKnob: View {
     let volume: Int
+    let dial: Double
     let roomName: String
     let diameter: CGFloat
 
@@ -402,12 +430,11 @@ private struct VolumeKnob: View {
                     .rotationEffect(.degrees(Double(index) * 360 / Double(Self.tickCount)))
             }
             // 純正アプリと同じ目盛りの位置にそろえる（音量 9 のとき、真上に目盛りが来る）
-            .rotationEffect(.degrees(Double(volume - 9) * RotationVolumeController.standardDegreesPerStep))
+            .rotationEffect(.degrees((dial - 9) * RotationVolumeController.standardDegreesPerStep))
 
             Text("\(volume)")
                 .font(.system(size: 40, weight: .medium))
                 .monospacedDigit()
-                .contentTransition(.numericText(value: Double(volume)))
 
             Text(roomName)
                 .font(.system(size: 16))
@@ -416,7 +443,6 @@ private struct VolumeKnob: View {
         }
         .frame(width: diameter, height: diameter)
         .foregroundStyle(.white)
-        .animation(.snappy(duration: 0.12), value: volume)
     }
 }
 
@@ -433,7 +459,9 @@ struct RotationGestureInstaller: UIViewRepresentable {
     final class WindowObserverView: UIView {
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if let window { RotationVolumeController.shared.install(on: window) }
+            if let window {
+                RotationVolumeController.shared.install(on: window)
+            }
         }
     }
 }
