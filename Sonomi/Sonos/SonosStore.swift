@@ -88,7 +88,8 @@ final class SonosStore {
     /// 再生中の曲の高解像度アートワーク（Apple のカタログの 1200×1200）。見つからなければ nil
     private(set) var highResArtworkURL: URL?
     /// 再生中の曲が Explicit（E マーク）か。Apple のカタログで照合できた曲だけ分かる
-    private(set) var isExplicit = false
+    var isExplicit: Bool { pendingTrack?.isExplicit ?? catalogExplicit }
+    private var catalogExplicit = false
     /// Spotify Connect で再生中のときの情報（次の曲は Spotify が決め、Sonos のキューは使われない）
     private(set) var spotifyConnect: SpotifyConnectInfo?
 
@@ -133,11 +134,24 @@ final class SonosStore {
     var duration: Double { track?.duration ?? 0 }
 
     /// 画面に出す曲名・アーティスト名・アルバム名（日本語表記が見つかればそれを使う）
-    var displayTitle: String? { trackNames?.title ?? track?.title }
-    var displayArtist: String? { trackNames?.artist ?? track?.artist }
+    var displayTitle: String? { pendingTrack?.title ?? trackNames?.title ?? track?.title }
+    var displayArtist: String? { pendingTrack?.artist ?? trackNames?.artist ?? track?.artist }
     var displayAlbum: String? { trackNames?.album ?? track?.album }
     /// 画面に出すアートワーク。Sonos が渡す画像は 400×400 なので、高解像度版が見つかればそちらを使う
-    var displayArtworkURL: URL? { highResArtworkURL ?? track?.artworkURL }
+    var displayArtworkURL: URL? { pendingTrack?.artworkURL ?? highResArtworkURL ?? track?.artworkURL }
+
+    /// 前の曲・次の曲へ移る操作をしてから Sonos の曲が実際に替わるまで、先に画面に出しておく曲。
+    /// 替わるのを待ってから画像を取りに行くと、操作してからジャケットが替わるまでが長い
+    private(set) var pendingTrack: PendingTrack?
+
+    struct PendingTrack: Equatable {
+        /// キューの何番目か（1 から）。分からなければ nil
+        var trackNumber: Int?
+        var title: String
+        var artist: String
+        var artworkURL: URL?
+        var isExplicit = false
+    }
 
     /// 再生位置（ポーリングの間はローカルで補間する）
     func position(at date: Date = Date()) -> Double {
@@ -432,6 +446,8 @@ final class SonosStore {
         let changed = newTrack?.identity != track?.identity
         if newTrack != track { track = newTrack }
         if currentTrackNumber != position.trackNumber { currentTrackNumber = position.trackNumber }
+        // 先に出しておいた曲に替わったら、本当の曲の情報に切り替える。続けて飛ばしている途中の曲では切り替えない
+        let arrived = pendingTrack.map { $0.trackNumber.map { $0 == position.trackNumber } ?? changed } ?? false
 
         if Date() >= seekLockUntil {
             let restart = changed || previousState != transportState
@@ -445,6 +461,7 @@ final class SonosStore {
                          restart: restart)
             }
         }
+        defer { if arrived { pendingTrack = nil } }
         if changed {
             trackDidChange()
         } else if previousState != .playing, transportState == .playing, let track {
@@ -539,9 +556,12 @@ final class SonosStore {
 
     private func trackDidChange() {
         quality = nil
-        trackNames = nil
-        highResArtworkURL = nil
-        isExplicit = false
+        // 前後の曲として調べてあれば、すぐに出す
+        let prepared = track.flatMap { preparedDetails[Self.detailsKey(uri: $0.uri)] }
+        trackNames = prepared?.names
+        highResArtworkURL = prepared?.artworkURL
+        catalogExplicit = prepared?.isExplicit ?? false
+        prepareNeighbors()
         guard let track, let group = selectedGroup else {
             lyrics.clear()
             return
@@ -619,6 +639,109 @@ final class SonosStore {
         return item
     }
 
+    // MARK: - Neighboring tracks
+
+    /// 前後の曲について先に調べておいた、画面に出す情報
+    private struct PreparedDetails {
+        var artworkURL: URL?
+        var names: TrackNames?
+        var isExplicit: Bool
+    }
+    /// 鍵は曲の URI（`detailsKey`）
+    @ObservationIgnored private var preparedDetails: [String: PreparedDetails] = [:]
+    @ObservationIgnored private var prepareTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingTimeout: Task<Void, Never>?
+    /// 曲が替わったという知らせがこの時間（秒）来なければ、先に出した曲を取り下げる
+    private static let pendingLifetime: Double = 5
+
+    /// URI の後ろの ?sid=…&flags=… は、同じ曲でもキューと再生中で違うことがあるので、鍵に入れない
+    private static func detailsKey(uri: String) -> String {
+        AppleMusicSonos.catalogSongID(in: uri)
+            ?? uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
+    }
+
+    /// キューで `number` 番目の曲から見た、次（+1）・前（−1）の曲とその番号。
+    /// Sonos のシャッフルモード（順番が分からない）、1 曲リピートのときは nil
+    private func queueNeighbor(of number: Int, offset: Int) -> (item: DIDLItem, number: Int)? {
+        guard isPlayingQueue, !playMode.shuffle, playMode.repeatMode != .one, queue.count > 1,
+              queue.indices.contains(number - 1) else { return nil }
+        var index = number - 1 + offset
+        if !queue.indices.contains(index) {
+            guard playMode.repeatMode == .all else { return nil }
+            index = (index + queue.count) % queue.count
+        }
+        let item = queue[index]
+        return item.isContainer || item.title.isEmpty ? nil : (item, index + 1)
+    }
+
+    /// 前後の曲のジャケットを先に読み込み、高解像度版と日本語表記も調べておく
+    private func prepareNeighbors() {
+        prepareTask?.cancel()
+        guard !isInBackground, let host = selectedGroup?.coordinator.host else { return }
+        let items = [1, -1].compactMap { queueNeighbor(of: currentTrackNumber, offset: $0)?.item }
+        let liveNextArtwork = queueNeighbor(of: currentTrackNumber, offset: 1) == nil ? liveNextTrack?.imageURL : nil
+        prepareTask = Task {
+            for url in items.map({ $0.artworkURL(host: host) }) + [liveNextArtwork] {
+                guard !Task.isCancelled else { return }
+                if let url { _ = await ImageLoader.shared.image(for: url) }
+            }
+            // カタログへの問い合わせは回数に限りがあるので、次々に飛ばしている間は調べない
+            try? await Task.sleep(for: .seconds(1))
+            for item in items {
+                guard !Task.isCancelled else { return }
+                await self.prepareDetails(item)
+            }
+        }
+    }
+
+    private func prepareDetails(_ item: DIDLItem) async {
+        guard let uri = item.resURI, let service = StreamingService.detect(in: uri) else { return }
+        let key = Self.detailsKey(uri: uri)
+        if let known = preparedDetails[key] {
+            if let url = known.artworkURL { _ = await ImageLoader.shared.image(for: url) }
+            return
+        }
+        let artist = item.artist ?? ""
+        guard let match = await TrackNameLocalizer.shared.match(
+            title: item.title, artist: artist, album: item.album ?? "", duration: item.durationSeconds ?? 0,
+            catalogSongID: AppleMusicSonos.catalogSongID(in: uri)) else { return }
+        var details = PreparedDetails(isExplicit: match.explicit == true)
+        if service == .appleMusic, TrackNameLocalizer.needsLookup(title: item.title, artist: artist),
+           match.title != item.title || match.artist != artist {
+            details.names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album ?? "")
+        }
+        // 読み込めた画像だけを使う（読み込めないと、表示が消えてしまう）
+        if let url = match.artworkURL, await ImageLoader.shared.image(for: url) != nil { details.artworkURL = url }
+        if preparedDetails.count >= 200 { preparedDetails.removeAll() }
+        preparedDetails[key] = details
+    }
+
+    /// 前後の曲へ移る操作をしたとき、移る先が分かっていれば、Sonos の曲が替わるのを待たずに画面に出す
+    private func showPending(offset: Int) {
+        // 裏では、本当に曲が替わったかをロック画面の表示が見ているので、先には出さない
+        guard !isInBackground, let host = selectedGroup?.coordinator.host else { return }
+        if pendingTrack == nil, queue.indices.contains(currentTrackNumber - 1),
+           queue[currentTrackNumber - 1].title != track?.title { return }  // キューの一覧が古い
+        let next: PendingTrack
+        if let (item, number) = queueNeighbor(of: pendingTrack?.trackNumber ?? currentTrackNumber, offset: offset) {
+            let details = item.resURI.flatMap { preparedDetails[Self.detailsKey(uri: $0)] }
+            next = PendingTrack(trackNumber: number, title: details?.names?.title ?? item.title,
+                                artist: details?.names?.artist ?? item.artist ?? "",
+                                artworkURL: details?.artworkURL ?? item.artworkURL(host: host),
+                                isExplicit: details?.isExplicit ?? false)
+        } else if offset == 1, pendingTrack == nil, let live = liveNextTrack {
+            next = PendingTrack(title: live.name, artist: live.artist ?? "", artworkURL: live.imageURL)
+        } else {
+            return
+        }
+        pendingTrack = next
+        pendingTimeout?.cancel()
+        pendingTimeout = Task {
+            try? await Task.sleep(for: .seconds(Self.pendingLifetime))
+            if !Task.isCancelled { self.pendingTrack = nil }
+        }
+    }
+
     /// 音楽配信の曲は、Apple のカタログで同じ曲を探して、Explicit（E マーク）かどうかと高解像度のアートワークを得る。
     /// （曲名の日本語化と同じ照合を使うので、問い合わせは1曲につき1回で済む）
     private func loadCatalogDetails(_ track: TrackInfo) {
@@ -627,7 +750,7 @@ final class SonosStore {
         Task {
             let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
             guard let match, self.track?.identity == identity else { return }
-            self.isExplicit = match.explicit == true
+            self.catalogExplicit = match.explicit == true
             guard let url = match.artworkURL else { return }
             // 画像を先に読み込んでから差し替え、読み込み中に表示が消えないようにする
             _ = await ImageLoader.shared.image(for: url)
@@ -762,6 +885,7 @@ final class SonosStore {
         needsVolumeSnapshot = true
         liveItemID = nil
         liveMetadata = nil
+        pendingTrack = nil
         lyrics.clear()
     }
 
@@ -807,6 +931,7 @@ final class SonosStore {
                 self.stateLockUntil = .distantPast
                 self.modeLockUntil = .distantPast
                 self.seekLockUntil = .distantPast
+                self.pendingTrack = nil
                 self.show(error)
             }
             await self.pollImmediately()
@@ -835,7 +960,8 @@ final class SonosStore {
 
     @discardableResult
     func next() -> Task<Void, Never>? {
-        run { try await $0.next() }
+        showPending(offset: 1)
+        return run { try await $0.next() }
     }
 
     @discardableResult
@@ -843,12 +969,14 @@ final class SonosStore {
         if duration > 0, position() > 3 {
             return seek(to: 0)
         } else {
+            showPending(offset: -1)
             return run { try await $0.previous() }
         }
     }
 
     /// 必ず前の曲へ（再生位置にかかわらず。ミニプレーヤーのスワイプ用）
     func previousTrack() {
+        showPending(offset: -1)
         run { try await $0.previous() }
     }
 
@@ -1082,7 +1210,10 @@ final class SonosStore {
             if result.items.isEmpty || start >= result.total { break }
         }
         guard !reorderingQueue else { return }
-        if items != queue { queue = items }
+        if items != queue {
+            queue = items
+            prepareNeighbors()
+        }
         reconcileShuffle(with: items)
     }
 

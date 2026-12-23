@@ -23,14 +23,18 @@ struct NowPlayingView: View {
 
     /// 歌詞・キューの欄の位置（ここで始めたドラッグは欄のスクロールに使い、閉じる操作にはしない）
     @State private var panelFrame = PanelFrame()
+    /// 左右のスワイプで曲を切り替える操作（ジャケットと曲名の上で始めたときだけ）
+    @State private var skipSwipe = SkipSwipe()
+    @State private var skipCount = 0
 
     var body: some View {
         // 下へスワイプすると、画面が指について下がり、離すとミニプレーヤーへ戻る（Apple Music と同じ）
         PullDownToClose(canStart: { [panel, panelFrame] start in
             panel == .none || !panelFrame.rect.contains(start)
-        }, close: { dismiss() }) {
+        }, close: { dismiss() }, skipSwipe: skipSwipe, canSkip: canSkip, skip: skip) {
             content
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: skipCount)
         // どこを触っても（歌詞を動かす・行をタップするのも含めて）操作部分を出し、隠すまでの時間を数え直す
         .simultaneousGesture(
             DragGesture(minimumDistance: 0)
@@ -53,8 +57,9 @@ struct NowPlayingView: View {
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
         .sonosToast()
-        .task(id: store.track?.artworkURL) {
-            let next = await ArtworkPalette.load(from: store.track?.artworkURL)
+        // 曲を飛ばしたときは、先に出したジャケットに背景の色も合わせる
+        .task(id: store.pendingTrack?.artworkURL ?? store.track?.artworkURL) {
+            let next = await ArtworkPalette.load(from: store.pendingTrack?.artworkURL ?? store.track?.artworkURL)
             withAnimation(.easeInOut(duration: 1)) { palette = next }
         }
         .sheet(isPresented: $showRooms) {
@@ -104,7 +109,8 @@ struct NowPlayingView: View {
 
                 if !controlsHidden {
                     // Apple Music と同じく、少し下へずれながら消える（歌詞の欄はその分だけ下へ広がる）
-                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound)
+                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound,
+                                   skipSwipe: skipSwipe)
                         .transition(.offset(y: 40).combined(with: .opacity))
                 }
             }
@@ -112,6 +118,21 @@ struct NowPlayingView: View {
             .padding(.bottom, 6)
         }
         .coordinateSpace(.named(PullDownToClose<EmptyView>.space))
+    }
+
+    /// 曲送りができる音源か（テレビ・ライン入力には前後の曲がない）
+    private var canSkip: Bool {
+        guard let kind = store.track?.kind else { return false }
+        return kind != .tv && kind != .lineIn
+    }
+
+    /// 左にスワイプで次の曲、右にスワイプで前の曲（ミニプレーヤーと同じ）
+    private func skip(_ direction: SkipSwipe.Direction) {
+        switch direction {
+        case .next: store.next()
+        case .previous: store.previousTrack()
+        }
+        skipCount += 1
     }
 
     /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）
@@ -165,10 +186,12 @@ struct NowPlayingView: View {
                 .animation(.spring(response: 0.5, dampingFraction: 0.68), value: store.isPlaying)
         }
         .padding(.vertical, 18)
+        .modifier(SkipSwipeArea(swipe: skipSwipe, id: "artwork"))
     }
 
     private var compactHeader: some View {
         HStack(spacing: 12) {
+            HStack(spacing: 12) {
             ArtworkView(url: store.displayArtworkURL, cornerRadius: 6, placeholderSymbol: placeholderSymbol,
                         seed: store.track?.title)
                 .matchedGeometryEffect(id: "artwork", in: artworkSpace)
@@ -188,6 +211,8 @@ struct NowPlayingView: View {
             }
             // 曲名とアーティスト名は、そろって流れ始める
             .marqueeGroup()
+            }
+            .modifier(SkipSwipeArea(swipe: skipSwipe, id: "header"))
             // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
             .layoutPriority(1)
             Spacer(minLength: 8)
@@ -218,6 +243,7 @@ struct PlayerControls: View {
     @Binding var showRooms: Bool
     @Binding var showQuality: Bool
     @Binding var showSound: Bool
+    let skipSwipe: SkipSwipe
 
     var body: some View {
         VStack(spacing: 0) {
@@ -256,6 +282,7 @@ struct PlayerControls: View {
             }
             // 曲名とアーティスト名は、そろって流れ始める
             .marqueeGroup()
+            .modifier(SkipSwipeArea(swipe: skipSwipe, id: "title"))
             .layoutPriority(1)
             Spacer(minLength: 8)
             PlayerMoreMenu(panel: $panel) { showSound = true }
@@ -474,12 +501,44 @@ private final class PanelFrame {
     var rect: CGRect = .zero
 }
 
+/// 左右のスワイプで曲を切り替える操作の状態。指に合わせて毎コマ変わる量は `SkipSwipeArea` だけが読み、
+/// 再生画面の全体を描き直さないようにする
+@Observable
+final class SkipSwipe {
+    enum Direction { case next, previous }
+
+    /// ジャケットと曲名をずらす量
+    var offset: CGFloat = 0
+    /// スワイプを始められる場所（再生画面の座標）
+    @ObservationIgnored var areas: [String: CGRect] = [:]
+
+    func canStart(at point: CGPoint) -> Bool { areas.values.contains { $0.contains(point) } }
+}
+
+/// 左右にスワイプすると曲が切り替わる場所。指に合わせて中身を少し動かす
+private struct SkipSwipeArea: ViewModifier {
+    let swipe: SkipSwipe
+    let id: String
+
+    func body(content: Content) -> some View {
+        content
+            .offset(x: swipe.offset)
+            .opacity(1 - min(abs(swipe.offset) / 320, 0.5))
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(PullDownToClose<EmptyView>.space)) } action: { swipe.areas[id] = $0 }
+            .onDisappear { swipe.areas[id] = nil }
+    }
+}
+
 /// 下へスワイプして閉じる入れ物。指に合わせて毎コマ変わる量はこの中だけで持ち、
 /// 中身（再生画面）を描き直さないようにする（描き直すと実機で引っかかる）
 private struct PullDownToClose<Content: View>: View {
     /// この位置で始めたドラッグを閉じる操作にしてよいか（中身の座標）
     let canStart: (CGPoint) -> Bool
     let close: () -> Void
+    /// 左右のスワイプでの曲の切り替え。同じドラッグを最初の動きの向きで振り分け、閉じる操作と同時に働かないようにする
+    let skipSwipe: SkipSwipe
+    let canSkip: Bool
+    let skip: (SkipSwipe.Direction) -> Void
     @ViewBuilder let content: Content
 
     /// 中身の座標の名前（中身の位置を測るのに使う）
@@ -487,15 +546,19 @@ private struct PullDownToClose<Content: View>: View {
 
     /// 画面全体を下げている量
     @State private var pullDown: CGFloat = 0
-    /// いまのドラッグで閉じる操作をしているか（最初の動きが下向きのときだけ。nil はまだ決めていない）
-    @State private var pullingDown: Bool?
-    /// 閉じる操作と決めたときに、指がすでに動いていた量。指が少し動いてからドラッグと見なされるので、
-    /// この分を引かないと、動き始めに画面がその分だけ下がる
-    @State private var pullStart: CGFloat = 0
+    private enum Action { case close, skip, none }
+    /// いまのドラッグで何をしているか（最初の動きの向きで決める。nil はまだ決めていない）
+    @State private var action: Action?
+    /// 操作を決めたときに、指がすでに動いていた量。指が少し動いてからドラッグと見なされるので、
+    /// この分を引かないと、動き始めに画面がその分だけ動く
+    @State private var dragStart: CGSize = .zero
 
     /// これより下げて離すか、勢いよく下へ払うと閉じる
     private let closeDistance: CGFloat = 140
     private let closePredicted: CGFloat = 400
+    /// これより左右に動かして離すか、勢いよく払うと曲を切り替える
+    private let skipDistance: CGFloat = 60
+    private let skipPredicted: CGFloat = 160
 
     var body: some View {
         content
@@ -505,24 +568,54 @@ private struct PullDownToClose<Content: View>: View {
             .gesture(
                 DragGesture(minimumDistance: 10)
                     .onChanged { value in
-                        if pullingDown == nil {
-                            let downward = value.translation.height > abs(value.translation.width)
-                            pullingDown = downward && canStart(value.startLocation)
-                            pullStart = value.translation.height
+                        if action == nil {
+                            action = decide(value)
+                            dragStart = value.translation
                         }
-                        guard pullingDown == true else { return }
-                        pullDown = max(0, value.translation.height - pullStart)
+                        switch action {
+                        case .close: pullDown = max(0, value.translation.height - dragStart.height)
+                        // 指より少し遅れて動かし、引っぱっている感じを出す
+                        case .skip: skipSwipe.offset = (value.translation.width - dragStart.width) * 0.45
+                        default: break
+                        }
                     }
                     .onEnded { value in
-                        defer { pullingDown = nil }
-                        guard pullingDown == true else { return }
-                        if pullDown > closeDistance
-                            || value.predictedEndTranslation.height - pullStart > closePredicted {
-                            close()
-                        } else {
-                            withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { pullDown = 0 }
+                        defer { action = nil }
+                        switch action {
+                        case .close:
+                            if pullDown > closeDistance
+                                || value.predictedEndTranslation.height - dragStart.height > closePredicted {
+                                close()
+                            } else {
+                                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) { pullDown = 0 }
+                            }
+                        case .skip:
+                            let width = value.translation.width
+                            let predicted = value.predictedEndTranslation.width
+                            // 払いながら戻したとき（動かした向きと勢いの向きが逆）は切り替えない
+                            if width * predicted > 0, abs(width) > skipDistance || abs(predicted) > skipPredicted {
+                                skip(width < 0 ? .next : .previous)
+                            }
+                            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { skipSwipe.offset = 0 }
+                        default: break
                         }
                     }
             )
+            // 2本指で音量を回し始めるとドラッグは打ち切られ、onEnded が来ない。ずれたまま残らないよう元に戻す
+            .onChange(of: KnobState.shared.isTurning) { _, turning in
+                guard turning, action != nil else { return }
+                action = nil
+                withAnimation(.spring(response: 0.35, dampingFraction: 0.85)) {
+                    pullDown = 0
+                    skipSwipe.offset = 0
+                }
+            }
+    }
+
+    private func decide(_ value: DragGesture.Value) -> Action {
+        let (width, height) = (value.translation.width, value.translation.height)
+        if height > abs(width) { return canStart(value.startLocation) ? .close : .none }
+        if abs(width) > abs(height), canSkip, skipSwipe.canStart(at: value.startLocation) { return .skip }
+        return .none
     }
 }
