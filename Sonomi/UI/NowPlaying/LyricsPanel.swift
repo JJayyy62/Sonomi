@@ -839,11 +839,11 @@ struct LyricsCredit: View {
     var body: some View {
         if let link = source.link {
             Link(destination: link) {
-                Text("歌詞提供: \(source.rawValue)").underline()
+                Text("歌詞提供: \(source.displayName)").underline()
             }
             .tint(.white.opacity(0.6))
         } else {
-            Text("歌詞提供: \(source.rawValue)")
+            Text("歌詞提供: \(source.displayName)")
         }
     }
 }

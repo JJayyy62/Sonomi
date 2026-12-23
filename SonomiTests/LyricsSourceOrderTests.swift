@@ -54,6 +54,12 @@ struct LyricsSourceOrderTests {
         #expect(source([petit, track(LiriQoClient.unison, timed: false)]) == .liriqoUnison)
     }
 
+    @Test func creditNamesOnlyTheService() {
+        #expect(LyricsSource.liriqoKuGou.displayName == "LiriQo")
+        #expect(LyricsSource.liriqoYouTubeMusic.displayName == "LiriQo")
+        #expect(LyricsSource.lrcRed.displayName == "lrc.red")
+    }
+
     @Test func lyricsSavedBeforeTheOrderChangedAreLookedUpAgain() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }

@@ -51,7 +51,7 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | 1 | Apple Music（[LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) 経由） | LiriQo は多くの配信サービスの歌詞をまとめて探す API。その中の Apple Music の歌詞（単語・音節単位または行単位）を使います |
 | 2 | Unison（LiriQo 経由） | 1 のどちらにも時刻付きの歌詞が無いときに使います |
 | 3 | PetitLyrics（LiriQo 経由） | 1・2 のどれにも時刻付きの歌詞が無いときに使います。ほかに無い新しい日本の曲の歌詞を持っていることがあります |
-| 4 | KuGou・LRCLIB・YouTube Music（LiriQo 経由） | 1〜3 のどれにも時刻付きの歌詞が無いときに、この順で使います。KuGou は新しい日本の曲もよく持っています。YouTube Music の歌詞は LyricFind や Musixmatch が提供したもので、LyricFind のものは歌詞の下に「LiriQo(LyricFind)」と表示します |
+| 4 | KuGou・LRCLIB・YouTube Music（LiriQo 経由） | 1〜3 のどれにも時刻付きの歌詞が無いときに、この順で使います。KuGou は新しい日本の曲もよく持っています。YouTube Music の歌詞は LyricFind や Musixmatch が提供したものです |
 
 LiriQo のそれ以外の取得元（Kuwo・NetEase・QQ Music・Migu など）は使いません。中国の配信サービスのうち KuGou だけを使うのは、30 曲で比べたとき一番正確だったためです（見つかったのは 25 曲・すべて単語単位・正確さ 0.97。Kuwo は中国語訳の行が混ざり、NetEase は行単位だけ、QQ Music は別の版に当たることが多く、Migu はあまり見つかりませんでした）。lrc.red と LiriQo には同時に問い合わせ、次の順に選びます。
 
@@ -64,7 +64,7 @@ LiriQo のそれ以外の取得元（Kuwo・NetEase・QQ Music・Migu など）�
 LiriQo の候補は、曲の長さが ±10 秒以上違うものと、ほかの歌詞（lrc.red を含む）とほとんど重ならない（別の曲に当たった）ものは使いません。
 - **タイミング**: lrc.red のタイミングは Apple Music と同じで、アプリは Sonos の再生位置を秒未満まで推定し、そのとおりに表示します（設定の補正 0.0 秒がこの状態）。Unison・LRCLIB・YouTube Music・KuGou は曲ごとに 0.1〜0.9 秒ずれていることがあるため、Apple Music か lrc.red の歌詞があれば、同じ文の行どうしの時刻の差の中央値だけずらして合わせます（差が 0.1 秒未満、または行ごとの差がばらばらのときはずらしません）
 - **カラオケ表示**: 単語ごとに光る表示は Apple Music（lrc.red）の粒度（1 単位 0.4 秒・2〜3 文字ほど）に合わせてあります。LiriQo の取得元によっては英語も 1 文字ずつ時刻が付いているため、英語は単語ごとにまとめ、日本語の小さいかな・長音符・句読点は前の文字にまとめ、長さがほとんど無い単位は次の単語とまとめてから表示します
-- **lrc.red の利用規約**: リクエストの User-Agent にアプリ名・リンク・連絡先を入れること、歌詞を表示する場所で lrc.red をクレジットしてリンクすることが求められています。User-Agent は `LrcRedClient.swift` で設定し、歌詞の下に「歌詞提供: lrc.red」をリンク付きで表示しています（LiriQo の歌詞は「歌詞提供: LiriQo(Apple Music)」「LiriQo(KuGou)」のように取得元も表示します）。フォークして配布する場合は、連絡先を自分のものに変えてください
+- **lrc.red の利用規約**: リクエストの User-Agent にアプリ名・リンク・連絡先を入れること、歌詞を表示する場所で lrc.red をクレジットしてリンクすることが求められています。User-Agent は `LrcRedClient.swift` で設定し、歌詞の下に「歌詞提供: lrc.red」をリンク付きで表示しています（LiriQo の歌詞は、どの取得元のものでも「歌詞提供: LiriQo」と表示します）。フォークして配布する場合は、連絡先を自分のものに変えてください
 
 ## 動作環境
 

@@ -215,7 +215,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
 
 enum LyricsSource: String, Sendable, Codable {
     case lrcRed = "lrc.red"
-    /// LiriQo 経由の歌詞は、どの取得元のものかも表示する
+    /// LiriQo 経由の歌詞は、どの取得元のものかも記録する（保存済みの歌詞の判定に使う。画面には出さない）
     case liriqoAppleMusic = "LiriQo(Apple Music)"
     /// YouTube Music の歌詞のうち、提供元が LyricFind のもの
     case liriqoLyricFind = "LiriQo(LyricFind)"
@@ -226,6 +226,9 @@ enum LyricsSource: String, Sendable, Codable {
     case liriqoKuGou = "LiriQo(KuGou)"
     /// 以前に保存した歌詞（取得元が分からないもの）を読むために残す
     case liriqo = "LiriQo"
+
+    /// 歌詞の下の「歌詞提供」に出す名前
+    var displayName: String { self == .lrcRed ? rawValue : Self.liriqo.rawValue }
 
     /// 歌詞の下のクレジットに付けるリンク（lrc.red は利用規約でリンクが必須）
     var link: URL? {
