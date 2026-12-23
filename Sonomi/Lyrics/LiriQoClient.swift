@@ -3,7 +3,7 @@ import Foundation
 /// LiriQo（https://github.com/AlFarrizi-Studio/LiriQo）の公開API。
 ///
 /// Apple Music・NetEase・PetitLyrics・KuGou・QQ Music・LRCLIB などをまとめて探し、
-/// 時刻を揃えた形で返す。このアプリでは Apple Music・Unison と、最後の手段の KuGou・LRCLIB・YouTube Music・PetitLyrics の
+/// 時刻を揃えた形で返す。このアプリでは Apple Music・Unison・PetitLyrics・KuGou・LRCLIB・YouTube Music の
 /// 候補だけを使う（`allowedProviders`）。
 /// - `GET /v1/lyrics?title=&artist=&album=&duration=&full=1`
 /// - `tracks[]`: 取得元ごとの候補。`syncLevel` は syllable / word / character / line / plain
@@ -119,15 +119,21 @@ enum LiriQoClient {
     static let lrclib = "lrclib"
     static let youtubeMusic = "ytm_line"
     static let kugou = "kugou_legato"
-    /// 使う取得元。これ以外（Kuwo・NetEase・QQ Music など）は使わない
-    /// （KuGou は中国の配信サービスの中で一番正確だったので、最後の手段として使う。
+    /// 使う取得元（優先する順）。これ以外（Kuwo・NetEase・QQ Music など）は使わない
+    /// （KuGou は中国の配信サービスの中で一番正確だった。
     ///   30 曲で比べて、見つかったのは 25 曲・すべて単語単位・正確さ 0.97、混ざるのはクレジット行くらい）
-    /// PetitLyrics は歌詞の品質が怪しいので、ほかのどの取得元にも歌詞（時刻なしも含む）が無いときだけ使う（2026-12-07）。
-    /// 新しい日本の曲で、ほかのどこにも無い歌詞を持っていることがある（SPARTA「Switch」）
-    static let allowedProviders = [appleMusic, unison, kugou, lrclib, youtubeMusic, petitLyrics]
+    /// PetitLyrics は一時、ほかのどこにも歌詞が無いときだけ使っていたが、Unison の次に上げた（2026-12-23）
+    static let allowedProviders = [appleMusic, unison, petitLyrics, kugou, lrclib, youtubeMusic]
+
+    /// LyricFind の歌詞か。LiriQo に LyricFind だけの取得元は無く、YouTube Music の歌詞の提供元として返ってくる
+    /// （ほかの提供元は Musixmatch など。12 曲のうち YouTube Music の歌詞があった 6 曲で、3 曲が LyricFind。2026-12-23）
+    static func isLyricFind(_ track: Track) -> Bool {
+        track.provider == youtubeMusic && track.upstreamProvider?.localizedCaseInsensitiveContains("LyricFind") == true
+    }
 
     /// 歌詞の下の「歌詞提供」に出す取得元
     static func source(of track: Track) -> LyricsSource {
+        if isLyricFind(track) { return .liriqoLyricFind }
         switch track.provider {
         case appleMusic: return .liriqoAppleMusic
         case unison: return .liriqoUnison
@@ -143,12 +149,10 @@ enum LiriQoClient {
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
     ///    どちらにもある、またはどちらも行単位のときは lrc.red（2026-12-12）
-    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison の時刻付きの歌詞
-    /// 3. それも無ければ、最後の手段として KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
+    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 4. 時刻付きの歌詞がどこにも無ければ、lrc.red → Apple Music → Unison → KuGou → LRCLIB → YouTube Music の
-    ///    時刻なしの歌詞
-    /// 5. それも無ければ、PetitLyrics（時刻付きがあればそれ、無ければ時刻なし）
+    /// 3. 時刻付きの歌詞がどこにも無ければ、lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou →
+    ///    LRCLIB → YouTube Music の時刻なしの歌詞
     ///
     /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
@@ -177,38 +181,29 @@ enum LiriQoClient {
         if let lrcRed { return (.synced(lrcRed), .lrcRed) }
         if let apple { return (state(from: apple), source(of: apple)) }
 
-        // 2. Unison の時刻付きの歌詞
-        if let pick = usable.first(where: { $0.provider == unison && isTimed($0) && sameSong($0) }) {
-            return (state(from: pick), source(of: pick))
-        }
-
-        // 3. 最後の手段：KuGou → LRCLIB → YouTube Music の時刻付きの歌詞
-        for provider in [kugou, lrclib, youtubeMusic] {
+        // 2. ほかの取得元の時刻付きの歌詞
+        let others = allowedProviders.filter { $0 != appleMusic }
+        for provider in others {
             if let track = usable.first(where: { $0.provider == provider && isTimed($0) && sameSong($0) }) {
                 return (state(from: track), source(of: track))
             }
         }
 
-        // 4. 時刻なしの歌詞：lrc.red、Apple Music、それからほかの取得元
+        // 3. 時刻なしの歌詞：lrc.red、Apple Music、LyricFind、それからほかの取得元
         if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
         if let applePlain = usable.first(where: { $0.provider == appleMusic && !lines(of: $0).isEmpty && sameSong($0) }),
            case .plain(let text) = state(from: applePlain) {
             return (.plain(text), source(of: applePlain))
         }
-        for provider in allowedProviders where provider != appleMusic && provider != petitLyrics {
+        if let pick = usable.first(where: { isLyricFind($0) && !lines(of: $0).isEmpty && sameSong($0) }),
+           case .plain(let text) = state(from: pick) {
+            return (.plain(text), source(of: pick))
+        }
+        for provider in others {
             if let track = usable.first(where: { $0.provider == provider && !lines(of: $0).isEmpty && sameSong($0) }),
                case .plain(let text) = state(from: track) {
                 return (.plain(text), source(of: track))
             }
-        }
-
-        // 5. ほかのどこにも歌詞が無いときだけ：PetitLyrics
-        if let track = usable.first(where: { $0.provider == petitLyrics && isTimed($0) && sameSong($0) }) {
-            return (state(from: track), source(of: track))
-        }
-        if let track = usable.first(where: { $0.provider == petitLyrics && !lines(of: $0).isEmpty && sameSong($0) }),
-           case .plain(let text) = state(from: track) {
-            return (.plain(text), source(of: track))
         }
         return nil
     }

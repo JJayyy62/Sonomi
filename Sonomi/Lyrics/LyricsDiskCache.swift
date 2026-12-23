@@ -17,6 +17,12 @@ actor LyricsDiskCache {
     private static let provisionalTranslationLifetime: TimeInterval = 3 * 24 * 60 * 60
     /// lrc.red を Apple Music より優先するようにした日時（2026-12-12 00:00 JST）
     private static let lrcRedFirstSince = Date(timeIntervalSince1970: 1_797_001_200)
+    /// PetitLyrics を KuGou などより優先するようにした日時（2026-12-23 21:44 JST）
+    private static let petitLyricsRaisedSince = Date(timeIntervalSince1970: 1_798_029_858)
+    /// PetitLyrics の方が優先される取得元
+    private static let belowPetitLyrics: Set<LyricsSource> = [
+        .liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind,
+    ]
 
     private struct Entry: Codable {
         enum Kind: String, Codable { case synced, plain, instrumental, notFound }
@@ -53,7 +59,10 @@ actor LyricsDiskCache {
               entry.kind != .notFound || entry.checkedAll == true,
               // lrc.red を Apple Music より優先するようにしたので（2026-12-12）、それより前に保存した
               // Apple Music の歌詞は探し直す（lrc.red にもあれば lrc.red に変わる）
-              entry.source != .liriqoAppleMusic || entry.savedAt >= Self.lrcRedFirstSince else {
+              entry.source != .liriqoAppleMusic || entry.savedAt >= Self.lrcRedFirstSince,
+              // 同じく、PetitLyrics を上げる前に保存した、それより下の取得元の歌詞と時刻なしの歌詞も探し直す
+              entry.savedAt >= Self.petitLyricsRaisedSince
+                || (entry.kind != .plain && entry.source.map(Self.belowPetitLyrics.contains) != true) else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

@@ -217,6 +217,8 @@ enum LyricsSource: String, Sendable, Codable {
     case lrcRed = "lrc.red"
     /// LiriQo 経由の歌詞は、どの取得元のものかも表示する
     case liriqoAppleMusic = "LiriQo(Apple Music)"
+    /// YouTube Music の歌詞のうち、提供元が LyricFind のもの
+    case liriqoLyricFind = "LiriQo(LyricFind)"
     case liriqoUnison = "LiriQo(Unison)"
     case liriqoPetitLyrics = "LiriQo(PetitLyrics)"
     case liriqoLRCLIB = "LiriQo(LRCLIB)"
@@ -248,8 +250,8 @@ enum LyricsService {
     /// 歌詞を探す（選び方は `LiriQoClient.select`）
     /// 1. 再生元の名前に加え、Apple のカタログで別の表記（日本語表記・英語表記）を調べる
     /// 2. すべての表記で、Deezer と lrc.red から曲の ISRC を探す（`ISRCResolver`）
-    /// 3. lrc.red の歌詞を ISRC で取り、同時に ISRC を付けて LiriQo（Apple Music・Unison、
-    ///    最後の手段に KuGou・LRCLIB・YouTube Music）に問い合わせる。
+    /// 3. lrc.red の歌詞を ISRC で取り、同時に ISRC を付けて LiriQo（Apple Music・Unison・PetitLyrics・
+    ///    KuGou・LRCLIB・YouTube Music）に問い合わせる。
     ///    LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
     /// 4. LiriQo が Apple Music の歌詞を返さず、lrc.red にも単語単位の歌詞が無ければ、
     ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
