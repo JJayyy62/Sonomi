@@ -154,9 +154,7 @@ struct SearchView: View {
         if !found.artists.isEmpty {
             Section("アーティスト") {
                 ForEach(found.artists) { artist in
-                        NavigationLink {
-                            CatalogArtistView(artist: artist)
-                        } label: {
+                        NavigationLink(value: AppRoute.catalogArtist(artist)) {
                             HStack(spacing: 12) {
                                 ArtworkView(url: artist.artworkURL, cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
                                     .frame(width: 48, height: 48)
@@ -169,9 +167,7 @@ struct SearchView: View {
     }
 
     private func collectionLink(_ collection: CatalogCollection) -> some View {
-        NavigationLink {
-            CatalogCollectionView(collection: collection)
-        } label: {
+        NavigationLink(value: AppRoute.collection(collection)) {
             TrackRow(title: collection.title, subtitle: collection.subtitle, artworkURL: collection.artworkURL)
         }
         .contextMenu { EnqueueMenu(content: collection.content) }
@@ -208,9 +204,7 @@ struct SearchView: View {
             if !results.albums.isEmpty {
                 Section("アルバム") {
                     ForEach(results.albums) { album in
-                        NavigationLink {
-                            AppleMusicAlbumView(album: album)
-                        } label: {
+                        NavigationLink(value: AppRoute.appleAlbum(album)) {
                             TrackRow(title: album.title, subtitle: album.artistName,
                                      artworkURL: album.artwork?.url(width: 120, height: 120))
                         }
@@ -220,9 +214,7 @@ struct SearchView: View {
             if !results.playlists.isEmpty {
                 Section("プレイリスト") {
                     ForEach(results.playlists) { playlist in
-                        NavigationLink {
-                            AppleMusicPlaylistView(playlist: playlist)
-                        } label: {
+                        NavigationLink(value: AppRoute.applePlaylist(playlist)) {
                             TrackRow(title: playlist.name, subtitle: playlist.curatorName,
                                      artworkURL: playlist.artwork?.url(width: 120, height: 120))
                         }
@@ -232,9 +224,7 @@ struct SearchView: View {
             if !results.artists.isEmpty {
                 Section("アーティスト") {
                     ForEach(results.artists) { artist in
-                        NavigationLink {
-                            AppleMusicArtistView(artist: artist)
-                        } label: {
+                        NavigationLink(value: AppRoute.appleArtist(artist)) {
                             HStack(spacing: 12) {
                                 ArtworkView(url: artist.artwork?.url(width: 120, height: 120), cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
                                     .frame(width: 48, height: 48)
@@ -255,9 +245,7 @@ struct SearchView: View {
             Section(section.title) {
                 ForEach(section.items) { item in
                     if item.isBrowsable {
-                        NavigationLink {
-                            BrowseView(title: item.title, objectID: item.id, container: item)
-                        } label: {
+                        NavigationLink(value: AppRoute.browse(title: item.title, id: item.id, container: item)) {
                             TrackRow(title: item.title, subtitle: item.artist, artworkURL: item.artworkURL(host: store.artworkHost))
                         }
                     } else {

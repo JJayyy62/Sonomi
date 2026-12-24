@@ -18,6 +18,7 @@ struct AppleMusicAlbumView: View {
                     artworkURL: album.artwork?.url(width: 600, height: 600),
                     title: album.title,
                     subtitle: album.artistName,
+                    artist: .artist(ofAlbum: album.id.rawValue, by: album.artistName, service: .appleMusic),
                     detail: [album.genreNames.first, album.releaseDate.map { String(Calendar.current.component(.year, from: $0)) }]
                         .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
                     badges: badges,
@@ -173,9 +174,7 @@ struct AppleMusicArtistView: View {
             if !albums.isEmpty {
                 Section("アルバム") {
                     ForEach(albums) { album in
-                        NavigationLink {
-                            AppleMusicAlbumView(album: album)
-                        } label: {
+                        NavigationLink(value: AppRoute.appleAlbum(album)) {
                             TrackRow(title: album.title,
                                      subtitle: album.releaseDate.map { String(Calendar.current.component(.year, from: $0)) },
                                      artworkURL: album.artwork?.url(width: 120, height: 120))

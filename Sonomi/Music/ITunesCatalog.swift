@@ -173,6 +173,26 @@ enum ITunesCatalog {
         return results?.compactMap(\.track) ?? []
     }
 
+    /// 曲が入っているアルバム
+    static func album(ofSong songID: String) async throws -> CatalogCollection {
+        guard let song = try await request("lookup", ["id": songID]).first(where: { $0.kind == "song" }),
+              let albumID = song.collectionId,
+              let album = try await request("lookup", ["id": String(albumID)]).lazy.compactMap(\.album).first
+        else { throw URLError(.resourceUnavailable) }
+        return album
+    }
+
+    /// 曲・アルバムのアーティスト（共演では、最初に書かれているアーティスト）
+    static func artist(ofSongOrAlbum id: String) async throws -> CatalogArtist {
+        guard let item = try await request("lookup", ["id": id]).first,
+              let artistID = item.artistId,
+              let artist = try await request("lookup", ["id": String(artistID)]).lazy.compactMap(\.artist).first
+        else { throw URLError(.resourceUnavailable) }
+        // 共演の表記しか手元にないときは、ほかの曲から単独の名前を調べさせる
+        let known = item.artistName.map(isCollaboration) == true ? [] : [item]
+        return await localizedArtists([artist], from: known).first ?? artist
+    }
+
     // MARK: - Request
 
     private struct Response: Decodable { let results: [Item] }

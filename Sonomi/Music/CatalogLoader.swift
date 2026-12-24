@@ -28,6 +28,27 @@ enum CatalogLoader {
         }
     }
 
+    static func album(of song: CatalogSong) async throws -> CatalogCollection {
+        switch song.service {
+        case .spotify: return try await SpotifyService.shared.album(ofTrack: song.id)
+        case .appleMusic: return try await ITunesCatalog.album(ofSong: song.id)
+        }
+    }
+
+    static func artist(of song: CatalogSong) async throws -> CatalogArtist {
+        switch song.service {
+        case .spotify: return try await SpotifyService.shared.artist(ofTrack: song.id)
+        case .appleMusic: return try await ITunesCatalog.artist(ofSongOrAlbum: song.id)
+        }
+    }
+
+    static func artist(ofAlbum albumID: String, service: StreamingService) async throws -> CatalogArtist {
+        switch service {
+        case .spotify: return try await SpotifyService.shared.artist(ofAlbum: albumID)
+        case .appleMusic: return try await ITunesCatalog.artist(ofSongOrAlbum: albumID)
+        }
+    }
+
     static func artistAlbums(_ artist: CatalogArtist) async throws -> [CatalogCollection] {
         switch artist.service {
         case .spotify: return try await SpotifyService.shared.artistAlbums(artist)

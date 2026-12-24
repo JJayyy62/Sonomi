@@ -210,6 +210,7 @@ struct NowPlayingView: View {
                 MarqueeText(store.displayArtist ?? "", leadingBleed: 10, trailingBleed: 8)
                     .font(.subheadline)
                     .foregroundStyle(.white.opacity(0.6))
+                    .modifier(SongPageMenu(name: store.displayArtist ?? ""))
             }
             // 曲名とアーティスト名は、そろって流れ始める
             .marqueeGroup()
@@ -277,6 +278,7 @@ struct PlayerControls: View {
                 MarqueeText(subtitle, leadingBleed: 26, trailingBleed: 8)
                     .font(.title3)
                     .foregroundStyle(.white.opacity(0.6))
+                    .modifier(SongPageMenu(name: subtitle))
                 // 音楽の取得元（Apple Music など）は歌手名の下の段に出す
                 if let source = store.currentSource {
                     ServiceTag(source: source, size: 10)
@@ -367,6 +369,43 @@ struct PlayerControls: View {
     private func toggle(_ target: NowPlayingView.Panel) {
         withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
             panel = panel == target ? .none : target
+        }
+    }
+}
+
+/// アーティスト名を押すと、曲のアルバム・アーティストのページを選べるようにする（Apple Music と同じ）
+private struct SongPageMenu: ViewModifier {
+    @Environment(SonosStore.self) private var store
+    @Environment(SpotifyService.self) private var spotify
+    @Environment(AppNavigator.self) private var navigator: AppNavigator?
+    /// 読み上げ用の、表示している名前
+    let name: String
+
+    /// ページを開ける曲。Spotify はログインしていないと調べられない
+    private var song: CatalogSong? {
+        guard let song = store.catalogSong, song.service != .spotify || spotify.isConnected else { return nil }
+        return song
+    }
+
+    func body(content: Content) -> some View {
+        if let song, let navigator {
+            content
+                .accessibilityHidden(true)
+                // 文字をメニューのラベルにすると横に流れる動きが止まりうるので、透明なメニューを上に重ねる
+                .overlay {
+                    Menu {
+                        Button("アルバムへ移動", systemImage: "square.stack") { navigator.open(.album(of: song)) }
+                        Button("アーティストへ移動", systemImage: "music.mic") { navigator.open(.artist(of: song)) }
+                    } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .accessibilityLabel(name)
+                    .accessibilityHint("アルバムやアーティストへ移動します")
+                    // 文字は細いので、押せる範囲を上下に少し広げる
+                    .padding(.vertical, -6)
+                }
+        } else {
+            content
         }
     }
 }

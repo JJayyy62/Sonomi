@@ -23,8 +23,7 @@ struct RootView: View {
     }
 
     @Environment(SonosStore.self) private var store
-    @State private var section: Section = .home
-    @State private var showNowPlaying = false
+    @State private var navigator = AppNavigator()
     /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
     @State private var nowPlayingPanel: NowPlayingView.Panel = .none
     @Namespace private var playerTransition
@@ -37,32 +36,34 @@ struct RootView: View {
     var body: some View {
         // Apple Music と同じく、標準のタブ（Liquid Glass）の上にミニプレイヤーを浮かべる。
         // 下へスクロールするとタブが縮み、ミニプレイヤーはその横に並ぶ
-        TabView(selection: $section) {
+        TabView(selection: $navigator.section) {
             Tab(Section.home.title, systemImage: Section.home.symbol, value: Section.home) {
-                NavigationStack { HomeView() }
+                stack(.home) { HomeView() }
             }
             Tab(Section.library.title, systemImage: Section.library.symbol, value: Section.library) {
-                NavigationStack { LibraryView() }
+                stack(.library) { LibraryView() }
             }
             // 検索の役割を付けたタブ（システムが検索用の見た目・動きにする）
             Tab(Section.search.title, systemImage: Section.search.symbol, value: Section.search, role: .search) {
-                NavigationStack { SearchView() }
+                stack(.search) { SearchView() }
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
         .tabViewBottomAccessory {
-            MiniPlayer { showNowPlaying = true }
+            MiniPlayer { navigator.showNowPlaying = true }
                 .matchedTransitionSource(id: "miniPlayer", in: playerTransition)
         }
-        .sensoryFeedback(.selection, trigger: section)
+        .sensoryFeedback(.selection, trigger: navigator.section)
         .background(Theme.ink.ignoresSafeArea())
-        .fullScreenCover(isPresented: $showNowPlaying) {
+        .fullScreenCover(isPresented: $navigator.showNowPlaying) {
             NowPlayingView(panel: $nowPlayingPanel)
                 .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerTransition))
                 // 下へスワイプして閉じている間、下げた画面の上に元の画面が見えるよう、覆いの背景は透明にする
                 // （再生画面は自分の背景で全体を塗っている）
                 .presentationBackground(.clear)
         }
+        // 覆い（再生画面）にも、タブの中の画面にも渡す
+        .environment(navigator)
         #if DEBUG
         .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0) }
         .sheet(isPresented: Binding(get: { linkSheetText != nil }, set: { if !$0 { linkSheetText = nil } })) {
@@ -72,7 +73,7 @@ struct RootView: View {
         .sonosToast()
         // ロック画面・ダイナミックアイランドの表示をタップして開かれたら、再生画面を出す
         .onOpenURL { url in
-            if url == NowPlayingLink.url { showNowPlaying = true }
+            if url == NowPlayingLink.url { navigator.showNowPlaying = true }
         }
         // つまみ（2本指の回転）で音量を変えている間は、指の下のボタンが押されないようにする
         .disabled(KnobState.shared.isTurning)
@@ -83,6 +84,13 @@ struct RootView: View {
             if LyricsPreviewRequest.fromLaunchArguments != nil { return }
             #endif
             store.start()
+        }
+    }
+
+    /// タブの中身。積む画面は `AppNavigator` が持ち、再生画面からもページを開ける
+    private func stack(_ section: Section, @ViewBuilder root: () -> some View) -> some View {
+        NavigationStack(path: navigator.path(for: section)) {
+            root().navigationDestination(for: AppRoute.self) { AppRouteView(route: $0) }
         }
     }
 }

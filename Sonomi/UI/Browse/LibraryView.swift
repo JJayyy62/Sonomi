@@ -30,14 +30,8 @@ struct LibraryView: View {
             // Apple Music API が使えないときは、開いても空になる行は出さない
             if music.apiAvailable != false {
                 Section {
-                    appleRow("プレイリスト", symbol: "music.note.list") {
-                        CatalogListView(title: "プレイリスト", load: { await music.libraryPlaylists() },
-                                        problem: { music.apiProblem ?? music.libraryProblem })
-                    }
-                    appleRow("アルバム", symbol: "square.stack") {
-                        CatalogListView(title: "アルバム", load: { await music.libraryAlbums() },
-                                        problem: { music.apiProblem ?? music.libraryProblem })
-                    }
+                    appleRow("プレイリスト", symbol: "music.note.list", route: .libraryPlaylists)
+                    appleRow("アルバム", symbol: "square.stack", route: .libraryAlbums)
                 } header: {
                     ServiceTag(service: .appleMusic, size: 11)
                 } footer: {
@@ -60,9 +54,8 @@ struct LibraryView: View {
         .navigationTitle("ライブラリ")
     }
 
-    private func appleRow<Destination: View>(_ title: String, symbol: String,
-                                             @ViewBuilder destination: @escaping () -> Destination) -> some View {
-        NavigationLink(destination: destination) {
+    private func appleRow(_ title: String, symbol: String, route: AppRoute) -> some View {
+        NavigationLink(value: route) {
             HStack(spacing: 14) {
                 Image(systemName: symbol)
                     .font(.system(size: 16, weight: .semibold))
@@ -77,9 +70,7 @@ struct LibraryView: View {
     }
 
     private func row(_ entry: Entry) -> some View {
-        NavigationLink {
-            BrowseView(title: entry.title, objectID: entry.id)
-        } label: {
+        NavigationLink(value: AppRoute.browse(title: entry.title, id: entry.id)) {
             HStack(spacing: 14) {
                 Image(systemName: entry.symbol)
                     .font(.system(size: 16, weight: .semibold))
@@ -127,9 +118,7 @@ struct BrowseView: View {
             Section {
                 ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
                     if item.isBrowsable {
-                        NavigationLink {
-                            BrowseView(title: item.title, objectID: item.id, container: item)
-                        } label: {
+                        NavigationLink(value: AppRoute.browse(title: item.title, id: item.id, container: item)) {
                             TrackRow(title: item.title, subtitle: item.artist, artworkURL: item.artworkURL(host: store.artworkHost))
                         }
                         .contextMenu { menu(for: item) }
@@ -214,9 +203,12 @@ struct BrowseView: View {
 
 /// アルバム／プレイリストのヘッダー
 struct AlbumHeader: View {
+    @Environment(AppNavigator.self) private var navigator: AppNavigator?
     let artworkURL: URL?
     let title: String
     let subtitle: String?
+    /// アーティスト名（`subtitle`）を押すと開くページ。nil なら押せない
+    var artist: AppRoute?
     let detail: String?
     let badges: [AudioQuality.Badge]
     let play: () -> Void
@@ -232,10 +224,20 @@ struct AlbumHeader: View {
                 .font(.system(.title2, weight: .heavy))
                 .multilineTextAlignment(.center)
             if let subtitle {
-                Text(subtitle)
+                let name = Text(subtitle)
                     .font(.title3)
                     .foregroundStyle(Color.appAccent)
                     .multilineTextAlignment(.center)
+                if let artist, let navigator {
+                    // リスト全体の行が押せるようにならないよう、リンクではなくボタンにする
+                    Button { navigator.open(artist) } label: {
+                        name.contentShape(Rectangle().inset(by: -8))
+                    }
+                    .buttonStyle(PressableStyle())
+                    .accessibilityHint("アーティストへ移動します")
+                } else {
+                    name
+                }
             }
             if let detail {
                 Text(detail.uppercased()).font(Theme.label(11)).tracking(1).foregroundStyle(Theme.textTertiary)

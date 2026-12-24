@@ -98,9 +98,7 @@ struct CatalogTile: View {
     let collection: CatalogCollection
 
     var body: some View {
-        NavigationLink {
-            CatalogCollectionView(collection: collection)
-        } label: {
+        NavigationLink(value: AppRoute.collection(collection)) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: collection.artworkURL, cornerRadius: 10, seed: collection.title)
                     .frame(width: 160, height: 160)
@@ -161,6 +159,8 @@ struct CatalogCollectionView: View {
                     artworkURL: collection.artworkURL,
                     title: collection.title,
                     subtitle: collection.subtitle,
+                    artist: collection.kind == .album
+                        ? .artist(ofAlbum: collection.serviceID, by: collection.subtitle, service: collection.service) : nil,
                     detail: [collection.service.displayName, collection.detail].compactMap { $0 }.joined(separator: " · "),
                     badges: [],
                     play: { store.play(collection.content, shuffle: false) },
@@ -246,9 +246,7 @@ struct CatalogArtistView: View {
             if !albums.isEmpty {
                 Section("アルバム") {
                     ForEach(albums) { album in
-                        NavigationLink {
-                            CatalogCollectionView(collection: album)
-                        } label: {
+                        NavigationLink(value: AppRoute.collection(album)) {
                             TrackRow(title: album.title, subtitle: album.detail, artworkURL: album.artworkURL)
                         }
                     }
@@ -547,9 +545,7 @@ struct CatalogListView: View {
     var body: some View {
         List {
             ForEach(items) { item in
-                NavigationLink {
-                    CatalogCollectionView(collection: item)
-                } label: {
+                NavigationLink(value: AppRoute.collection(item)) {
                     TrackRow(title: item.title, subtitle: item.subtitle, artworkURL: item.artworkURL)
                 }
                 .contextMenu { EnqueueMenu(content: item.content) }

@@ -190,6 +190,31 @@ final class SpotifyService {
         }
     }
 
+    /// 曲が入っているアルバム
+    func album(ofTrack trackID: String) async throws -> CatalogCollection {
+        let track: SPTrack = try await get("tracks/\(trackID)", ["market": "from_token"])
+        guard let album = track.album else { throw URLError(.resourceUnavailable) }
+        return album.catalog
+    }
+
+    /// 曲のアーティスト（共演の曲では、最初に書かれているアーティスト）
+    func artist(ofTrack trackID: String) async throws -> CatalogArtist {
+        let track: SPTrack = try await get("tracks/\(trackID)", ["market": "from_token"])
+        return try await firstArtist(of: track.artists)
+    }
+
+    func artist(ofAlbum albumID: String) async throws -> CatalogArtist {
+        let album: SPAlbum = try await get("albums/\(albumID)", ["market": "from_token"])
+        return try await firstArtist(of: album.artists)
+    }
+
+    private func firstArtist(of artists: [SPArtist]?) async throws -> CatalogArtist {
+        guard let first = artists?.first else { throw URLError(.resourceUnavailable) }
+        // 曲やアルバムに付いているアーティストには写真がないので、取り直す（だめなら写真なしで出す）
+        let full: SPArtist? = try? await get("artists/\(first.id)")
+        return (full ?? first).catalog
+    }
+
     func artistAlbums(_ artist: CatalogArtist) async throws -> [CatalogCollection] {
         let page: Page<SPAlbum> = try await get("artists/\(artist.serviceID)/albums",
                                                 ["include_groups": "album,single", "limit": "50", "market": "from_token"])

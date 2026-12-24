@@ -234,7 +234,7 @@ struct FavoriteTile: View {
 
     var body: some View {
         if let collection = openableCollection {
-            NavigationLink { CatalogCollectionView(collection: collection) } label: { tile }
+            NavigationLink(value: AppRoute.collection(collection)) { tile }
                 .buttonStyle(PressableStyle())
                 .contextMenu { menu }
         } else {
@@ -333,13 +333,15 @@ struct FavoriteTile: View {
 struct AppleMusicTile: View {
     let item: AppleMusicItem
 
+    private var route: AppRoute {
+        switch item {
+        case .album(let album): return .appleAlbum(album)
+        case .playlist(let playlist): return .applePlaylist(playlist)
+        }
+    }
+
     var body: some View {
-        NavigationLink {
-            switch item {
-            case .album(let album): AppleMusicAlbumView(album: album)
-            case .playlist(let playlist): AppleMusicPlaylistView(playlist: playlist)
-            }
-        } label: {
+        NavigationLink(value: route) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: item.artworkURL(400), cornerRadius: 10, seed: item.title)
                     .frame(width: 160, height: 160)
