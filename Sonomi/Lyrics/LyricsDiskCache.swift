@@ -15,15 +15,6 @@ actor LyricsDiskCache {
     private static let missLifetime: TimeInterval = 24 * 60 * 60
     /// 予備のモデルで訳した翻訳など、もっと良くできる見込みのあるもの
     private static let provisionalTranslationLifetime: TimeInterval = 3 * 24 * 60 * 60
-    /// lrc.red を Apple Music より優先するようにした日時（2026-12-12 00:00 JST）
-    private static let lrcRedFirstSince = Date(timeIntervalSince1970: 1_797_001_200)
-    /// PetitLyrics を KuGou などより優先するようにした日時（2026-12-23 21:44 JST）
-    private static let petitLyricsRaisedSince = Date(timeIntervalSince1970: 1_798_029_858)
-    /// PetitLyrics の方が優先される取得元
-    private static let belowPetitLyrics: Set<LyricsSource> = [
-        .liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind,
-    ]
-
     /// 保存の鍵を版ごとに分けた日時（2026-12-25 00:00 JST）。それより前に保存した歌詞は、もう読まれない
     private static let keyedByVersionSince = Date(timeIntervalSince1970: 1_798_124_400)
 
@@ -60,12 +51,9 @@ actor LyricsDiskCache {
         let lifetime = entry.kind == .notFound ? Self.missLifetime : Self.foundLifetime
         guard Date().timeIntervalSince(entry.savedAt) < lifetime,
               entry.kind != .notFound || entry.checkedAll == true,
-              // lrc.red を Apple Music より優先するようにしたので（2026-12-12）、それより前に保存した
-              // Apple Music の歌詞は探し直す（lrc.red にもあれば lrc.red に変わる）
-              entry.source != .liriqoAppleMusic || entry.savedAt >= Self.lrcRedFirstSince,
-              // 同じく、PetitLyrics を上げる前に保存した、それより下の取得元の歌詞と時刻なしの歌詞も探し直す
-              entry.savedAt >= Self.petitLyricsRaisedSince
-                || (entry.kind != .plain && entry.source.map(Self.belowPetitLyrics.contains) != true) else {
+              // 取得元の優先順位を変える前に保存したものは、順番が変わった取得元なら探し直す
+              !LyricsOrderChange.isOutdated(source: entry.source, isUntimed: entry.kind == .plain, savedAt: entry.savedAt)
+        else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }

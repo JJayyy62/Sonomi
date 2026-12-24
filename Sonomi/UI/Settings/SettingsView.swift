@@ -3,13 +3,11 @@ import SwiftUI
 
 struct SettingsView: View {
     @Environment(SonosStore.self) private var store
-    @Environment(AppleMusicService.self) private var music
     @Environment(\.dismiss) private var dismiss
 
     @AppStorage(RotationVolumeController.enabledKey) private var rotationEnabled = true
     @AppStorage(RotationVolumeController.sensitivityKey) private var degreesPerStep = RotationVolumeController.standardDegreesPerStep
     @AppStorage(LockScreenPlayback.liveActivityKey) private var lockScreenEnabled = true
-    @Environment(SpotifyService.self) private var spotify
     @State private var manualHost = ""
     @State private var showLink = false
     @State private var lyricsCacheUsage: (count: Int, bytes: Int)?
@@ -224,10 +222,7 @@ struct SettingsView: View {
     }
 
     private func status(of service: StreamingService) -> String {
-        switch service {
-        case .appleMusic: return music.isAuthorized ? "連携済み" : "未連携"
-        case .spotify: return spotify.isConnected ? "ログイン済み" : (spotify.clientID.isEmpty ? "未設定" : "未ログイン")
-        }
+        service.adapter.connectionStatus
     }
 
     private func saveGeminiKey() {
@@ -351,14 +346,7 @@ private struct SpotifyLoginRow: View {
     var body: some View {
         Button("Spotifyにログイン", systemImage: "person.crop.circle") {
             Task {
-                do {
-                    let url = try spotify.authorizationURL()
-                    let callback = try await webAuthenticationSession.authenticate(
-                        using: url, callbackURLScheme: SpotifyService.callbackScheme, preferredBrowserSession: .shared)
-                    try await spotify.completeLogin(callback: callback)
-                } catch {
-                    if (error as? ASWebAuthenticationSessionError)?.code != .canceledLogin { store.show(error) }
-                }
+                do { try await spotify.login(using: webAuthenticationSession) } catch { store.show(error) }
             }
         }
     }

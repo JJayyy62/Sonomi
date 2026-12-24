@@ -26,10 +26,10 @@ enum AppRoute: Hashable {
 }
 
 extension AppRoute {
-    /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、ログインしていない Spotify の曲は nil
-    static func album(ofTrack track: CatalogTrack, spotifyConnected: Bool) -> AppRoute? {
+    /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、ログインしないと調べられないサービス（Spotify）でログインしていない曲は nil
+    static func album(ofTrack track: CatalogTrack, isConnected: Bool) -> AppRoute? {
         if !track.serviceID.isEmpty {
-            guard track.service != .spotify || spotifyConnected else { return nil }
+            guard !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
             return .album(of: CatalogSong(service: track.service, id: track.serviceID))
         }
         guard track.service == .appleMusic, !track.title.isEmpty, track.album?.isEmpty == false else { return nil }
@@ -40,7 +40,7 @@ extension AppRoute {
     static func artist(ofAlbum albumID: String, by name: String, service: StreamingService) -> AppRoute? {
         let compilations = ["", "various artists", "ヴァリアス・アーティスト"]
         guard !compilations.contains(name.lowercased()),
-              service != .appleMusic || AppleMusicSonos.isCatalogAlbumID(albumID) else { return nil }
+              service.adapter.hasArtistPage(albumID: albumID) else { return nil }
         return .albumArtist(service: service, albumID: albumID)
     }
 }

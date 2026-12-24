@@ -376,14 +376,13 @@ struct PlayerControls: View {
 /// アーティスト名を押すと、曲のアルバム・アーティストのページを選べるようにする（Apple Music と同じ）
 private struct SongPageMenu: ViewModifier {
     @Environment(SonosStore.self) private var store
-    @Environment(SpotifyService.self) private var spotify
     @Environment(AppNavigator.self) private var navigator: AppNavigator?
     /// 読み上げ用の、表示している名前
     let name: String
 
     /// ページを開ける曲。Spotify はログインしていないと調べられない
     private var song: CatalogSong? {
-        guard let song = store.catalogSong, song.service != .spotify || spotify.isConnected else { return nil }
+        guard let song = store.catalogSong, song.service.adapter.canBrowseCatalog else { return nil }
         return song
     }
 

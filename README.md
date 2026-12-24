@@ -138,9 +138,11 @@ Apple Music の曲・アルバム・プレイリストは、**Sonos に登録さ
 Sonomi/
 ├── App/          エントリーポイント、デッキ（画面切り替え＋ミニプレイヤー）
 ├── Sonos/        SOAPクライアント、DIDL/XMLパーサー、トポロジー、Bonjour検出、SonosStore（状態と操作）
-├── Music/        サービス定義と Sonos 用 URI の組み立て、共有リンクの解析、MusicKit、Spotify Web API
-├── Lyrics/       lrc.red / LiriQo クライアント、TTMLパーサー、歌詞の状態、端末への保存
+├── Music/        サービス定義、共有リンクの解析、曲のカタログ照合、MusicKit、Spotify Web API
+│   └── Services/     音楽サービスごとの違い（URI・ID・リンク・カタログ）を 1 サービス 1 ファイルにまとめたもの
+├── Lyrics/       lrc.red / LiriQo / LRCLIB クライアント、取得元の優先順位、TTMLパーサー、歌詞の状態、端末への保存
 │   └── Translation/  翻訳エンジン（歌詞の整理、頼み方、返事の確認、Gemini クライアント）
+├── Networking/   通信の共通の部分
 ├── Quality/      音源品質の判定
 ├── Gesture/      2本指回転による音量操作と音量ダイヤル表示
 ├── System/       ロック画面の表示（Live Activity）、ロック画面のボタンの感触
@@ -148,6 +150,12 @@ Sonomi/
 Shared/           アプリとウィジェット拡張で共有：Live Activity の内容、ロック画面のボタン（App Intents）、ジャケット画像の共有フォルダ
 SonomiWidgets/    ウィジェット拡張：ロック画面・ダイナミックアイランドの表示
 ```
+
+### 機能を足すとき
+
+- **音楽サービスを足す**: `Music/Services/` に `StreamingServiceAdapter` に合う型を 1 つ書き、`StreamingService` に case を足します。つなぐカード・設定・検索の画面は、足し忘れるとコンパイルエラーになります。ホームに棚を出すなら `HomeView` にも足します
+- **LiriQo の取得元を足す・優先順位を変える**: `Lyrics/LiriQoProvider.swift` の表の並びを変え、順番が下がった取得元を同じファイルの `LyricsOrderChange` に足します（保存済みの歌詞を探し直すため）
+- **曲をカタログや歌詞で探す**: `SongQuery` を渡します。再生中の曲・キューの曲・次に流れる曲は `songQuery` で作れます
 
 ## 既知の制限
 

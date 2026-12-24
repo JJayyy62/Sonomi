@@ -1,6 +1,6 @@
 import Foundation
 
-/// Apple Music（Sonos のサービスID 204）固有の補助。URI の組み立ては SonosServiceURI に共通化している
+/// Apple Music（Sonos のサービスID 204）固有の補助。URI の組み立てなど、ほかのサービスと同じ形の処理は AppleMusicAdapter にある
 enum AppleMusicSonos {
     enum Content {
         case song(id: String, title: String)

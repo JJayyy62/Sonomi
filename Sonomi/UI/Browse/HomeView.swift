@@ -19,12 +19,7 @@ struct HomeView: View {
     private func shows(_ service: StreamingService) -> Bool { filter == nil || filter == service }
 
     /// まだつないでいないサービス（「すべて」のときに案内カードを出す）
-    private var unconnected: [StreamingService] {
-        var list: [StreamingService] = []
-        if !music.isAuthorized { list.append(.appleMusic) }
-        if !spotify.isConnected { list.append(.spotify) }
-        return list
-    }
+    private var unconnected: [StreamingService] { StreamingService.allCases.filter(needsCard) }
 
     var body: some View {
         ScrollView {
@@ -147,10 +142,7 @@ struct HomeView: View {
     }
 
     private func needsCard(_ service: StreamingService) -> Bool {
-        switch service {
-        case .appleMusic: return !music.isAuthorized
-        case .spotify: return !spotify.isConnected
-        }
+        !service.adapter.isConnected
     }
 
     private func reload() async {
@@ -229,7 +221,6 @@ struct Shelf<Content: View>: View {
 /// Sonosのお気に入り。プレイリスト・アルバムは押すと開き（曲を選んで再生できる）、曲やラジオは押すと再生する
 struct FavoriteTile: View {
     @Environment(SonosStore.self) private var store
-    @Environment(SpotifyService.self) private var spotify
     let favorite: DIDLItem
 
     var body: some View {
@@ -246,40 +237,11 @@ struct FavoriteTile: View {
 
     /// 開いて曲の一覧を出せるお気に入り（Apple Music のプレイリスト・アルバム、Spotify にログイン済みならそのプレイリスト・アルバム）
     private var openableCollection: CatalogCollection? {
-        guard let uri = favorite.resURI?.removingPercentEncoding, uri.hasPrefix("x-rincon-cpcontainer:") else { return nil }
-        let artwork = favorite.artworkURL(host: store.artworkHost)
-        func id(after marker: String) -> String? {
-            guard let range = uri.range(of: marker, options: .caseInsensitive) else { return nil }
-            let rest = uri[range.upperBound...]
-            let value = rest.prefix { $0 != "?" && $0 != "&" && $0 != "/" }
-            return value.isEmpty ? nil : String(value)
-        }
-        switch StreamingService.detect(favorite) {
-        case .appleMusic:
-            if let playlist = id(after: "libraryplaylist:") {
-                return CatalogCollection(service: .appleMusic, kind: .playlist, serviceID: playlist, title: favorite.title,
-                                         subtitle: "お気に入り", artworkURL: artwork)
-            }
-            // ライブラリに追加したアルバム（ID が l. で始まる）
-            if let album = id(after: "libraryalbum:") {
-                return CatalogCollection(service: .appleMusic, kind: .album, serviceID: album, title: favorite.title,
-                                         subtitle: "お気に入り", artworkURL: artwork)
-            }
-            if let album = id(after: "album:"), album.allSatisfy(\.isNumber) {
-                return CatalogCollection(service: .appleMusic, kind: .album, serviceID: album, title: favorite.title,
-                                         subtitle: "お気に入り", artworkURL: artwork)
-            }
-        case .spotify where spotify.isConnected:
-            for kind in [ServiceContent.Kind.playlist, .album] {
-                if let value = id(after: "spotify:\(kind.rawValue):") {
-                    return CatalogCollection(service: .spotify, kind: kind, serviceID: value, title: favorite.title,
-                                             subtitle: "お気に入り", artworkURL: artwork)
-                }
-            }
-        default:
-            break
-        }
-        return nil
+        guard let uri = favorite.resURI?.removingPercentEncoding, uri.hasPrefix("x-rincon-cpcontainer:"),
+              let service = StreamingService.detect(favorite), service.adapter.canBrowseCatalog,
+              let found = service.adapter.collection(inFavorite: uri) else { return nil }
+        return CatalogCollection(service: service, kind: found.kind, serviceID: found.id, title: favorite.title,
+                                 subtitle: "お気に入り", artworkURL: favorite.artworkURL(host: store.artworkHost))
     }
 
     private var tile: some View {

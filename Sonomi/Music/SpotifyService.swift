@@ -1,7 +1,9 @@
+import AuthenticationServices
 import CryptoKit
 import Foundation
 import Observation
 import Security
+import SwiftUI
 
 /// Spotify Web API（カタログの検索・ホームの棚・アルバムの曲一覧）
 ///
@@ -59,6 +61,17 @@ final class SpotifyService {
             .init(name: "scope", value: Self.scopes),
         ]
         return components.url!
+    }
+
+    /// ログインの画面を出して、ログインする。利用者が画面を閉じたときは何もしない
+    func login(using session: WebAuthenticationSession) async throws {
+        do {
+            let callback = try await session.authenticate(
+                using: authorizationURL(), callbackURLScheme: Self.callbackScheme, preferredBrowserSession: .shared)
+            try await completeLogin(callback: callback)
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            return
+        }
     }
 
     func completeLogin(callback: URL) async throws {

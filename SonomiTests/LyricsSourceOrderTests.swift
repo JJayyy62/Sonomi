@@ -86,4 +86,31 @@ struct LyricsSourceOrderTests {
         #expect(await cache.load("plain") == nil)
         #expect(await cache.load("new") != nil)
     }
+
+    /// 順番を変える前に保存した歌詞のうち、順番が下になった取得元のものだけを探し直す
+    @Test func onlyLoweredSourcesAreOutdated() {
+        func outdated(_ source: LyricsSource?, untimed: Bool = false, at seconds: TimeInterval) -> Bool {
+            LyricsOrderChange.isOutdated(source: source, isUntimed: untimed, savedAt: Date(timeIntervalSince1970: seconds))
+        }
+        #expect(outdated(.liriqoAppleMusic, at: 1_797_001_199))
+        #expect(!outdated(.liriqoAppleMusic, at: 1_797_001_200))
+        #expect(!outdated(.lrcRed, at: 1_797_001_199))
+        for source in [LyricsSource.liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind] {
+            #expect(outdated(source, at: 1_798_029_857))
+            #expect(!outdated(source, at: 1_798_029_858))
+        }
+        for source in [LyricsSource.liriqoUnison, .liriqoPetitLyrics, .lrcRed, .lrclib, nil] {
+            #expect(!outdated(source, at: 1_798_029_857))
+            #expect(outdated(source, untimed: true, at: 1_798_029_857))
+            #expect(!outdated(source, untimed: true, at: 1_798_029_858))
+        }
+    }
+
+    /// 端末に保存する値なので、変えると保存済みの歌詞が読めなくなる
+    @Test func savedSourceNamesNeverChange() {
+        #expect([LyricsSource.lrcRed, .lrclib, .liriqoAppleMusic, .liriqoLyricFind, .liriqoUnison, .liriqoPetitLyrics,
+                 .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoKuGou, .liriqo].map(\.rawValue)
+                == ["lrc.red", "LRCLIB", "LiriQo(Apple Music)", "LiriQo(LyricFind)", "LiriQo(Unison)",
+                    "LiriQo(PetitLyrics)", "LiriQo(LRCLIB)", "LiriQo(YouTube Music)", "LiriQo(KuGou)", "LiriQo"])
+    }
 }

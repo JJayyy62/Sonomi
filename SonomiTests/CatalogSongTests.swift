@@ -49,18 +49,18 @@ struct AlbumOfTrackTests {
     }
 
     @Test func songWithAnIDOpensItsAlbum() {
-        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "123"), spotifyConnected: false)
+        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "123"), isConnected: false)
                 == .album(of: CatalogSong(service: .appleMusic, id: "123")))
-        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), spotifyConnected: true)
+        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), isConnected: true)
                 == .album(of: CatalogSong(service: .spotify, id: "abc")))
-        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), spotifyConnected: false) == nil)
+        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), isConnected: false) == nil)
     }
 
     @Test func librarySongIsMatchedByName() {
         let song = CatalogTrack.appleMusic(id: "i.4YBNe8mIxGvL0gE", title: "芽吹くとき", artist: "yonige",
                                            album: "芽吹くとき - EP", duration: 219)
-        #expect(AppRoute.album(ofTrack: song, spotifyConnected: false) == .albumMatching(song))
-        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "", album: nil), spotifyConnected: false) == nil)
+        #expect(AppRoute.album(ofTrack: song, isConnected: false) == .albumMatching(song))
+        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "", album: nil), isConnected: false) == nil)
     }
 
     @Test func matchedSongComesFromItsPage() {

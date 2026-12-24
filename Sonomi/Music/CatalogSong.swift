@@ -12,19 +12,16 @@ struct CatalogSong: Hashable, Sendable {
     ///     自分のライブラリから再生した曲は URI に公開の曲 ID が入らないので使う
     /// - Returns: 曲の ID が分からない曲（ラジオ・AirPlay など）は nil
     init?(uri: String, liveObjectID: String?, catalogURL: URL? = nil) {
-        let spotifyPattern = #"spotify(?:%3a|:)track(?:%3a|:)([a-z0-9]{22})(?![a-z0-9])"#
-        if let id = AppleMusicSonos.catalogSongID(in: uri) {
-            self.init(service: .appleMusic, id: id)
-        } else if let id = uri.firstMatch(spotifyPattern) ?? liveObjectID?.firstMatch(spotifyPattern) {
-            self.init(service: .spotify, id: id)
-        } else if StreamingService.detect(in: uri) == .appleMusic, let catalogURL,
-                  let id = URLComponents(url: catalogURL, resolvingAgainstBaseURL: false)?
-                      .queryItems?.first(where: { $0.name == "i" })?.value {
-            // Spotify の曲を Apple のカタログと照合した結果は使わない（聴いているサービスのページを開く）
-            self.init(service: .appleMusic, id: id)
-        } else {
-            return nil
+        for service in StreamingService.allCases {
+            if let id = service.adapter.songID(inURI: uri, liveObjectID: liveObjectID) {
+                self.init(service: service, id: id)
+                return
+            }
         }
+        // Spotify の曲を Apple のカタログと照合した結果は使わない（聴いているサービスのページを開く）
+        guard let catalogURL, let service = StreamingService.detect(in: uri),
+              let id = service.adapter.songID(inCatalogPage: catalogURL) else { return nil }
+        self.init(service: service, id: id)
     }
 
     init(service: StreamingService, id: String) {
@@ -36,8 +33,6 @@ struct CatalogSong: Hashable, Sendable {
 extension TrackNameLocalizer.CatalogMatch {
     /// 照合した曲
     var catalogSong: CatalogSong? {
-        guard let id = songURL.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })?
-                  .queryItems?.first(where: { $0.name == "i" })?.value else { return nil }
-        return CatalogSong(service: .appleMusic, id: id)
+        songURL.flatMap(AppleMusicAdapter().songID(inCatalogPage:)).map { CatalogSong(service: .appleMusic, id: $0) }
     }
 }

@@ -31,6 +31,12 @@ actor TrackNameLocalizer {
         var songURL: URL?
         /// ミリ秒まで分かっている長さ（秒）。歌詞がどの版のものかを確かめるのに使う。nil は以前の版で保存した結果
         var duration: Double?
+
+        /// `query` の表記と違うときの、カタログの表記。同じなら nil
+        func names(replacing query: SongQuery) -> TrackNames? {
+            guard title != query.title || artist != query.artist else { return nil }
+            return TrackNames(title: title, artist: artist, album: album ?? query.album)
+        }
     }
 
     /// 調べた結果（nil は「見つからなかった」）。回数制限や通信エラーで調べられなかった曲は入れない。
@@ -149,24 +155,14 @@ actor TrackNameLocalizer {
     }
 
     /// 曲名を日本語表記にする必要があるか（端末の言語が日本語で、元の表記がすべて英数字のとき）
-    static func needsLookup(title: String, artist: String) -> Bool {
-        guard prefersJapanese, !title.isEmpty else { return false }
+    static func needsLookup(_ query: SongQuery) -> Bool {
+        guard prefersJapanese, !query.title.isEmpty else { return false }
         // 曲名とアーティスト名のどちらかが英数字だけなら調べる。Sonos は曲名だけ日本語で、
         // アーティスト名はローマ字のことがある（例：「ロックンロールは鳴り止まないっ / Shinsei kamattechan」）
         func isRomanized(_ text: String) -> Bool {
             !text.isEmpty && text.unicodeScalars.allSatisfy(\.isASCII)
         }
-        return isRomanized(title) || isRomanized(artist)
-    }
-
-    /// 端末の言語での曲名・アーティスト名。元の表記と同じなら nil
-    func names(title: String, artist: String, album: String?, duration: Double,
-               catalogSongID: String?) async -> TrackNames? {
-        guard Self.needsLookup(title: title, artist: artist),
-              let match = await match(title: title, artist: artist, album: album, duration: duration,
-                                      catalogSongID: catalogSongID),
-              match.title != title || match.artist != artist else { return nil }
-        return TrackNames(title: match.title, artist: match.artist, album: match.album ?? album)
+        return isRomanized(query.title) || isRomanized(query.artist)
     }
 
     /// 歌詞を探すときに、再生元の名前に加えて使う別の表記。
@@ -174,24 +170,22 @@ actor TrackNameLocalizer {
     /// - 日本語表記の曲（AirPlay など）：米国のストアの表記（英語表記・ローマ字）
     /// lrc.red は英語表記・ローマ字で、Deezer は日本語表記で登録されていることが多く、片方だけでは歌詞を取りこぼす。
     /// 回数制限や通信エラーで調べられなかったときは nil（別の表記が無いと分かったときは空）
-    func alternateNames(title: String, artist: String, album: String?, duration: Double,
-                        catalogSongID: String?) async -> [TrackNameVariant]? {
+    func alternateNames(_ query: SongQuery) async -> [TrackNameVariant]? {
+        let title = query.title, artist = query.artist
         var names: [TrackNameVariant] = []
         var unknown = false
         // 英語表記・ローマ字が混じる名前（「Lemon / 米津玄師」「Anti-Hero / テイラー・スウィフト」）は、両方を調べる
-        if Self.needsLookup(title: title, artist: artist) {
-            if let match = await match(title: title, artist: artist, album: album, duration: duration,
-                                       catalogSongID: catalogSongID) {
+        if Self.needsLookup(query) {
+            if let match = await match(query) {
                 if match.title != title || match.artist != artist {
                     names.append(TrackNameVariant(title: match.title, artist: match.artist))
                 }
-            } else if isPending(title: title, artist: artist, album: album, duration: duration,
-                                catalogSongID: catalogSongID) {
+            } else if isPending(query) {
                 unknown = true
             }
         }
         if !(title + artist).unicodeScalars.allSatisfy(\.isASCII) {
-            switch await englishNames(title: title, artist: artist, duration: duration) {
+            switch await englishNames(title: title, artist: artist, duration: query.duration) {
             case .found(let english): if !names.contains(english) { names.append(english) }
             case .none: break
             case .unknown: unknown = true
@@ -246,26 +240,34 @@ actor TrackNameLocalizer {
     }
 
     /// 端末の地域ごとにストアの表記が違うので、地域も鍵に含める
-    private static func cacheKey(title: String, artist: String, album: String?, duration: Double,
-                                 catalogSongID: String?) -> String {
-        let song = catalogSongID.map { "id:\($0)" } ?? "q:\(title)|\(artist)|\(album ?? "")|\(Int(duration))".lowercased()
+    static func cacheKey(_ query: SongQuery) -> String {
+        let song = query.catalogSongID.map { "id:\($0)" }
+            ?? "q:\(query.title)|\(query.artist)|\(query.album ?? "")|\(Int(query.duration))".lowercased()
         return "\(country)|\(song)"
     }
 
     /// まだ結果が出ていない（回数制限や通信エラーで調べられなかった）か。true なら、時間をおいてもう一度調べるとよい
-    func isPending(title: String, artist: String, album: String?, duration: Double, catalogSongID: String?) -> Bool {
-        guard !title.isEmpty else { return false }
+    func isPending(_ query: SongQuery) -> Bool {
+        guard !query.title.isEmpty else { return false }
         loadFromDiskIfNeeded()
-        return cache[Self.cacheKey(title: title, artist: artist, album: album, duration: duration,
-                                   catalogSongID: catalogSongID)] == nil
+        return cache[Self.cacheKey(query)] == nil
+    }
+
+    /// カタログで曲を探す。回数制限や通信エラーで調べられなかったときは、`isNeeded` の間、15 秒おきに 5 回まで調べ直す
+    func matchRetrying(_ query: SongQuery, while isNeeded: @MainActor () -> Bool) async -> CatalogMatch? {
+        for attempt in 0..<6 {
+            if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
+            guard await isNeeded() else { return nil }
+            if let match = await match(query) { return match }
+            guard isPending(query) else { return nil }
+        }
+        return nil
     }
 
     /// カタログで曲を探す（結果は曲ごとに覚えておく）
-    func match(title: String, artist: String, album: String?, duration: Double,
-               catalogSongID: String?) async -> CatalogMatch? {
-        guard !title.isEmpty else { return nil }
-        let key = Self.cacheKey(title: title, artist: artist, album: album, duration: duration,
-                                catalogSongID: catalogSongID)
+    func match(_ query: SongQuery) async -> CatalogMatch? {
+        guard !query.title.isEmpty else { return nil }
+        let key = Self.cacheKey(query)
         loadFromDiskIfNeeded()
         if let cached = cache[key] { return cached }
         if let running = inflight[key] {
@@ -275,8 +277,7 @@ actor TrackNameLocalizer {
 
         let task = Task<Outcome, Never> { [weak self] in
             guard let self else { return .retryLater }
-            return await self.lookup(title: title, artist: artist, album: album, duration: duration,
-                                     catalogSongID: catalogSongID)
+            return await self.lookup(query)
         }
         inflight[key] = task
         let outcome = await task.value
@@ -301,9 +302,9 @@ actor TrackNameLocalizer {
     ///   （以前は長さだけで照合していたため、同じアーティストの長さが近い別の曲〈pink flamingo → Fallpoi〉を
     ///    取り違えることがあった）
     /// - 見つけた曲 ID を、端末の言語のストアで引き直して表示用の名前とアートワークを得る
-    private func lookup(title: String, artist: String, album: String?, duration: Double,
-                        catalogSongID: String?) async -> Outcome {
-        var songID = catalogSongID
+    private func lookup(_ query: SongQuery) async -> Outcome {
+        let title = query.title, artist = query.artist, album = query.album, duration = query.duration
+        var songID = query.catalogSongID
         /// 米国のストアで見つけた曲（端末の地域のストアにその ID がないときに使う）
         var usSong: Song?
         // 同じアルバムの曲目をすでに取ってあれば、問い合わせずにそこから探す
@@ -589,9 +590,7 @@ actor TrackNameLocalizer {
     private func request(_ path: String, _ query: [String: String]) async -> [Song]? {
         var components = URLComponents(string: "https://itunes.apple.com/\(path)")!
         components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        guard let url = components.url,
-              let (data, response) = try? await URLSession.shared.data(from: url),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard let url = components.url, let data = await HTTP.data(from: url) else { return nil }
         return (try? JSONDecoder().decode(Response.self, from: data))?.results
     }
 }

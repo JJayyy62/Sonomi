@@ -603,8 +603,7 @@ final class SonosStore {
         switch track.kind {
         case .track, .radio:
             // 歌詞は日本語表記でも探す（`TrackNameLocalizer.alternateNames`）。照合はカタログの曲 ID で行う
-            lyrics.load(title: track.title, artist: track.artist, album: track.album, duration: track.duration,
-                        catalogSongID: AppleMusicSonos.catalogSongID(in: track.uri))
+            lyrics.load(track.songQuery)
             scheduleLyricsPrefetch(after: track)
         case .tv, .lineIn:
             lyrics.clear()
@@ -626,15 +625,7 @@ final class SonosStore {
         lyricsPrefetchTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(Self.lyricsPrefetchDelay))
             guard let self, !Task.isCancelled, self.track?.identity == identity, !self.isInBackground else { return }
-            if let next = self.liveNextTrack {
-                self.lyrics.prefetch(title: next.name, artist: next.artist ?? "", album: next.album ?? "",
-                                     duration: Double(next.durationMillis ?? 0) / 1000,
-                                     catalogSongID: next.appleMusicSongID)
-            } else if let next = self.nextQueueItem {
-                self.lyrics.prefetch(title: next.title, artist: next.artist ?? "", album: next.album ?? "",
-                                     duration: next.durationSeconds ?? 0,
-                                     catalogSongID: next.resURI.flatMap(AppleMusicSonos.catalogSongID(in:)))
-            }
+            if let next = self.liveNextTrack?.songQuery ?? self.nextQueueItem?.songQuery { self.lyrics.prefetch(next) }
         }
     }
 
@@ -724,14 +715,11 @@ final class SonosStore {
             if let url = known.artworkURL { _ = await ImageLoader.shared.image(for: url) }
             return
         }
-        let artist = item.artist ?? ""
-        guard let match = await TrackNameLocalizer.shared.match(
-            title: item.title, artist: artist, album: item.album ?? "", duration: item.durationSeconds ?? 0,
-            catalogSongID: AppleMusicSonos.catalogSongID(in: uri)) else { return }
+        let query = item.songQuery
+        guard let match = await TrackNameLocalizer.shared.match(query) else { return }
         var details = PreparedDetails(isExplicit: match.explicit == true, songURL: match.songURL)
-        if service == .appleMusic, TrackNameLocalizer.needsLookup(title: item.title, artist: artist),
-           match.title != item.title || match.artist != artist {
-            details.names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album ?? "")
+        if service.adapter.hasRomanizedNames, TrackNameLocalizer.needsLookup(query) {
+            details.names = match.names(replacing: query)
         }
         // 読み込めた画像だけを使う（読み込めないと、表示が消えてしまう）
         if let url = match.artworkURL, await ImageLoader.shared.image(for: url) != nil { details.artworkURL = url }
@@ -770,8 +758,9 @@ final class SonosStore {
     private func loadCatalogDetails(_ track: TrackInfo) {
         guard track.kind == .track, StreamingService.detect(in: track.uri) != nil else { return }
         let identity = track.identity
+        let query = track.songQuery
         Task {
-            let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
+            let match = await TrackNameLocalizer.shared.matchRetrying(query) { self.track?.identity == identity }
             guard let match, self.track?.identity == identity else { return }
             self.catalogExplicit = match.explicit == true
             self.catalogSongURL = match.songURL
@@ -801,33 +790,15 @@ final class SonosStore {
         }
     }
 
-    /// カタログで曲を探す。回数制限などで調べられなかったときは、その曲を再生している間、少し待って調べ直す
-    private static func lookUpRetrying(_ track: TrackInfo,
-                                       stillCurrent: @escaping @MainActor () -> Bool) async -> TrackNameLocalizer.CatalogMatch? {
-        let songID = AppleMusicSonos.catalogSongID(in: track.uri)
-        for attempt in 0..<6 {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
-            guard stillCurrent() else { return nil }
-            if let match = await TrackNameLocalizer.shared.match(
-                title: track.title, artist: track.artist, album: track.album, duration: track.duration,
-                catalogSongID: songID) { return match }
-            guard await TrackNameLocalizer.shared.isPending(
-                title: track.title, artist: track.artist, album: track.album, duration: track.duration,
-                catalogSongID: songID) else { return nil }
-        }
-        return nil
-    }
-
     /// Apple Music の曲名がローマ字なら、カタログで日本語表記を探す
     private func localizeNames(_ track: TrackInfo) {
-        guard track.kind == .track, StreamingService.detect(in: track.uri) == .appleMusic,
-              TrackNameLocalizer.needsLookup(title: track.title, artist: track.artist) else { return }
+        guard track.kind == .track, StreamingService.detect(in: track.uri)?.adapter.hasRomanizedNames == true,
+              TrackNameLocalizer.needsLookup(track.songQuery) else { return }
         let identity = track.identity
+        let query = track.songQuery
         Task {
-            let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
-            guard let match, self.track?.identity == identity,
-                  match.title != track.title || match.artist != track.artist else { return }
-            let names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? track.album)
+            let match = await TrackNameLocalizer.shared.matchRetrying(query) { self.track?.identity == identity }
+            guard let names = match?.names(replacing: query), self.track?.identity == identity else { return }
             self.trackNames = names
         }
     }
@@ -1448,17 +1419,17 @@ final class SonosStore {
 
     /// Apple Music / Spotify の曲・アルバム・プレイリストを、Sonosに登録済みのアカウントで再生する
     func play(_ content: ServiceContent, startIndex: Int = 0, shuffle: Bool? = nil) {
-        if content.service == .spotify {
-            playSpotify(content)
+        if let objectID = content.service.adapter.localAPIObjectID(of: content) {
+            playThroughLocalAPI(content, objectID: objectID)
             return
         }
         let candidates = SonosServiceURI.candidates(for: content, account: account(for: content.service))
         replaceQueueAndPlay(candidates: candidates, startTrack: startIndex + 1, shuffle: shuffle)
     }
 
-    /// Spotify は、Sonos が UPnP での追加を拒否する（純正アプリが保存したお気に入りでも「アクセスを拒否」）ため、
-    /// 純正 Sonos アプリと同じローカル API で再生する。再生は Spotify Connect で行われ、キューは置き換わる
-    private func playSpotify(_ content: ServiceContent) {
+    /// キューに追加できないサービス（Spotify）を、純正 Sonos アプリと同じローカル API で再生する。
+    /// 再生は Spotify Connect で行われ、キューは置き換わる
+    private func playThroughLocalAPI(_ content: ServiceContent, objectID: String) {
         guard let group = selectedGroup else {
             show(SonosError.noGroup)
             return
@@ -1469,12 +1440,12 @@ final class SonosStore {
         case .album: type = "ALBUM"
         case .playlist: type = "PLAYLIST"
         }
-        let serial = account(for: .spotify).serial
-        let objectID = "spotify:\(content.kind.rawValue):\(content.id)"
+        let service = content.service
+        let serial = account(for: service).serial
         Task {
             do {
                 try await SonosLocalAPI.shared.loadContent(host: group.coordinator.host, type: type,
-                                                           serviceID: StreamingService.spotify.sonosServiceID,
+                                                           serviceID: service.sonosServiceID,
                                                            objectID: objectID, accountSerial: serial)
             } catch {
                 self.show(error)
@@ -1484,9 +1455,9 @@ final class SonosStore {
     }
 
     func enqueue(_ content: ServiceContent, mode: EnqueueMode) {
-        if content.service == .spotify {
-            // Sonos のこの API には「キューに追加」がないため、Spotify は再生（置き換え）だけに対応する
-            show(message: "Spotifyは「次に再生」「最後に追加」に対応していません。「再生」を使ってください")
+        if content.service.adapter.localAPIObjectID(of: content) != nil {
+            // Sonos のこの API には「キューに追加」がないため、再生（置き換え）だけに対応する
+            show(message: "\(content.service.displayName)は「次に再生」「最後に追加」に対応していません。「再生」を使ってください")
             return
         }
         enqueue(candidates: SonosServiceURI.candidates(for: content, account: account(for: content.service)), mode: mode)

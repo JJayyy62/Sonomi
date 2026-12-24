@@ -110,10 +110,8 @@ enum LrclibClient {
         ]
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("Sonomi/1.0 (Sonos music player for iOS; +\(LrcRedClient.contactURL))",
-                         forHTTPHeaderField: "User-Agent")
-        guard let (data, response) = try? await ResponseMemo.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        request.setValue(HTTP.userAgent, forHTTPHeaderField: "User-Agent")
+        guard let data = await HTTP.data(for: request, memoized: true) else { return nil }
         return (try? JSONDecoder().decode([Record].self, from: data)) ?? []
     }
 }

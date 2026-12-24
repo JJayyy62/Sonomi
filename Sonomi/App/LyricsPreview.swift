@@ -11,6 +11,9 @@ struct LyricsPreviewRequest: Identifiable {
     let duration: Double
     /// Apple Music の曲 ID（5 番目に書く。省略できる）
     var songID: String?
+    var query: SongQuery {
+        SongQuery(title: title, artist: artist, album: album, duration: duration, catalogSongID: songID)
+    }
     var id: String { "\(title)|\(artist)|\(songID ?? album)" }
 
     /// 歌詞を時間どおりに進める時計の起点（-SonomiLyricsPreviewStart <秒> で、その位置から進める）
@@ -55,8 +58,7 @@ struct LyricsPreviewView: View {
             }
             if UserDefaults.standard.bool(forKey: "SonomiPrintTranslation") { printTranslation() }
             if UserDefaults.standard.bool(forKey: "SonomiPrintLyrics") { printLookup() }
-            store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
-                              duration: request.duration, catalogSongID: request.songID)
+            store.lyrics.load(request.query)
             // -SonomiLyricsPreviewSwitch "曲名|アーティスト|アルバム|秒数@待つ秒数"：その秒数のあとで別の曲に切り替える
             // （曲を変えたときの翻訳の扱いを確かめるため）
             if let value = UserDefaults.standard.string(forKey: "SonomiLyricsPreviewSwitch"),
@@ -64,9 +66,9 @@ struct LyricsPreviewView: View {
                 let parts = value[..<at].split(separator: "|", omittingEmptySubsequences: false).map(String.init)
                 try? await Task.sleep(for: .seconds(wait))
                 print("[Preview] switching to \(parts[0])")
-                store.lyrics.load(title: parts[0], artist: parts.count > 1 ? parts[1] : "",
-                                  album: parts.count > 2 ? parts[2] : "",
-                                  duration: parts.count > 3 ? Double(parts[3]) ?? 0 : 0)
+                store.lyrics.load(SongQuery(title: parts[0], artist: parts.count > 1 ? parts[1] : "",
+                                            album: parts.count > 2 ? parts[2] : "",
+                                            duration: parts.count > 3 ? Double(parts[3]) ?? 0 : 0))
             }
         }
     }
@@ -80,9 +82,7 @@ extension LyricsPreviewView {
             let cacheKey = "preview|\(request.id)"
             var found = await LyricsDiskCache.shared.load(cacheKey)
             if found == nil {
-                found = await LyricsService.lookup(title: request.title, artist: request.artist,
-                                                   album: request.album, duration: request.duration,
-                                                             catalogSongID: request.songID)
+                found = await LyricsService.lookup(request.query)
                 if let found, found.0.isSynced {
                     await LyricsDiskCache.shared.save(cacheKey, state: found.0, source: found.1)
                 }
@@ -123,9 +123,7 @@ extension LyricsPreviewView {
     /// 開発用：-SonomiPrintLyrics YES で、保存した歌詞を使わずに歌詞を探し、取得元と最初・最後の行をコンソールに出す
     func printLookup() {
         Task { @MainActor in
-            let (state, source) = await LyricsService.lookup(title: request.title, artist: request.artist,
-                                                             album: request.album, duration: request.duration,
-                                                             catalogSongID: request.songID)
+            let (state, source) = await LyricsService.lookup(request.query)
             guard case .synced(let lines) = state, let first = lines.first(where: { !$0.isInterlude }),
                   let last = lines.last else {
                 print("[Lookup] \(request.title): \(state) \(source?.rawValue ?? "-")"); return

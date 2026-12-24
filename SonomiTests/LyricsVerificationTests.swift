@@ -114,7 +114,7 @@ struct LyricsVerificationTests {
 
     @MainActor @Test func savedLyricsAreKeptPerVersion() {
         func key(_ album: String, _ duration: Double, _ id: String?) -> String {
-            LyricsStore.key(title: "X", artist: "Y", album: album, duration: duration, catalogSongID: id)
+            LyricsStore.key(SongQuery(title: "X", artist: "Y", album: album, duration: duration, catalogSongID: id))
         }
         #expect(key("A", 232, "1") != key("A", 232, "2"))
         #expect(key("A", 232, nil) != key("B", 232, nil))

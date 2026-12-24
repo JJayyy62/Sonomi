@@ -29,7 +29,7 @@ actor ArtistPhotos {
     private static func load(_ id: String) async -> URL?? {
         let region = (Locale.current.region?.identifier ?? "JP").lowercased()
         guard let page = URL(string: "https://music.apple.com/\(region)/artist/\(id)"),
-              let html = await LinkPreview.appleMusicPage(page) else { return nil }
-        return .some(LinkPreview.squareArtwork(in: html))
+              let html = await HTTP.page(page) else { return nil }
+        return .some(AppleMusicPage.squareArtwork(in: html))
     }
 }

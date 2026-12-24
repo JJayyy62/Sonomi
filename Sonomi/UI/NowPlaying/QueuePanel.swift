@@ -235,27 +235,14 @@ private struct QueueRow: View {
     private func lookUpCatalog() async {
         let uri = item.resURI ?? ""
         guard let service = StreamingService.detect(in: uri) else { return }
-        let artist = item.artist ?? ""
+        let query = item.songQuery
         // 表記を置き換えるのは、Sonos がローマ字で返す Apple Music の曲だけ
-        let localizesNames = service == .appleMusic && TrackNameLocalizer.needsLookup(title: item.title, artist: artist)
-        let duration = item.durationSeconds ?? 0
-        let songID = AppleMusicSonos.catalogSongID(in: uri)
-        // 回数制限で調べられなかったときは、少し待ってから調べ直す（行が見えている間だけ）
-        for attempt in 0..<6 {
-            if attempt > 0 { try? await Task.sleep(for: .seconds(15)) }
-            guard !Task.isCancelled else { return }
-            // 曲名の表記と一緒に、再生画面と同じ高解像度のアートワークも得る
-            if let match = await TrackNameLocalizer.shared.match(title: item.title, artist: artist, album: item.album,
-                                                                 duration: duration, catalogSongID: songID) {
-                if localizesNames, match.title != item.title || match.artist != artist {
-                    names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album)
-                }
-                catalogArtwork = match.artworkURL
-                explicit = match.explicit == true
-                return
-            }
-            guard await TrackNameLocalizer.shared.isPending(title: item.title, artist: artist, album: item.album,
-                                                            duration: duration, catalogSongID: songID) else { return }
-        }
+        let localizesNames = service.adapter.hasRomanizedNames && TrackNameLocalizer.needsLookup(query)
+        // 調べ直すのは、行が見えている間だけ
+        guard let match = await TrackNameLocalizer.shared.matchRetrying(query, while: { !Task.isCancelled }) else { return }
+        // 曲名の表記と一緒に、再生画面と同じ高解像度のアートワークも得る
+        if localizesNames, let localized = match.names(replacing: query) { names = localized }
+        catalogArtwork = match.artworkURL
+        explicit = match.explicit == true
     }
 }

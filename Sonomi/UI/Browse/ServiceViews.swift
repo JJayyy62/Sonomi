@@ -146,12 +146,11 @@ struct EnqueueMenu: View {
 
 /// 曲の長押しメニューの「アルバムへ移動」。アルバムを調べられない曲では何も出さない
 struct AlbumMenuItem: View {
-    @Environment(SpotifyService.self) private var spotify
     @Environment(AppNavigator.self) private var navigator: AppNavigator?
     let track: CatalogTrack?
 
     var body: some View {
-        if let navigator, let track, let route = AppRoute.album(ofTrack: track, spotifyConnected: spotify.isConnected) {
+        if let navigator, let track, let route = AppRoute.album(ofTrack: track, isConnected: track.service.adapter.isConnected) {
             Button("アルバムへ移動", systemImage: "square.stack") { navigator.open(route) }
         }
     }
@@ -229,7 +228,7 @@ struct CatalogCollectionView: View {
         }
         .task {
             do {
-                tracks = try await CatalogLoader.tracks(of: collection)
+                tracks = try await collection.service.adapter.tracks(of: collection)
             } catch {
                 failed = true
             }
@@ -289,8 +288,8 @@ struct CatalogArtistView: View {
         .inkBackground()
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            async let top = CatalogLoader.artistTopTracks(artist)
-            albums = (try? await CatalogLoader.artistAlbums(artist)) ?? []
+            async let top = artist.service.adapter.topTracks(of: artist)
+            albums = (try? await artist.service.adapter.albums(of: artist)) ?? []
             topTracks = await top
         }
     }
@@ -390,24 +389,13 @@ struct SpotifyLoginButton: View {
             if spotify.clientID.isEmpty {
                 showSettings = true
             } else {
-                Task { await login() }
+                Task {
+                    do { try await spotify.login(using: webAuthenticationSession) } catch { store.show(error) }
+                }
             }
         }
         .sheet(isPresented: $showSettings) {
             NavigationStack { ServiceSettingsView(service: .spotify) }
-        }
-    }
-
-    private func login() async {
-        do {
-            let url = try spotify.authorizationURL()
-            let callback = try await webAuthenticationSession.authenticate(
-                using: url, callbackURLScheme: SpotifyService.callbackScheme, preferredBrowserSession: .shared)
-            try await spotify.completeLogin(callback: callback)
-        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
-            return
-        } catch {
-            store.show(error)
         }
     }
 }
@@ -432,9 +420,7 @@ struct LinkPlaySheet: View {
     private var linkURL: URL? {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if let url = URL(string: trimmed), url.host != nil { return url }
-        if let parsed, parsed.service == .spotify {
-            return URL(string: "https://open.spotify.com/\(parsed.kind.rawValue)/\(parsed.id)")
-        }
+        if let parsed, let url = parsed.service.adapter.webURL(for: parsed) { return url }
         return trimmed.components(separatedBy: .whitespacesAndNewlines)
             .first { $0.hasPrefix("http") }.flatMap(URL.init(string:))
     }
@@ -530,11 +516,11 @@ struct LinkPlaySheet: View {
     }
 
     private var hint: String {
-        switch parsed?.service ?? preferred {
-        case .spotify: return "Spotifyアプリで「共有 > リンクをコピー」を選び、ここに貼り付けてください。"
-        case .appleMusic: return "ミュージックアプリで「共有 > リンクをコピー」を選び、ここに貼り付けてください。"
-        default: return "Apple Music・Spotify の共有リンクに対応しています。再生はSonosに登録済みの各サービスのアカウントで行われます。"
+        if let service = parsed?.service ?? preferred {
+            return "\(service.adapter.appName)で「共有 > リンクをコピー」を選び、ここに貼り付けてください。"
         }
+        let names = StreamingService.allCases.map(\.displayName).joined(separator: "・")
+        return "\(names) の共有リンクに対応しています。再生はSonosに登録済みの各サービスのアカウントで行われます。"
     }
 
     private func kindLabel(_ kind: ServiceContent.Kind) -> String {

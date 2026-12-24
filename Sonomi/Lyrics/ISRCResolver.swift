@@ -246,14 +246,11 @@ enum DeezerClient {
 
     private static func urlRequest(_ url: URL) -> URLRequest {
         var request = URLRequest(url: url, timeoutInterval: 8)
-        request.setValue("Sonomi/1.0 (Sonos music player for iOS; +\(LrcRedClient.contactURL))",
-                         forHTTPHeaderField: "User-Agent")
+        request.setValue(HTTP.userAgent, forHTTPHeaderField: "User-Agent")
         return request
     }
 
     private static func get(_ url: URL) async -> Data? {
-        guard let (data, response) = try? await ResponseMemo.data(for: urlRequest(url)),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return data
+        await HTTP.data(for: urlRequest(url), memoized: true)
     }
 }

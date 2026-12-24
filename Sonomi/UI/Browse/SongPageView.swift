@@ -55,11 +55,11 @@ struct SongPageView: View {
         failed = false
         do {
             switch route {
-            case .album(let song): page = .album(try await CatalogLoader.album(of: song))
-            case .albumMatching(let track): page = .album(try await CatalogLoader.album(matching: track))
-            case .artist(let song): page = .artist(try await CatalogLoader.artist(of: song))
+            case .album(let song): page = .album(try await song.service.adapter.album(ofSong: song.id))
+            case .albumMatching(let track): page = .album(try await AppleMusicAdapter().album(matching: track))
+            case .artist(let song): page = .artist(try await song.service.adapter.artist(ofSong: song.id))
             case let .albumArtist(service, albumID):
-                page = .artist(try await CatalogLoader.artist(ofAlbum: albumID, service: service))
+                page = .artist(try await service.adapter.artist(ofAlbum: albumID))
             default: failed = true
             }
         } catch {

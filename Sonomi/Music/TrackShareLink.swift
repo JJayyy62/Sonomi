@@ -5,14 +5,7 @@ enum TrackShareLink {
     /// 引数の意味は `CatalogSong` と同じ。`region` は Apple Music の国（"JP" など）
     static func url(uri: String, liveObjectID: String?, catalogURL: URL? = nil, region: String?) -> URL? {
         guard let song = CatalogSong(uri: uri, liveObjectID: liveObjectID, catalogURL: catalogURL) else { return nil }
-        switch song.service {
-        case .spotify:
-            return URL(string: "https://open.spotify.com/track/\(song.id)")
-        case .appleMusic:
-            // 照合した曲は、見つかった国のページをそのまま使う（端末の地域のストアにないこともあるため）
-            if AppleMusicSonos.catalogSongID(in: uri) == nil { return catalogURL }
-            return URL(string: "https://music.apple.com/\((region ?? "JP").lowercased())/song/\(song.id)")
-        }
+        return song.service.adapter.shareURL(songID: song.id, uri: uri, catalogURL: catalogURL, region: region)
     }
 
     /// Apple が付ける紹介元の印（uo=4）を外す
