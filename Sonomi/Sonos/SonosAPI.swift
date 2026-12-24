@@ -96,6 +96,11 @@ extension SOAPClient {
         try await call(.avTransport, "RemoveAllTracksFromQueue", [Self.instance])
     }
 
+    /// 今のキューを、新しい Sonos プレイリストとして保存する（ObjectID が空なら新しく作る）
+    func saveQueue(title: String) async throws {
+        try await call(.avTransport, "SaveQueue", [Self.instance, ("Title", title), ("ObjectID", "")])
+    }
+
     /// position は1始まり
     func removeTrackFromQueue(position: Int) async throws {
         try await call(.avTransport, "RemoveTrackFromQueue",

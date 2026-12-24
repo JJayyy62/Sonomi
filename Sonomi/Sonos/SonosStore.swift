@@ -118,6 +118,8 @@ final class SonosStore {
     /// Sonos に登録されていると分かったサービス（アカウント一覧・お気に入り・キューから推定）
     private(set) var linkedServices: Set<StreamingService> = []
     private(set) var toast: String?
+    /// Sonos プレイリストを保存するたびに増える（開いている一覧を読み直すため）
+    private(set) var sonosPlaylistsRevision = 0
     let lyrics = LyricsStore()
 
     private var positionSeconds: Double = 0
@@ -1243,6 +1245,19 @@ final class SonosStore {
         run { client in
             try await client.reorderQueue(start: from + 1, count: 1, insertBefore: destination + 1)
             await self.refreshQueue()
+        }
+    }
+
+    /// 今のキューをプレイリストとして保存できるか（Spotify Connect ではキューが使われない）
+    var canSaveQueue: Bool { !queue.isEmpty && spotifyConnect == nil }
+
+    func saveQueue(title: String) {
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { return }
+        run { client in
+            try await client.saveQueue(title: title)
+            self.sonosPlaylistsRevision += 1
+            self.show(message: "「\(title)」を保存しました")
         }
     }
 

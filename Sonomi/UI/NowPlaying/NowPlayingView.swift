@@ -11,6 +11,7 @@ struct NowPlayingView: View {
     @State private var showRooms = false
     @State private var showQuality = false
     @State private var showSound = false
+    @State private var showSaveQueue = false
     @Namespace private var artworkSpace
     /// 歌詞の表示中にしばらく触らないと、再生ボタンなどを隠して歌詞を広く見せる（Apple Music と同じ）
     @State private var controlsHidden = false
@@ -53,7 +54,7 @@ struct NowPlayingView: View {
         .onChange(of: store.isPlaying) { _, _ in userInteracted() }
         .onChange(of: store.lyrics.state.isSynced) { _, _ in userInteracted() }
         // シートを閉じたら、そこから数え直す
-        .onChange(of: showRooms || showSound || showQuality) { _, _ in userInteracted() }
+        .onChange(of: showRooms || showSound || showQuality || showSaveQueue) { _, _ in userInteracted() }
         .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
         .sonosToast()
@@ -75,6 +76,7 @@ struct NowPlayingView: View {
             }
             .presentationDetents([.medium, .large])
         }
+        .saveQueuePrompt(isPresented: $showSaveQueue)
         .sheet(isPresented: $showQuality) {
             QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
                 .presentationDetents([.medium])
@@ -109,7 +111,7 @@ struct NowPlayingView: View {
 
                 if !controlsHidden {
                     // Apple Music と同じく、少し下へずれながら消える（歌詞の欄はその分だけ下へ広がる）
-                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound,
+                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound, showSaveQueue: $showSaveQueue,
                                    skipSwipe: skipSwipe)
                         .transition(.offset(y: 40).combined(with: .opacity))
                 }
@@ -154,7 +156,7 @@ struct NowPlayingView: View {
         hideTask = Task {
             try? await Task.sleep(for: .seconds(Self.hideDelay))
             guard !Task.isCancelled, canHideControls, !touching,
-                  !showRooms, !showSound, !showQuality else { return }
+                  !showRooms, !showSound, !showQuality, !showSaveQueue else { return }
             withAnimation(.easeInOut(duration: 0.3)) { controlsHidden = true }
         }
     }
@@ -216,7 +218,7 @@ struct NowPlayingView: View {
             // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
             .layoutPriority(1)
             Spacer(minLength: 8)
-            PlayerMoreMenu(panel: $panel) { showSound = true }
+            PlayerMoreMenu(panel: $panel, openSound: { showSound = true }, saveQueue: { showSaveQueue = true })
         }
         .padding(.vertical, 14)
     }
@@ -243,6 +245,7 @@ struct PlayerControls: View {
     @Binding var showRooms: Bool
     @Binding var showQuality: Bool
     @Binding var showSound: Bool
+    @Binding var showSaveQueue: Bool
     let skipSwipe: SkipSwipe
 
     var body: some View {
@@ -285,7 +288,7 @@ struct PlayerControls: View {
             .modifier(SkipSwipeArea(swipe: skipSwipe, id: "title"))
             .layoutPriority(1)
             Spacer(minLength: 8)
-            PlayerMoreMenu(panel: $panel) { showSound = true }
+            PlayerMoreMenu(panel: $panel, openSound: { showSound = true }, saveQueue: { showSaveQueue = true })
         }
     }
 
@@ -372,6 +375,7 @@ struct PlayerMoreMenu: View {
     @Environment(SonosStore.self) private var store
     @Binding var panel: NowPlayingView.Panel
     var openSound: () -> Void = {}
+    var saveQueue: () -> Void = {}
 
     var body: some View {
         Menu {
@@ -393,6 +397,9 @@ struct PlayerMoreMenu: View {
             Button(store.groupMuted ? "ミュート解除" : "ミュート",
                    systemImage: store.groupMuted ? "speaker.wave.2" : "speaker.slash") {
                 store.toggleMute()
+            }
+            if store.canSaveQueue {
+                Button("キューをプレイリストとして保存…", systemImage: "text.badge.plus", action: saveQueue)
             }
             Button("キューを消去", systemImage: "trash", role: .destructive) { store.clearQueue() }
         } label: {

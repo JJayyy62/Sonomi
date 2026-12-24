@@ -2,6 +2,7 @@ import SwiftUI
 
 struct QueuePanel: View {
     @Environment(SonosStore.self) private var store
+    @State private var showSave = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -19,6 +20,7 @@ struct QueuePanel: View {
         }
         .padding(.bottom, 8)
         .task { await store.refreshQueue() }
+        .saveQueuePrompt(isPresented: $showSave)
     }
 
     @ViewBuilder
@@ -37,6 +39,17 @@ struct QueuePanel: View {
                     }
                 }
                 Spacer()
+                if store.canSaveQueue {
+                    Button { showSave = true } label: {
+                        Image(systemName: "text.badge.plus")
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.8))
+                            .frame(width: 44, height: 36, alignment: .trailing)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("キューをプレイリストとして保存")
+                }
             }
 
             if store.queue.isEmpty {
@@ -94,6 +107,37 @@ struct QueuePanel: View {
         let index = store.currentTrackNumber - 1
         guard store.isPlayingQueue, store.queue.indices.contains(index) else { return }
         proxy.scrollTo(store.queue[index].id, anchor: .top)
+    }
+}
+
+extension View {
+    /// 名前を聞いて、キューを Sonos プレイリストとして保存する
+    func saveQueuePrompt(isPresented: Binding<Bool>) -> some View {
+        modifier(SaveQueuePrompt(isPresented: isPresented))
+    }
+}
+
+private struct SaveQueuePrompt: ViewModifier {
+    @Environment(SonosStore.self) private var store
+    @Binding var isPresented: Bool
+    @State private var name = ""
+
+    func body(content: Content) -> some View {
+        content
+            .alert("プレイリストとして保存", isPresented: $isPresented) {
+                TextField("プレイリスト名", text: $name)
+                Button("キャンセル", role: .cancel) {}
+                Button("保存") { store.saveQueue(title: name) }
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            } message: {
+                Text("キューの\(store.queue.count)曲を、Sonosプレイリストに保存します。")
+            }
+            .onChange(of: isPresented) { _, shown in
+                guard shown else { return }
+                // 初めの名前は、キューを再生中なら今の曲、そうでなければキューの最初の曲から付ける
+                let title = store.isPlayingQueue ? store.displayTitle : store.queue.first?.title
+                name = title.map { store.queue.count > 1 ? "\($0) など" : $0 } ?? ""
+            }
     }
 }
 

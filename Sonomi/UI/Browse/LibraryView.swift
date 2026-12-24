@@ -178,6 +178,9 @@ struct BrowseView: View {
         }
         .task { await load() }
         .refreshable { await load() }
+        .onChange(of: store.sonosPlaylistsRevision) { _, _ in
+            if objectID == "SQ:" { Task { await load() } }
+        }
     }
 
     @ViewBuilder
