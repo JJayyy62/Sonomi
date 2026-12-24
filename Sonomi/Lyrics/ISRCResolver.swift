@@ -43,24 +43,31 @@ struct TrackNameVariant: Sendable, Hashable {
 }
 
 /// 再生中の曲の ISRC（録音ごとの番号）を探す。lrc.red の歌詞は ISRC で引き、LiriQo にも ISRC を渡して
-/// Apple Music の同じ録音の歌詞を取らせるので、ここで取りこぼすとその曲の歌詞が出ない。
+/// Apple Music の同じ録音の歌詞を取らせるので、ここで別の版を選ぶと、時刻のずれた歌詞になる。
 ///
-/// 取りこぼさないために、次のすべてで探して合わせる（2026-12-07 に 46 曲で確かめた）
-/// - 曲名の表記：再生元の名前（Sonos は英語表記・ローマ字、AirPlay は日本語表記）と、カタログで分かった別の表記。
-///   lrc.red は英語表記・ローマ字で登録されていて、日本語表記では 46 曲中 22 曲しか見つからなかった。
-///   Deezer はその逆で、どちらか一方の表記だけでは 21〜32 曲、両方なら 43 曲
-/// - 探す先：Deezer（日本語表記の曲が多い）と lrc.red の検索。合わせると lrc.red に歌詞がある 44 曲すべて
+/// 探し方（取りこぼさないために、すべてで探して合わせる。2026-12-07 に 46 曲で確かめた）
+/// - 曲名の表記：再生元の名前（Sonos は英語表記・ローマ字、AirPlay は日本語表記）と、カタログで分かった別の表記
+/// - 探す先：Deezer（日本語表記の曲が多い）と lrc.red の検索。版を見分けられるよう、アルバム名でも探す
 ///
-/// 別のアーティストのカバー（「白日」の Kobasolo、「死ぬのがいいわ」の Kiame など）は、曲名も長さも
-/// ほぼ同じなので、アーティスト名が合うものだけを使う。lrc.red にはアーティスト名が誤って登録された曲
-/// （サカナクション「Identity」が「鱼韵」）もあるので、アーティスト名が合わない lrc.red の曲は、
-/// Deezer で見つかった ISRC と同じときだけ使う
+/// 選び方：ISRC ごとに分かっている説明（曲名・アルバム・長さ）を集め、再生中の録音と同じと確かめられたものだけを使う
+/// （`RecordingMatch`）。lrc.red の曲名はローマ字のことがあるので（「Rock'n' Roll Wa Nariyamanai」）、
+/// アーティストと長さが合えば、Deezer でその ISRC を引いて曲名を確かめる
 enum ISRCResolver {
+    struct Candidate: Sendable, Equatable {
+        let isrc: String
+        let evidence: RecordingMatch.Evidence
+        /// lrc.red に登録された長さも、再生中の録音と合うか。
+        /// 同じ ISRC でも、収録したアルバムによって長さが違うことがある（「夜に駆ける」はシングルが 261 秒、「THE BOOK」が 258 秒）
+        let lengthMatches: Bool
+    }
+
     struct Result: Sendable {
-        /// 見込みの高い順
-        var isrcs: [String]
+        /// 再生中の録音と確かめられたもの（見込みの高い順）
+        var candidates: [Candidate]
         /// どちらの探し先も通信エラーで、探せなかった
         var failed: Bool
+
+        var isrcs: [String] { candidates.map(\.isrc) }
     }
 
     /// 別の表記が分かるのを待つ間に、再生元の名前での曲探し（Deezer と lrc.red の「曲名 アーティスト」）を始めておく。
@@ -71,116 +78,148 @@ enum ISRCResolver {
         LrcRedClient.prewarmSearch(name)
     }
 
-    /// `names` は先頭が再生元の名前。`duration` が 0 なら長さでは絞らない
-    static func resolve(names: [TrackNameVariant], duration: Double) async -> Result {
-        let names = names.filter { !$0.title.isEmpty }
-        guard !names.isEmpty else { return Result(isrcs: [], failed: false) }
-        async let deezer = DeezerClient.isrcs(names: names, duration: duration)
-        async let red = LrcRedClient.candidates(names: names, duration: duration)
-        let (dz, lr) = await (deezer, red)
-
-        var ordered: [String] = []
-        func add(_ isrc: String) { if !ordered.contains(isrc) { ordered.append(isrc) } }
-        let fromDeezer = dz ?? []
-        // 1. 両方で見つかった ISRC（lrc.red のアーティスト名が誤っていても使う）
-        for hit in lr.artistMatched + lr.titleOnly where fromDeezer.contains(hit.isrc) { add(hit.isrc) }
-        // 2. Deezer で見つかった ISRC（アーティスト名も確かめてある）
-        fromDeezer.forEach(add)
-        // 3. lrc.red で、アーティスト名まで合った曲
-        for hit in lr.artistMatched { add(hit.isrc) }
-        return Result(isrcs: ordered, failed: dz == nil && lr.failed)
-    }
-
-    // MARK: 照合
-
-    static func normalized(_ text: String) -> String {
-        text.folding(options: [.caseInsensitive, .diacriticInsensitive, .widthInsensitive], locale: nil)
-            .filter { $0.isLetter || $0.isNumber }
-    }
-
-    /// 候補の曲名が、どれかの表記の曲名と同じか（「(feat. …)」などは除いて比べる）
-    static func titleMatches(_ candidate: String, _ names: [TrackNameVariant]) -> Bool {
-        let c = normalized(LyricsQuery.clean(candidate))
-        return !c.isEmpty && names.contains { normalized(LyricsQuery.clean($0.title)) == c }
-    }
-
-    /// 候補のアーティスト名が、どれかの表記のアーティスト名と同じ人か。
-    /// 連名（「Peterparker69, Jeter & …」）は最初の名前どうしが含まれていればよい
-    static func artistMatches(_ candidate: String, _ names: [TrackNameVariant]) -> Bool {
-        let c = normalized(candidate)
-        let cFirst = normalized(LyricsQuery.primaryArtist(candidate))
-        guard !c.isEmpty else { return false }
-        return names.contains { name in
-            let first = normalized(LyricsQuery.primaryArtist(name.artist))
-            let whole = normalized(name.artist)
-            return (!first.isEmpty && c.contains(first)) || (!cFirst.isEmpty && whole.contains(cFirst))
+    static func resolve(_ playing: PlayingRecording) async -> Result {
+        // 長さが分からなければ、どの版かを確かめようがない
+        guard playing.length != nil, playing.names.contains(where: { !$0.title.isEmpty }) else {
+            return Result(candidates: [], failed: false)
         }
+        async let deezerSearch = DeezerClient.search(playing)
+        async let redSearch = LrcRedClient.search(playing)
+        let (deezer, red) = await (deezerSearch, redSearch)
+
+        var descriptions: [String: [RecordingDescription]] = [:]
+        for (isrc, description) in deezer ?? [] { descriptions[isrc, default: []].append(description) }
+        let hits = Dictionary((red ?? []).map { ($0.isrc, $0) }, uniquingKeysWith: { a, _ in a })
+        for hit in hits.values { descriptions[hit.isrc, default: []].append(hit.recording) }
+
+        // まだ確かめられていない lrc.red の曲のうち、アーティストと長さが合うものを、Deezer で確かめる
+        let unsure = hits.values.filter { hit in
+            confirmed(descriptions[hit.isrc] ?? [], playing) == nil && couldMatch(hit.recording, playing)
+        }.sorted { gap($0, playing) < gap($1, playing) }.prefix(5)
+        await withTaskGroup(of: (LrcRedClient.Hit, RecordingDescription?).self) { group in
+            for hit in unsure { group.addTask { (hit, await DeezerClient.recording(isrc: hit.isrc)) } }
+            for await (hit, found) in group {
+                guard var found else { continue }
+                descriptions[hit.isrc, default: []].append(found)
+                // Deezer が返すのは、その録音が入ったアルバムのうちの 1 つだけ。lrc.red のアルバムと長さでも比べる
+                found.album = hit.album
+                found.length = hit.duration.map(TrackLength.reported)
+                descriptions[hit.isrc, default: []].append(found)
+            }
+        }
+
+        var candidates = descriptions.compactMap { isrc, known -> (Candidate, Double)? in
+            guard let evidence = confirmed(known, playing) else { return nil }
+            let hit = hits[isrc]
+            let distance = hit.map { gap($0, playing) } ?? .infinity
+            var score = Double(evidence.rawValue + 1) * 100 - min(distance, 50)
+            if hit?.byModel == true { score -= 60 }
+            return (Candidate(isrc: isrc, evidence: evidence, lengthMatches: distance <= RecordingMatch.tightTolerance), score)
+        }
+        // 版の表記まで合うものがあれば、アルバムは同じでも表記の違うものは、別の版とみなす
+        if candidates.contains(where: { $0.0.evidence == .exact }) { candidates.removeAll { $0.0.evidence == .album } }
+        return Result(candidates: candidates.sorted { ($0.1, $1.0.isrc) > ($1.1, $0.0.isrc) }.map(\.0),
+                      failed: deezer == nil && red == nil)
+    }
+
+    /// 同じ ISRC についての説明をまとめて見て、再生中の録音と確かめられたか
+    static func confirmed(_ known: [RecordingDescription], _ playing: PlayingRecording) -> RecordingMatch.Evidence? {
+        let evidence = known.compactMap { RecordingMatch.evidence($0, playing) }
+        guard let best = evidence.max() else { return nil }
+        let isSameLength = evidence.contains(.sameLength)
+        // 別の説明が「違う版」だと言っているなら使わない（印を付けずに登録した取得元がある）
+        let sameTitle = known.filter { description in
+            playing.names.contains { RecordingMatch.baseTitle($0.title) == RecordingMatch.baseTitle(description.title) }
+        }
+        let conflicts = sameTitle.contains { description in
+            let labels = RecordingMatch.labels(of: description.title)
+            return RecordingMatch.hardMarkers(of: description.title) != playing.hardMarkers
+                || (best < .album && !playing.names.contains {
+                    RecordingMatch.labels(of: $0.title) == labels
+                        || (isSameLength && RecordingMatch.differsOnlyByRemaster($0.title, description.title))
+                })
+        }
+        return conflicts ? nil : best
+    }
+
+    /// 曲名の表記が違うだけで、同じ録音かもしれないか
+    private static func couldMatch(_ candidate: RecordingDescription, _ playing: PlayingRecording) -> Bool {
+        guard let length = candidate.length, let wanted = playing.length else { return false }
+        return wanted.gap(to: length) <= RecordingMatch.albumTolerance
+            && RecordingMatch.isSameArtist(candidate.artist, playing.names)
+    }
+
+    private static func gap(_ hit: LrcRedClient.Hit, _ playing: PlayingRecording) -> Double {
+        guard let length = hit.recording.length, let wanted = playing.length else { return .infinity }
+        return wanted.gap(to: length)
+    }
+
+    /// ISRC から、再生中の録音かを確かめる（LiriQo が別の ISRC の歌詞を返したとき）
+    static func confirm(isrc: String, _ playing: PlayingRecording) async -> Bool {
+        guard let found = await DeezerClient.recording(isrc: isrc) else { return false }
+        return confirmed([found], playing) != nil
     }
 }
 
-/// Deezer の公開API（キー不要）。曲名で探し、その曲の ISRC を引く
-/// - `GET https://api.deezer.com/search?q=…` → `{"data": [{id, title, duration, artist: {name}}]}`
-/// - `GET https://api.deezer.com/track/{id}` → `{isrc, …}`
+/// Deezer の公開API（キー不要）
+/// - `GET https://api.deezer.com/search?q=…` → `{"data": [{title, isrc, duration, artist: {name}, album: {title}}]}`
+/// - `GET https://api.deezer.com/track/isrc:{ISRC}` → 同じ形の 1 曲（その録音が入ったアルバムのうちの 1 つ）
 enum DeezerClient {
-    private struct SearchResponse: Decodable {
-        struct Track: Decodable {
-            let id: Int
-            let title: String
-            let duration: Double?
-            let artist: Artist
-        }
+    private struct SearchResponse: Decodable { let data: [Track]? }
+    private struct Track: Decodable {
         struct Artist: Decodable { let name: String }
-        let data: [Track]?
-    }
-    private struct TrackResponse: Decodable { let isrc: String? }
+        struct Album: Decodable { let title: String? }
+        let title: String?
+        let isrc: String?
+        /// 秒未満は切り捨て
+        let duration: Double?
+        let artist: Artist?
+        let album: Album?
 
-    /// 見つかった曲の ISRC（長さが近い順）。通信エラーでどの表記でも探せなかったときは nil
-    static func isrcs(names: [TrackNameVariant], duration: Double) async -> [String]? {
-        // 表記ごとに「曲名 アーティスト」で探す。見つからなければ曲名だけで探す
-        // （「Lemon 米津玄師」はカラオケ版で上位が埋まり、本人の曲が出てこない）
-        let withArtist = names.map(searchQuery)
-        guard var matches = await matches(queries: withArtist, names: names, duration: duration) else { return nil }
-        if matches.isEmpty {
-            var titles: [String] = []
-            for name in names where !titles.contains(LyricsQuery.clean(name.title)) { titles.append(LyricsQuery.clean(name.title)) }
-            matches = await self.matches(queries: titles, names: names, duration: duration) ?? []
+        var recording: RecordingDescription? {
+            guard let title, let artist else { return nil }
+            return RecordingDescription(title: title, artist: artist.name, album: album?.title,
+                                        length: duration.flatMap { $0 > 0 ? .truncated($0) : nil })
         }
-        let isrcs = await withTaskGroup(of: (Int, String?).self) { group in
-            for (index, track) in matches.enumerated() {
-                group.addTask { (index, await isrc(of: track.id)) }
+    }
+
+    /// 見つかった録音（ISRC と説明）。通信エラーでどれも探せなかったときは nil
+    static func search(_ playing: PlayingRecording) async -> [(String, RecordingDescription)]? {
+        // 同じ曲の版がたくさんあると、目当ての版が上位に出てこないので、アルバム名も付けて探す
+        var queries = playing.names.map(searchQuery)
+        for name in playing.names {
+            for album in playing.albums where !album.isEmpty {
+                queries.append("\(name.title) \(LyricsQuery.primaryArtist(name.artist)) \(album)")
             }
-            var found: [(Int, String)] = []
-            for await (index, isrc) in group { if let isrc { found.append((index, isrc)) } }
-            return found.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        var unique: [String] = []
-        for isrc in isrcs where !unique.contains(isrc) { unique.append(isrc) }
-        return unique
+        guard var found = await tracks(queries) else { return nil }
+        // 「Lemon 米津玄師」はカラオケ版で上位が埋まり、本人の曲が出てこないので、曲名だけでも探す
+        if !found.contains(where: { $0.recording.map { RecordingMatch.evidence($0, playing) != nil } == true }) {
+            found += await tracks(playing.names.map { LyricsQuery.clean($0.title) }) ?? []
+        }
+        return found.compactMap { track in
+            guard let isrc = track.isrc, !isrc.isEmpty, let recording = track.recording else { return nil }
+            return (isrc, recording)
+        }
     }
 
-    /// 検索結果のうち、曲名・アーティスト名・長さ（±3 秒）が合う曲（長さが近い順に 3 曲まで）。
-    /// 通信エラーでどれも探せなかったときは nil
-    private static func matches(queries: [String], names: [TrackNameVariant],
-                                duration: Double) async -> [SearchResponse.Track]? {
-        let primaryTitle = names[0].title
-        let results = await withTaskGroup(of: [SearchResponse.Track]?.self) { group in
-            for query in queries { group.addTask { await search(query) } }
-            var all: [[SearchResponse.Track]?] = []
+    /// ISRC の録音の説明
+    static func recording(isrc: String) async -> RecordingDescription? {
+        guard let code = isrc.addingPercentEncoding(withAllowedCharacters: .alphanumerics),
+              let url = URL(string: "https://api.deezer.com/track/isrc:\(code)"), let data = await get(url)
+        else { return nil }
+        return (try? JSONDecoder().decode(Track.self, from: data))?.recording
+    }
+
+    private static func tracks(_ queries: [String]) async -> [Track]? {
+        let results = await withTaskGroup(of: [Track]?.self) { group in
+            for query in Set(queries) { group.addTask { await search(query) } }
+            var all: [[Track]?] = []
             for await result in group { all.append(result) }
             return all
         }
         guard results.contains(where: { $0 != nil }) else { return nil }
-        var seen = Set<Int>()
-        let matches = results.compactMap { $0 }.joined().filter { track in
-            guard seen.insert(track.id).inserted,
-                  ISRCResolver.titleMatches(track.title, names),
-                  ISRCResolver.artistMatches(track.artist.name, names),
-                  !LyricsQuery.isDifferentVersion(track.title, of: primaryTitle) else { return false }
-            guard duration > 0, let d = track.duration else { return true }
-            return abs(d - duration) <= 3
-        }
-        return Array(matches.sorted { abs(($0.duration ?? duration) - duration) < abs(($1.duration ?? duration) - duration) }
-            .prefix(3))
+        return results.compactMap { $0 }.flatMap { $0 }
     }
 
     /// 表記ひとつの「曲名 アーティスト」の検索語
@@ -188,7 +227,7 @@ enum DeezerClient {
         "\(LyricsQuery.clean(name.title)) \(LyricsQuery.primaryArtist(name.artist))"
     }
 
-    /// `isrcs` が最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
+    /// 最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
     static func prewarmSearch(_ name: TrackNameVariant) {
         guard let url = searchURL(searchQuery(name)) else { return }
         ResponseMemo.start(urlRequest(url))
@@ -200,14 +239,9 @@ enum DeezerClient {
         return components.url
     }
 
-    private static func search(_ query: String) async -> [SearchResponse.Track]? {
+    private static func search(_ query: String) async -> [Track]? {
         guard let url = searchURL(query), let data = await get(url) else { return nil }
         return (try? JSONDecoder().decode(SearchResponse.self, from: data))?.data ?? []
-    }
-
-    private static func isrc(of id: Int) async -> String? {
-        guard let url = URL(string: "https://api.deezer.com/track/\(id)"), let data = await get(url) else { return nil }
-        return (try? JSONDecoder().decode(TrackResponse.self, from: data))?.isrc.flatMap { $0.isEmpty ? nil : $0 }
     }
 
     private static func urlRequest(_ url: URL) -> URLRequest {

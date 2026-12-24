@@ -2,14 +2,16 @@
 import SwiftUI
 
 /// 開発用：スピーカーなしで歌詞の画面（取得・翻訳）を確かめる。
-/// 起動引数 `-SonomiLyricsPreview "曲名|アーティスト|アルバム|秒数"` を付けて起動すると、その曲の歌詞を表示する。
+/// 起動引数 `-SonomiLyricsPreview "曲名|アーティスト|アルバム|秒数|曲ID"` を付けて起動すると、その曲の歌詞を表示する。
 /// リリースビルドには含まれない
 struct LyricsPreviewRequest: Identifiable {
     let title: String
     let artist: String
     let album: String
     let duration: Double
-    var id: String { "\(title)|\(artist)" }
+    /// Apple Music の曲 ID（5 番目に書く。省略できる）
+    var songID: String?
+    var id: String { "\(title)|\(artist)|\(songID ?? album)" }
 
     /// 歌詞を時間どおりに進める時計の起点（-SonomiLyricsPreviewStart <秒> で、その位置から進める）
     @MainActor static var clockStart: Date?
@@ -19,7 +21,8 @@ struct LyricsPreviewRequest: Identifiable {
         let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
         guard parts.count >= 2 else { return nil }
         return LyricsPreviewRequest(title: parts[0], artist: parts[1], album: parts.count > 2 ? parts[2] : "",
-                                    duration: parts.count > 3 ? Double(parts[3]) ?? 0 : 0)
+                                    duration: parts.count > 3 ? Double(parts[3]) ?? 0 : 0,
+                                    songID: parts.count > 4 ? parts[4] : nil)
     }
 }
 
@@ -53,7 +56,7 @@ struct LyricsPreviewView: View {
             if UserDefaults.standard.bool(forKey: "SonomiPrintTranslation") { printTranslation() }
             if UserDefaults.standard.bool(forKey: "SonomiPrintLyrics") { printLookup() }
             store.lyrics.load(title: request.title, artist: request.artist, album: request.album,
-                              duration: request.duration)
+                              duration: request.duration, catalogSongID: request.songID)
             // -SonomiLyricsPreviewSwitch "曲名|アーティスト|アルバム|秒数@待つ秒数"：その秒数のあとで別の曲に切り替える
             // （曲を変えたときの翻訳の扱いを確かめるため）
             if let value = UserDefaults.standard.string(forKey: "SonomiLyricsPreviewSwitch"),
@@ -78,7 +81,8 @@ extension LyricsPreviewView {
             var found = await LyricsDiskCache.shared.load(cacheKey)
             if found == nil {
                 found = await LyricsService.lookup(title: request.title, artist: request.artist,
-                                                   album: request.album, duration: request.duration)
+                                                   album: request.album, duration: request.duration,
+                                                             catalogSongID: request.songID)
                 if let found, found.0.isSynced {
                     await LyricsDiskCache.shared.save(cacheKey, state: found.0, source: found.1)
                 }
@@ -120,7 +124,8 @@ extension LyricsPreviewView {
     func printLookup() {
         Task { @MainActor in
             let (state, source) = await LyricsService.lookup(title: request.title, artist: request.artist,
-                                                             album: request.album, duration: request.duration)
+                                                             album: request.album, duration: request.duration,
+                                                             catalogSongID: request.songID)
             guard case .synced(let lines) = state, let first = lines.first(where: { !$0.isInterlude }),
                   let last = lines.last else {
                 print("[Lookup] \(request.title): \(state) \(source?.rawValue ?? "-")"); return

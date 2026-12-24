@@ -29,83 +29,60 @@ enum LrcRedClient {
         let duration: Double?
         /// 人ではなくモデルが時刻を付けた歌詞
         let byModel: Bool?
-    }
 
-    /// 曲名で探した結果のうち、再生中の曲と同じ曲名・近い長さ（±4 秒）で、別の版の印が無いもの
-    struct Candidates: Sendable {
-        /// アーティスト名まで合ったもの（見込みの高い順）
-        var artistMatched: [Hit]
-        /// アーティスト名は合わないもの（カバーか、lrc.red のアーティスト名の誤り）
-        var titleOnly: [Hit]
-        /// どの表記でも通信エラーで探せなかった
-        var failed: Bool
-    }
-
-    /// すべての表記で曲を探す（歌詞はまだ取らない。選ぶのは `ISRCResolver`）。
-    /// 表記ごとに「曲名 アーティスト」で探し、見つからなければ曲名だけで探す
-    /// （lrc.red はアーティスト名が英語表記〈例: Kenshi Yonezu〉なので、日本語表記だと前者では当たらない）
-    static func candidates(names: [TrackNameVariant], duration: Double) async -> Candidates {
-        let primaryTitle = names[0].title
-        func usable(_ hit: Hit) -> Bool {
-            guard ISRCResolver.titleMatches(hit.title, names),
-                  !LyricsQuery.isDifferentVersion(hit.title, of: primaryTitle) else { return false }
-            guard duration > 0, let d = hit.duration else { return true }
-            return abs(d - duration) <= 4
+        var recording: RecordingDescription {
+            RecordingDescription(title: title, artist: artist, album: album, length: duration.map(TrackLength.reported))
         }
-        let perName = await withTaskGroup(of: [Hit]?.self) { group in
-            for name in names {
-                group.addTask {
-                    var found: [Hit] = []
-                    for query in [searchQuery(name), LyricsQuery.clean(name.title)] {
-                        guard let hits = try? await search(query) else { return found.isEmpty ? nil : found }
-                        found += hits.filter(usable)
-                        // アーティスト名まで合う曲があれば十分。カバーしか無ければ曲名だけでも探す
-                        // （lrc.red のアーティスト名が誤っている曲は、曲名だけで探さないと出てこない）
-                        if found.contains(where: { ISRCResolver.artistMatches($0.artist, names) }) { break }
-                    }
-                    return found
-                }
-            }
-            var all: [[Hit]?] = []
-            for await result in group { all.append(result) }
+    }
+
+    /// 曲を探す（歌詞はまだ取らない。どれが再生中の録音かは `ISRCResolver` が確かめる）。通信エラーで 1 つも探せなければ nil。
+    ///
+    /// 表記ごとに「曲名 アーティスト」とアルバム名で探し、確かめられる曲が無ければ曲名だけでも探す
+    /// （lrc.red はアーティスト名が英語表記〈例: Kenshi Yonezu〉で、曲名もローマ字のことがある）
+    static func search(_ playing: PlayingRecording) async -> [Hit]? {
+        let artists = Set(playing.names.map { LyricsQuery.primaryArtist($0.artist) })
+        var queries = playing.names.map(searchQuery)
+        for album in playing.albums where !album.isEmpty { queries += artists.map { "\(album) \($0)" } }
+        guard var hits = await search(all: queries) else { return nil }
+        if !hits.contains(where: { RecordingMatch.evidence($0.recording, playing) != nil }) {
+            hits += await search(all: playing.names.map { LyricsQuery.clean($0.title) }) ?? []
+        }
+        return hits
+    }
+
+    private static func search(all queries: [String]) async -> [Hit]? {
+        await withTaskGroup(of: [Hit]?.self) { group in
+            for query in Set(queries) { group.addTask { try? await search(query) } }
+            var all: [Hit]?
+            for await hits in group { if let hits { all = (all ?? []) + hits } }
             return all
         }
-        var seen = Set<String>()
-        let hits = perName.compactMap { $0 }.joined().filter { seen.insert($0.isrc).inserted }
-        func score(_ hit: Hit) -> Double {
-            var s = 0.0
-            if duration > 0, let d = hit.duration { s -= abs(d - duration) * 5 }
-            if hit.byModel == true { s -= 10 }
-            return s
-        }
-        let matched = hits.filter { ISRCResolver.artistMatches($0.artist, names) }.sorted { score($0) > score($1) }
-        let others = hits.filter { !ISRCResolver.artistMatches($0.artist, names) }.sorted { score($0) > score($1) }
-        return Candidates(artistMatched: matched, titleOnly: others, failed: !perName.contains { $0 != nil })
     }
 
     /// ISRC の歌詞。時刻付きの歌詞が取れた最初の ISRC のものを使う。
     /// 時刻の無い歌詞（`lrc:timing="None"`。例：Peterparker69「Hey phone」）しか無ければ、それを時刻なしの歌詞として返す
-    static func lyrics(isrcs: [String]) async -> LyricsStore.State {
+    /// 使った ISRC も返す
+    static func lyrics(isrcs: [String]) async -> (state: LyricsStore.State, isrc: String?) {
         var sawFailure = false
-        var plain: [String]?
+        var plain: (text: [String], isrc: String)?
         for isrc in isrcs {
             do {
                 guard let data = try await request("/s/\(isrc).ttml", query: [:]),
                       let xml = String(data: data, encoding: .utf8) else { continue }
                 let lines = TTMLParser.parse(xml)
-                if lines.contains(where: { !$0.isInterlude }) { return .synced(lines) }
+                if lines.contains(where: { !$0.isInterlude }) { return (.synced(lines), isrc) }
                 if plain == nil {
                     let text = untimedLines(xml)
-                    if !text.isEmpty { plain = text }
+                    if !text.isEmpty { plain = (text, isrc) }
                 }
             } catch is CancellationError {
-                return .idle
+                return (.idle, nil)
             } catch {
                 sawFailure = true
             }
         }
-        if let plain { return .plain(plain) }
-        return sawFailure ? .failed : .notFound
+        if let plain { return (.plain(plain.text), plain.isrc) }
+        return (sawFailure ? .failed : .notFound, nil)
     }
 
     /// 時刻の無い TTML の各行（`<p>` の中の文字）
@@ -125,12 +102,12 @@ enum LrcRedClient {
         }
     }
 
-    /// 表記ひとつの「曲名 アーティスト」の検索語（`candidates` が最初に探す語）
+    /// 表記ひとつの「曲名 アーティスト」の検索語
     private static func searchQuery(_ name: TrackNameVariant) -> String {
         "\(LyricsQuery.clean(name.title)) \(LyricsQuery.primaryArtist(name.artist))"
     }
 
-    /// `candidates` が最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
+    /// 最初にする「曲名 アーティスト」の検索を、結果を待たずに始める（`ISRCResolver.prewarm`）
     static func prewarmSearch(_ name: TrackNameVariant) {
         guard let request = urlRequest("/search.json", query: ["q": searchQuery(name)]) else { return }
         ResponseMemo.start(request)

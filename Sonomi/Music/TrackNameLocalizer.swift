@@ -29,6 +29,8 @@ actor TrackNameLocalizer {
         var explicit: Bool?
         /// Apple Music のこの曲のページ（共有用）。nil は以前の版で保存した結果
         var songURL: URL?
+        /// ミリ秒まで分かっている長さ（秒）。歌詞がどの版のものかを確かめるのに使う。nil は以前の版で保存した結果
+        var duration: Double?
     }
 
     /// 調べた結果（nil は「見つからなかった」）。回数制限や通信エラーで調べられなかった曲は入れない。
@@ -377,14 +379,14 @@ actor TrackNameLocalizer {
         }
         return .found(CatalogMatch(title: title, artist: artistName, album: us.collectionName,
                                    artworkURL: Self.largeArtwork(us.artworkUrl100), explicit: us.isExplicit,
-                                   songURL: us.songURL))
+                                   songURL: us.songURL, duration: us.duration))
     }
 
     private static func outcome(_ song: Song) -> Outcome {
         guard let title = song.trackName, let artist = song.artistName else { return .notFound }
         return .found(CatalogMatch(title: title, artist: artist, album: song.collectionName,
                                    artworkURL: largeArtwork(song.artworkUrl100), explicit: song.isExplicit,
-                                   songURL: song.songURL))
+                                   songURL: song.songURL, duration: song.duration))
     }
 
     /// アルバムの曲目から、Sonos が示す曲を探す
@@ -579,6 +581,7 @@ actor TrackNameLocalizer {
         let trackExplicitness: String?
         let trackViewUrl: String?
 
+        var duration: Double? { trackTimeMillis.map { Double($0) / 1000 } }
         var isExplicit: Bool { trackExplicitness == "explicit" }
         var songURL: URL? { trackViewUrl.flatMap(TrackShareLink.withoutTracking) }
     }
@@ -620,8 +623,8 @@ enum TrackNameDiskCache {
               let entries = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
         let now = Date()
         return entries.filter { _, entry in
-            // Explicit かどうかや曲のページを持たない（以前の版で保存した）結果は調べ直す
-            if let match = entry.match, match.explicit == nil || match.songURL == nil { return false }
+            // Explicit かどうか・曲のページ・長さを持たない（以前の版で保存した）結果は調べ直す
+            if let match = entry.match, match.explicit == nil || match.songURL == nil || match.duration == nil { return false }
             return now.timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
         }
     }

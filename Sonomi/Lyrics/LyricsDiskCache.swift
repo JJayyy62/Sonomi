@@ -24,6 +24,9 @@ actor LyricsDiskCache {
         .liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind,
     ]
 
+    /// 保存の鍵を版ごとに分けた日時（2026-12-25 00:00 JST）。それより前に保存した歌詞は、もう読まれない
+    private static let keyedByVersionSince = Date(timeIntervalSince1970: 1_798_124_400)
+
     private struct Entry: Codable {
         enum Kind: String, Codable { case synced, plain, instrumental, notFound }
         var kind: Kind
@@ -85,9 +88,26 @@ actor LyricsDiskCache {
         case .idle, .loading, .failed: return
         }
         guard let data = try? JSONEncoder().encode(entry) else { return }
+        sweepLyrics()
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try? data.write(to: fileURL(for: key), options: .atomic)
     }
+
+    /// 二度と読まれない歌詞を消す（アプリを開いてから最初に保存するときに 1 回だけ）：以前の鍵で保存したものと、期限を過ぎたもの
+    private func sweepLyrics() {
+        guard !sweptLyrics else { return }
+        sweptLyrics = true
+        let saved = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
+        for url in saved where url.pathExtension == "json" {
+            guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            else { continue }
+            if modified < Self.keyedByVersionSince || Date().timeIntervalSince(modified) > Self.foundLifetime {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+    }
+    private var sweptLyrics = false
 
     // MARK: 翻訳
 

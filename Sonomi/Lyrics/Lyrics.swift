@@ -215,6 +215,8 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
 
 enum LyricsSource: String, Sendable, Codable {
     case lrcRed = "lrc.red"
+    /// LRCLIB に直接問い合わせて、再生中の録音のものと確かめた歌詞
+    case lrclib = "LRCLIB"
     /// LiriQo 経由の歌詞は、どの取得元のものかも記録する（保存済みの歌詞の判定に使う。画面には出さない）
     case liriqoAppleMusic = "LiriQo(Apple Music)"
     /// YouTube Music の歌詞のうち、提供元が LyricFind のもの
@@ -228,12 +230,13 @@ enum LyricsSource: String, Sendable, Codable {
     case liriqo = "LiriQo"
 
     /// 歌詞の下の「歌詞提供」に出す名前
-    var displayName: String { self == .lrcRed ? rawValue : Self.liriqo.rawValue }
+    var displayName: String { self == .lrcRed || self == .lrclib ? rawValue : Self.liriqo.rawValue }
 
     /// 歌詞の下のクレジットに付けるリンク（lrc.red は利用規約でリンクが必須）
     var link: URL? {
         switch self {
         case .lrcRed: return URL(string: "https://lrc.red")
+        case .lrclib: return URL(string: "https://lrclib.net")
         default: return nil
         }
     }
@@ -250,18 +253,18 @@ enum LyricsService {
     /// 別の表記（日本語表記・英語表記）が分かるのを待つ長さ（秒）。普段は保存済みですぐ分かる
     private static let alternateNamesWait: Double = 4
 
-    /// 歌詞を探す（選び方は `LiriQoClient.select`）
-    /// 1. 再生元の名前に加え、Apple のカタログで別の表記（日本語表記・英語表記）を調べる
-    /// 2. すべての表記で、Deezer と lrc.red から曲の ISRC を探す（`ISRCResolver`）
+    /// 歌詞を探す。別の版（リマスター・再録・ライブなど）や同じ名前の別の曲の歌詞を使わないよう、
+    /// 再生中の録音のものと確かめられた歌詞だけを時刻付きで使う（選び方は `RecordingMatch`・`LiriQoClient.verified`）
+    /// 1. 再生中の録音を特定する：カタログから、曲名の別の表記（日本語表記・英語表記）・アルバム・ミリ秒までの長さを得る
+    /// 2. Deezer と lrc.red で曲を探し、同じ録音と確かめられた ISRC だけを残す（`ISRCResolver`）
     /// 3. lrc.red の歌詞を ISRC で取り、同時に ISRC を付けて LiriQo（Apple Music・Unison・PetitLyrics・
-    ///    KuGou・LRCLIB・YouTube Music）に問い合わせる。
-    ///    LiriQo は ISRC が無いと曲名から割り出し、別の版（Sped Up など）の歌詞を返すことがあるため
-    /// 4. LiriQo が Apple Music の歌詞を返さず、lrc.red にも単語単位の歌詞が無ければ、
+    ///    KuGou・LRCLIB・YouTube Music）と、LRCLIB に直接問い合わせる
+    /// 4. LiriQo が同じ録音の Apple Music の歌詞を返さず、lrc.red にも単語単位の歌詞が無ければ、
     ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
     ///    LiriQo の Apple Music は、問い合わせ方によって見つかったり見つからなかったりするため
     ///    （46 曲で、どれか 1 つの問い合わせ方だけでは 26〜38 曲、合わせると 43 曲）
-    /// 5. どの取得元にも歌詞が無ければ、インストゥルメンタルかを調べる。LRCLIB の同じ録音の候補に印があって、
-    ///    歌詞の付いた候補が無いときだけ、インストゥルメンタルとする（`LrclibClient`）。
+    /// 5. 録音を確かめられた時刻付きの歌詞が無ければ、時刻の無い歌詞（文章だけ）を出す
+    /// 6. どの取得元にも歌詞が無ければ、LRCLIB の同じ録音の登録で、インストゥルメンタルかを調べる。
     ///    再生中の曲名にインストゥルメンタル版の印（「(Instrumental)」など）があれば、最初からインストゥルメンタルとする
     static func lookup(title: String, artist: String, album: String, duration: Double,
                        catalogSongID: String? = nil) async -> (LyricsStore.State, LyricsSource?) {
@@ -301,55 +304,90 @@ enum LyricsService {
         // 別の表記を調べている間に、再生元の名前での曲探しを始めておく
         ISRCResolver.prewarm(primary)
         // nil：回数制限などで別の表記を調べられなかった
-        let others = await within(alternateNamesWait) {
+        async let alternates = within(alternateNamesWait) {
             await TrackNameLocalizer.shared.alternateNames(title: title, artist: artist, album: album,
                                                            duration: duration, catalogSongID: catalogSongID)
-        } ?? nil
-        let names = [primary] + (others ?? []).filter { $0 != primary }
-        let resolved = await ISRCResolver.resolve(names: names, duration: duration)
+        }
+        // 曲の詳しい情報（E マークなど）を出すときと同じ問い合わせなので、1 回にまとまる
+        async let catalog = within(alternateNamesWait) {
+            await TrackNameLocalizer.shared.match(title: title, artist: artist, album: album, duration: duration,
+                                                  catalogSongID: catalogSongID)
+        }
+        let others = await alternates ?? nil
+        let playing = PlayingRecording(title: title, artist: artist, album: album, duration: duration,
+                                       match: await catalog ?? nil, isExactSong: catalogSongID != nil,
+                                       others: (others ?? []).filter { $0 != primary })
+        let resolved = await ISRCResolver.resolve(playing)
         if Task.isCancelled { return (.idle, nil, false) }
 
         let isrc = resolved.isrcs.first
-        async let red: LyricsStore.State = resolved.isrcs.isEmpty
-            ? (resolved.failed ? .failed : .notFound)
-            : LrcRedClient.lyrics(isrcs: Array(resolved.isrcs.prefix(3)))
+        async let lrclib = LrclibClient.find(playing)
+        async let red = resolved.isrcs.isEmpty
+            ? (state: resolved.failed ? LyricsStore.State.failed : .notFound, isrc: nil)
+            : LrcRedClient.lyrics(isrcs: Array(resolved.isrcs.prefix(5)))
         async let first = LiriQoClient.fetch(title: title, artist: artist, album: album, duration: duration, isrc: isrc)
-        let redState = await red
-        // LiriQo を待つ間、lrc.red の歌詞を先に出す
-        await report(interim, redState: redState, liriqoResult: .notFound, isrc: isrc, title: title, duration: duration)
-        var liriqoResult = await first
+        let found = await lrclib
+        let redFound = await red
+        var redState = redFound.state
+        // 同じ録音でも、収録したアルバムによって曲の頭の長さが違うことがある。lrc.red に登録された長さが違うときは、
+        // 長さまで合う LRCLIB の歌詞と時刻が食い違えば使わない
+        if case .synced(let lines) = redState, let timed = found.timed,
+           resolved.candidates.first(where: { $0.isrc == redFound.isrc })?.lengthMatches == false,
+           LyricsTiming.agrees(lines, timed) == false {
+            redState = .plain(lines.filter { !$0.isInterlude }.map(\.text))
+        }
+        /// LiriQo の候補を、再生中の録音のものか確かめる
+        func verify(_ fetched: LiriQoClient.Fetch) async -> LiriQoClient.Fetch {
+            var tracks: [LiriQoClient.Track] = []
+            if case .found(let fetchedTracks) = fetched { tracks = fetchedTracks }
+            var isrcs = Set(resolved.isrcs)
+            for track in tracks where track.provider == LiriQoClient.appleMusic {
+                guard let code = track.isrc, !isrcs.contains(code) else { continue }
+                if await ISRCResolver.confirm(isrc: code, playing) { isrcs.insert(code) }
+            }
+            let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: found, redText: text(of: redState),
+                                               playing: playing)
+            if !usable.isEmpty { return .found(usable) }
+            if case .found = fetched { return .notFound }
+            return fetched
+        }
+        // LiriQo を待つ間、lrc.red か LRCLIB の歌詞を先に出す
+        await report(interim, redState: redState, liriqoResult: await verify(.notFound), isrc: isrc, title: title,
+                     duration: duration)
+        let fetched = await first
+        var liriqoFailed = false
+        if case .failed = fetched { liriqoFailed = true }
+        var liriqoResult = await verify(fetched)
 
         // 2 回目の問い合わせ：1 回目に ISRC を付けたなら付けずに、付けられなかったなら別の表記で
-        let retryName: TrackNameVariant? = isrc != nil ? primary : names.dropFirst().first
-        if let retryName, !Task.isCancelled, needsAnotherTry(liriqoResult, red: redState) {
+        let retryName: TrackNameVariant? = isrc != nil ? primary : playing.names.dropFirst().first
+        if let retryName, !Task.isCancelled, !liriqoFailed, needsAnotherTry(liriqoResult, red: redState) {
             // 2 回目を待つ間、1 回目までで選べる歌詞（Unison など）を出しておく
             await report(interim, redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
                          duration: duration)
             let second = await LiriQoClient.fetch(title: retryName.title, artist: retryName.artist, album: album,
                                                   duration: duration, isrc: nil)
-            liriqoResult = merged(liriqoResult, second)
+            liriqoResult = merged(liriqoResult, await verify(second))
         }
 
         var (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
                                      duration: duration)
-        var liriqoFailed = false
-        if case .failed = liriqoResult { liriqoFailed = true }
-        // どの取得元にも歌詞が無かったときだけ、インストゥルメンタルかを調べる（歌詞が 1 つでもあれば必ず歌詞を出す）
-        var instrumentalUnchecked = false
-        if state == .notFound, !liriqoFailed, !Task.isCancelled {
-            switch await LrclibClient.verdict(names: names, duration: duration) {
-            case .instrumental: state = .instrumental
-            case .notInstrumental: break
-            // 調べられなかった「見つからない」は保存しない（少しして探し直す）
-            case .failed: instrumentalUnchecked = true
-            }
-        }
-        // 別の表記を調べられないまま lrc.red・Apple Music の歌詞が見つからなかったときも保存しない
-        // （別の表記なら見つかるかもしれない。`LyricsStore` が少しして探し直す）
-        let incomplete = others == nil && source != .lrcRed && source != .liriqoAppleMusic
-        let saveable = state != .failed && state != .idle && !(state == .notFound && (liriqoFailed || instrumentalUnchecked))
-            && !incomplete
+        // どの取得元にも歌詞が無かったときだけ、インストゥルメンタルとする（歌詞が 1 つでもあれば必ず歌詞を出す）
+        if state == .notFound, !liriqoFailed, found.isInstrumental { state = .instrumental }
+        // 取得元が落ちていたり、別の表記を調べられなかったりしたときは、もっと良い歌詞があるかもしれないので保存しない
+        // （`LyricsStore` が少しして探し直す）。lrc.red・Apple Music の歌詞なら、それより良いものは無い
+        let incomplete = others == nil || liriqoFailed || resolved.failed || (found.failed && !state.isSynced)
+        let isBest = state.isSynced && (source == .lrcRed || source == .liriqoAppleMusic)
+        let saveable = state != .failed && state != .idle && (isBest || !incomplete)
         return (state, source, saveable)
+    }
+
+    private static func text(of state: LyricsStore.State) -> [String]? {
+        switch state {
+        case .synced(let lines): return lines.map(\.text).filter { !$0.isEmpty }
+        case .plain(let text): return text
+        default: return nil
+        }
     }
 
     /// ここまでに届いた分で選べる歌詞があれば、途中経過として渡す
@@ -594,16 +632,20 @@ final class LyricsStore {
     /// （v12: Apple Music の時刻なしの歌詞を、ほかの取得元の時刻付きの歌詞より優先するようにしたので、それ以前に保存した歌詞は使わない）
     /// （v13: v12 の優先を戻し、ほかの取得元の時刻付きの歌詞を先に使うようにしたので、それ以前に保存した歌詞は使わない）
     /// （v14: ほかに歌詞が無いときの最後の手段として PetitLyrics を戻したので、それ以前の「見つからない」は使わない）
+    /// （v15: 別の版の歌詞を使わないようにし、鍵を版ごとに分けたので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v14|\(key)"
+        "v15|\(key)"
     }
 
-    private static func key(title: String, artist: String) -> String {
-        "\(title)|\(artist)".lowercased()
+    /// 曲を区別する鍵。曲名とアーティスト名が同じでも、アルバムや版が違えば別の曲として扱う
+    /// （歌い出しの時刻が違うことがあるため）。カタログの曲 ID が分かれば、それで区別する
+    static func key(title: String, artist: String, album: String, duration: Double, catalogSongID: String?) -> String {
+        let song = catalogSongID.map { "id:\($0)" } ?? "\(album)|\(Int(duration))"
+        return "\(title)|\(artist)|\(song)".lowercased()
     }
 
     func load(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
-        let key = Self.key(title: title, artist: artist)
+        let key = Self.key(title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID)
         guard key != currentKey else { return }
         currentKey = key
         lastRequest = (title, artist, album, duration, catalogSongID)
@@ -680,7 +722,7 @@ final class LyricsStore {
     /// 次に流れる曲の歌詞を先に探して、端末に保存しておく（曲が変わったらすぐ表示できるように）。
     /// 先読みは 1 曲だけ。別の曲を先読みしていたらやめる
     func prefetch(title: String, artist: String, album: String, duration: Double, catalogSongID: String? = nil) {
-        let key = Self.key(title: title, artist: artist)
+        let key = Self.key(title: title, artist: artist, album: album, duration: duration, catalogSongID: catalogSongID)
         guard !title.isEmpty, key != currentKey, cache[key] == nil, prefetching?.key != key else { return }
         prefetching?.task.cancel()
         let diskKey = Self.diskKey(key)
@@ -939,7 +981,8 @@ final class LyricsStore {
 
     func retry() {
         guard let request = lastRequest else { return }
-        let key = Self.key(title: request.title, artist: request.artist)
+        let key = Self.key(title: request.title, artist: request.artist, album: request.album,
+                           duration: request.duration, catalogSongID: request.catalogSongID)
         cache[key] = nil
         let diskKey = Self.diskKey(key)
         currentKey = nil

@@ -41,10 +41,11 @@ enum LiriQoClient {
         let upstreamProvider: String?
         /// 取得元での曲名（Apple Music では「Magnetic (Sped Up)」のように版が付く）
         var title: String? = nil
+        var artist: String? = nil
         var isrc: String? = nil
-        let syncLevel: String?
+        var syncLevel: String?
         let duration: Double?
-        let plain: String?
+        var plain: String?
         var timed: [TimedLine]?
     }
 
@@ -133,6 +134,7 @@ enum LiriQoClient {
 
     /// 歌詞の下の「歌詞提供」に出す取得元
     static func source(of track: Track) -> LyricsSource {
+        if track.upstreamProvider == directLRCLIB { return .lrclib }
         if isLyricFind(track) { return .liriqoLyricFind }
         switch track.provider {
         case appleMusic: return .liriqoAppleMusic
@@ -145,6 +147,71 @@ enum LiriQoClient {
         }
     }
 
+    // MARK: 録音を確かめる
+
+    /// LRCLIB から直接取った歌詞の印（`Track.upstreamProvider`）
+    private static let directLRCLIB = "LRCLIB (direct)"
+
+    /// 候補の時刻が、再生中の録音に合わせたものかを確かめる。確かめられない候補は、時刻を外して文章だけにする。
+    ///
+    /// - Apple Music：ISRC が再生中の録音のもの（`isrcs`）なら確か
+    /// - LRCLIB：LiriQo の候補の代わりに、直接問い合わせて録音を確かめたもの（`lrclib.timed`）を使う
+    /// - それ以外（ISRC の分からない Apple Music も）：曲名・アルバム・長さ・ISRC に、こちらが問い合わせた値がそのまま
+    ///   入っているので、どの版のものか分からない。録音を確かめた LRCLIB の歌詞と時刻が合うときだけ使う
+    ///
+    /// 文章だけにした候補も、同じ名前の別の曲かもしれないので、ほかの取得元の歌詞と重ならなければ使わない
+    static func verified(_ tracks: [Track], isrcs: Set<String>, lrclib: LrclibClient.Findings, redText: [String]?,
+                         playing: PlayingRecording) -> [Track] {
+        let title = playing.names.first?.title ?? ""
+        let known = tracks.filter { allowedProviders.contains($0.provider) }
+            .map { $0.provider == kugou ? withoutCredits($0, title: title) : $0 }
+        var references = lrclib.texts + (redText.map { [$0] } ?? [])
+        // Apple Music の曲名とアーティスト名は、本物が返ってくる
+        func isNamedLikePlaying(_ track: Track) -> Bool {
+            guard let name = track.title, let artist = track.artist else { return false }
+            return RecordingMatch.isSameSong(RecordingDescription(title: name, artist: artist), playing)
+        }
+        references += known.filter { $0.provider == appleMusic && isNamedLikePlaying($0) }.map(lines(of:))
+
+        var result = known.compactMap { track -> Track? in
+            if track.provider == appleMusic {
+                let hasSameMarkers = track.title.map { RecordingMatch.hardMarkers(of: $0) == playing.hardMarkers } ?? true
+                if let isrc = track.isrc, isrcs.contains(isrc), hasSameMarkers { return track }
+                guard isNamedLikePlaying(track) else { return nil }
+            } else {
+                let profile = LyricsSimilarity.Profile(lines(of: track))
+                let others = references + known.filter { $0.provider != track.provider }.map(lines(of:))
+                guard others.contains(where: { profile.similarity(to: LyricsSimilarity.Profile($0)) >= 0.5 }) else { return nil }
+            }
+            if track.provider != Self.lrclib, let reference = lrclib.timed, case .synced(let timed) = state(from: track),
+               LyricsTiming.agrees(timed, reference) == true { return track }
+            return untimed(track)
+        }
+        if let timed = lrclib.timed {
+            result.removeAll { $0.provider == Self.lrclib }
+            result.append(Track(provider: Self.lrclib, upstreamProvider: directLRCLIB, syncLevel: "line", duration: nil,
+                                plain: timed.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n"),
+                                timed: timed.filter { !$0.isInterlude }.map {
+                                    TimedLine(text: $0.text, start: $0.time * 1000, end: $0.endTime.map { $0 * 1000 },
+                                              words: nil, agent: nil, isInstrumental: false)
+                                }))
+        } else if let text = lrclib.texts.first {
+            // 時刻は確かめられなくても、曲名とアーティスト名の合う登録の文章は使える
+            result.removeAll { $0.provider == Self.lrclib }
+            result.append(Track(provider: Self.lrclib, upstreamProvider: directLRCLIB, syncLevel: "plain", duration: nil,
+                                plain: text.joined(separator: "\n"), timed: nil))
+        }
+        return result
+    }
+
+    private static func untimed(_ track: Track) -> Track {
+        var track = track
+        track.plain = lines(of: track).joined(separator: "\n")
+        track.timed = nil
+        track.syncLevel = "plain"
+        return track
+    }
+
     /// lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
     ///
     /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
@@ -154,6 +221,7 @@ enum LiriQoClient {
     /// 3. 時刻付きの歌詞がどこにも無ければ、lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou →
     ///    LRCLIB → YouTube Music の時刻なしの歌詞
     ///
+    /// 候補は、先に `verified` で再生中の録音のものかを確かめておく（確かめられない候補には時刻が無い）。
     /// 曲の長さが ±10 秒以上違う候補、曲名に再生中の曲に無い版の印（Sped Up・Remix・Live など）が付いた候補、
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
     /// （LiriQo は候補の長さを、実際の長さではなく問い合わせた長さで返すことがあるので、長さだけでは別の版を見分けられない）
