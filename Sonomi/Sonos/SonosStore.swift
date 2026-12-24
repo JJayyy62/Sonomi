@@ -90,6 +90,8 @@ final class SonosStore {
     /// 再生中の曲が Explicit（E マーク）か。Apple のカタログで照合できた曲だけ分かる
     var isExplicit: Bool { pendingTrack?.isExplicit ?? catalogExplicit }
     private var catalogExplicit = false
+    /// 再生中の曲の Apple Music のページ（Apple のカタログで照合できた曲だけ分かる）
+    private var catalogSongURL: URL?
     /// Spotify Connect で再生中のときの情報（次の曲は Spotify が決め、Sonos のキューは使われない）
     private(set) var spotifyConnect: SpotifyConnectInfo?
 
@@ -134,6 +136,23 @@ final class SonosStore {
     var isPlaying: Bool { transportState == .playing || transportState == .transitioning }
     var isPlayingQueue: Bool { mediaInfo?.currentURI.hasPrefix("x-rincon-queue:") ?? false }
     var duration: Double { track?.duration ?? 0 }
+
+    /// 今の曲の共有リンク。曲を飛ばしている途中は、前の曲のリンクを渡さないように nil にする
+    var shareURL: URL? {
+        guard pendingTrack == nil, let track else { return nil }
+        let live = liveMetadata?.current
+        return TrackShareLink.url(uri: track.uri, liveObjectID: live?.name == track.title ? live?.objectID : nil,
+                                  catalogURL: catalogSongURL,
+                                  region: Locale.current.region?.identifier)
+    }
+
+    /// 今の曲が、どのサービスのどの曲か（アルバム・アーティストのページを開くため）。ラジオなどでは nil
+    var catalogSong: CatalogSong? {
+        guard pendingTrack == nil, let track, track.kind == .track else { return nil }
+        let live = liveMetadata?.current
+        return CatalogSong(uri: track.uri, liveObjectID: live?.name == track.title ? live?.objectID : nil,
+                           catalogURL: catalogSongURL)
+    }
 
     /// 画面に出す曲名・アーティスト名・アルバム名（日本語表記が見つかればそれを使う）
     var displayTitle: String? { pendingTrack?.title ?? trackNames?.title ?? track?.title }
@@ -563,6 +582,7 @@ final class SonosStore {
         trackNames = prepared?.names
         highResArtworkURL = prepared?.artworkURL
         catalogExplicit = prepared?.isExplicit ?? false
+        catalogSongURL = prepared?.songURL
         prepareNeighbors()
         guard let track, let group = selectedGroup else {
             lyrics.clear()
@@ -648,6 +668,7 @@ final class SonosStore {
         var artworkURL: URL?
         var names: TrackNames?
         var isExplicit: Bool
+        var songURL: URL?
     }
     /// 鍵は曲の URI（`detailsKey`）
     @ObservationIgnored private var preparedDetails: [String: PreparedDetails] = [:]
@@ -707,7 +728,7 @@ final class SonosStore {
         guard let match = await TrackNameLocalizer.shared.match(
             title: item.title, artist: artist, album: item.album ?? "", duration: item.durationSeconds ?? 0,
             catalogSongID: AppleMusicSonos.catalogSongID(in: uri)) else { return }
-        var details = PreparedDetails(isExplicit: match.explicit == true)
+        var details = PreparedDetails(isExplicit: match.explicit == true, songURL: match.songURL)
         if service == .appleMusic, TrackNameLocalizer.needsLookup(title: item.title, artist: artist),
            match.title != item.title || match.artist != artist {
             details.names = TrackNames(title: match.title, artist: match.artist, album: match.album ?? item.album ?? "")
@@ -753,6 +774,7 @@ final class SonosStore {
             let match = await Self.lookUpRetrying(track) { self.track?.identity == identity }
             guard let match, self.track?.identity == identity else { return }
             self.catalogExplicit = match.explicit == true
+            self.catalogSongURL = match.songURL
             guard let url = match.artworkURL else { return }
             // 画像を先に読み込んでから差し替え、読み込み中に表示が消えないようにする
             _ = await ImageLoader.shared.image(for: url)

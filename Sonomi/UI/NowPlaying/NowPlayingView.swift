@@ -377,8 +377,20 @@ struct PlayerMoreMenu: View {
     var openSound: () -> Void = {}
     var saveQueue: () -> Void = {}
 
+    /// 共有シートの見出し。曲名と、画面に出ているジャケット画像を出す
+    private var sharePreview: SharePreview<Image, Never> {
+        let name = [store.displayTitle, store.displayArtist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+        let artwork = store.displayArtworkURL.flatMap { ImageLoader.memoryImage(for: $0, pixels: 300) }
+        return SharePreview(name, image: artwork.map { Image(uiImage: $0) } ?? Image(systemName: "music.note"))
+    }
+
     var body: some View {
         Menu {
+            if let url = store.shareURL {
+                ShareLink(item: url, preview: sharePreview) {
+                    Label("共有…", systemImage: "square.and.arrow.up")
+                }
+            }
             Button("サウンド設定（EQ・バランスなど）", systemImage: "slider.vertical.3", action: openSound)
             // 項目が多くメニューが長くなるので、時間の選択は 1 段下に折りたたむ
             Menu {
