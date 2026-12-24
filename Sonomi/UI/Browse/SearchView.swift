@@ -156,8 +156,7 @@ struct SearchView: View {
                 ForEach(found.artists) { artist in
                         NavigationLink(value: AppRoute.catalogArtist(artist)) {
                             HStack(spacing: 12) {
-                                ArtworkView(url: artist.artworkURL, cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
-                                    .frame(width: 48, height: 48)
+                                ArtistPhoto(artist: artist, size: 48)
                                 Text(artist.name)
                             }
                         }

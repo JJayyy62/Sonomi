@@ -218,6 +218,19 @@ struct CatalogCollectionView: View {
     }
 }
 
+/// アーティストの丸い写真。写真が分からない間（と、ないとき）は頭文字を出す
+struct ArtistPhoto: View {
+    let artist: CatalogArtist
+    let size: CGFloat
+    @State private var url: URL?
+
+    var body: some View {
+        ArtworkView(url: url ?? artist.artworkURL, cornerRadius: size / 2, placeholderSymbol: "music.mic", seed: artist.name)
+            .frame(width: size, height: size)
+            .task(id: artist.id) { url = await ArtistPhotos.shared.url(for: artist) }
+    }
+}
+
 struct CatalogArtistView: View {
     let artist: CatalogArtist
 
@@ -228,8 +241,7 @@ struct CatalogArtistView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    ArtworkView(url: artist.artworkURL, cornerRadius: 110, placeholderSymbol: "music.mic", seed: artist.name)
-                        .frame(width: 200, height: 200)
+                    ArtistPhoto(artist: artist, size: 200)
                     Text(artist.name).font(.system(.title, weight: .heavy))
                     ServiceTag(service: artist.service)
                 }

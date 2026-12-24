@@ -339,19 +339,28 @@ struct LinkPreview: Equatable, Sendable {
     }
 
     private static func appleMusic(_ url: URL) async -> LinkPreview? {
+        guard let html = await appleMusicPage(url),
+              let title = meta(in: html, attribute: "name", key: "apple:title") else { return nil }
+        return LinkPreview(title: title, artworkURL: squareArtwork(in: html))
+    }
+
+    /// Apple Music の Web ページの HTML
+    static func appleMusicPage(_ url: URL) async -> String? {
         var request = URLRequest(url: url)
         request.setValue("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", forHTTPHeaderField: "User-Agent")
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        let html = String(decoding: data, as: UTF8.self)
-        guard let title = meta(in: html, attribute: "name", key: "apple:title") else { return nil }
-        let artwork = meta(in: html, attribute: "property", key: "og:image").flatMap { image -> URL? in
+        return String(decoding: data, as: UTF8.self)
+    }
+
+    /// Apple Music のページの代表画像（og:image）を、正方形に切り抜いたもの
+    static func squareArtwork(in html: String) -> URL? {
+        meta(in: html, attribute: "property", key: "og:image").flatMap { image -> URL? in
             // 例: …/xxx.jpg/1200x630wp-60.jpg → …/xxx.jpg/600x600cc.jpg
             let base = image.components(separatedBy: "?")[0]
             guard let slash = base.range(of: "/", options: .backwards) else { return URL(string: image) }
             return URL(string: base[..<slash.lowerBound] + "/600x600cc.jpg")
         }
-        return LinkPreview(title: title, artworkURL: artwork)
     }
 
     private static func meta(in html: String, attribute: String, key: String) -> String? {
