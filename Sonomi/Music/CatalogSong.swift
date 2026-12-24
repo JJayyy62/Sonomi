@@ -32,3 +32,12 @@ struct CatalogSong: Hashable, Sendable {
         self.id = id
     }
 }
+
+extension TrackNameLocalizer.CatalogMatch {
+    /// 照合した曲
+    var catalogSong: CatalogSong? {
+        guard let id = songURL.flatMap({ URLComponents(url: $0, resolvingAgainstBaseURL: false) })?
+                  .queryItems?.first(where: { $0.name == "i" })?.value else { return nil }
+        return CatalogSong(service: .appleMusic, id: id)
+    }
+}

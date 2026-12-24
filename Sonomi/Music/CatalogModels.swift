@@ -32,6 +32,22 @@ struct CatalogTrack: Identifiable, Hashable, Sendable {
     var content: ServiceContent { .song(service, id: serviceID, title: title) }
 }
 
+extension CatalogTrack {
+    /// MusicKit の曲。ライブラリの曲の ID（"i."）はカタログで使えないので、ID なしとして扱う
+    static func appleMusic(id: String, title: String, artist: String, album: String?, duration: Double?) -> CatalogTrack {
+        CatalogTrack(service: .appleMusic, serviceID: !id.isEmpty && id.allSatisfy(\.isNumber) ? id : "",
+                     title: title, artist: artist, album: album, duration: duration)
+    }
+
+    /// Sonos の一覧・お気に入りの曲。音楽サービスの曲でなければ nil（ラジオ・アルバム・自分の音楽ファイルなど）
+    init?(_ item: DIDLItem) {
+        guard !item.isContainer, let uri = item.resURI, !uri.hasPrefix("x-rincon-cpcontainer:"),
+              !SonosStore.isStreamURI(uri), let service = StreamingService.detect(in: uri) else { return nil }
+        self.init(service: service, serviceID: CatalogSong(uri: uri, liveObjectID: nil)?.id ?? "",
+                  title: item.title, artist: item.artist ?? "", album: item.album, duration: item.durationSeconds)
+    }
+}
+
 struct CatalogArtist: Identifiable, Hashable, Sendable {
     var service: StreamingService
     var serviceID: String

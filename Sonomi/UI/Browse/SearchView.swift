@@ -256,6 +256,7 @@ struct SearchView: View {
                         .contextMenu {
                             Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
                             Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
+                            AlbumMenuItem(track: CatalogTrack(item))
                         }
                     }
                 }
@@ -301,6 +302,8 @@ struct SongRow: View {
             Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") {
                 store.enqueueAppleMusic(.song(id: song.id.rawValue, title: song.title), mode: .end)
             }
+            AlbumMenuItem(track: .appleMusic(id: song.id.rawValue, title: song.title, artist: song.artistName,
+                                             album: song.albumTitle, duration: song.duration))
         }
     }
 }

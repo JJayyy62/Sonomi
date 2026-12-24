@@ -129,6 +129,8 @@ struct AppleMusicPlaylistView: View {
                         Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") {
                             store.enqueueAppleMusic(.song(id: track.id.rawValue, title: track.title), mode: .end)
                         }
+                        AlbumMenuItem(track: .appleMusic(id: track.id.rawValue, title: track.title, artist: track.artistName,
+                                                         album: track.albumTitle, duration: track.duration))
                     }
                 }
             }

@@ -322,6 +322,7 @@ struct FavoriteTile: View {
                     store.enqueue(favorite, mode: .end)
                 }
             }
+            AlbumMenuItem(track: CatalogTrack(favorite))
     }
 
     private var isCurrent: Bool {

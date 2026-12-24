@@ -42,6 +42,44 @@ struct AlbumArtistRouteTests {
     }
 }
 
+/// 曲の長押しメニューの「アルバムへ移動」
+struct AlbumOfTrackTests {
+    private func track(_ service: StreamingService, id: String, album: String? = "芽吹くとき - EP") -> CatalogTrack {
+        CatalogTrack(service: service, serviceID: id, title: "芽吹くとき", artist: "yonige", album: album)
+    }
+
+    @Test func songWithAnIDOpensItsAlbum() {
+        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "123"), spotifyConnected: false)
+                == .album(of: CatalogSong(service: .appleMusic, id: "123")))
+        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), spotifyConnected: true)
+                == .album(of: CatalogSong(service: .spotify, id: "abc")))
+        #expect(AppRoute.album(ofTrack: track(.spotify, id: "abc"), spotifyConnected: false) == nil)
+    }
+
+    @Test func librarySongIsMatchedByName() {
+        let song = CatalogTrack.appleMusic(id: "i.4YBNe8mIxGvL0gE", title: "芽吹くとき", artist: "yonige",
+                                           album: "芽吹くとき - EP", duration: 219)
+        #expect(AppRoute.album(ofTrack: song, spotifyConnected: false) == .albumMatching(song))
+        #expect(AppRoute.album(ofTrack: track(.appleMusic, id: "", album: nil), spotifyConnected: false) == nil)
+    }
+
+    @Test func matchedSongComesFromItsPage() {
+        let match = TrackNameLocalizer.CatalogMatch(
+            title: "芽吹くとき", artist: "yonige", album: "芽吹くとき - Single",
+            songURL: URL(string: "https://music.apple.com/jp/album/a/1888137026?i=1888137027"))
+        #expect(match.catalogSong == CatalogSong(service: .appleMusic, id: "1888137027"))
+    }
+
+    @Test func onlyServiceSongsInSonosListsHaveAnAlbum() {
+        func item(_ uri: String) -> DIDLItem { DIDLItem(id: "1", title: "曲", album: "アルバム", resURI: uri) }
+        #expect(CatalogTrack(item("x-sonos-http:song%3a123.mp4?sid=204&flags=8232&sn=3"))?.serviceID == "123")
+        #expect(CatalogTrack(item("x-sonos-http:librarytrack%3ai.4YB.mp4?sid=204&flags=8232&sn=3"))?.serviceID == "")
+        #expect(CatalogTrack(item("x-rincon-cpcontainer:1004206calbum%3a123?sid=204&flags=8300&sn=3")) == nil)
+        #expect(CatalogTrack(item("x-file-cifs://nas/music/a.flac")) == nil)
+        #expect(CatalogTrack(item("x-sonosapi-stream:s123?sid=254&flags=8224&sn=0")) == nil)
+    }
+}
+
 @MainActor
 struct AppNavigatorTests {
     /// 再生画面を閉じ、今のタブだけにページを積む

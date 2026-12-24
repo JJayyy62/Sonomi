@@ -182,6 +182,11 @@ enum ITunesCatalog {
         return album
     }
 
+    /// 指定した国のストアでの、曲が入っているアルバムの名前
+    static func albumName(ofSong songID: String, country: String) async throws -> String? {
+        try await request("lookup", ["id": songID, "country": country, "lang": "en_us"]).first { $0.kind == "song" }?.collectionName
+    }
+
     /// 曲・アルバムのアーティスト（共演では、最初に書かれているアーティスト）
     static func artist(ofSongOrAlbum id: String) async throws -> CatalogArtist {
         guard let item = try await request("lookup", ["id": id]).first,

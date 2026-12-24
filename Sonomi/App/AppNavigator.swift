@@ -9,6 +9,8 @@ enum AppRoute: Hashable {
     /// その曲が入っているアルバム／その曲のアーティスト（再生画面のアーティスト名から開く）
     case album(of: CatalogSong)
     case artist(of: CatalogSong)
+    /// ID が分からない曲（自分のライブラリの曲）が入っているアルバム。曲名などからカタログで探す
+    case albumMatching(CatalogTrack)
     /// そのアルバムのアーティスト（アルバムの画面のアーティスト名から開く）
     case albumArtist(service: StreamingService, albumID: String)
     case collection(CatalogCollection)
@@ -24,6 +26,16 @@ enum AppRoute: Hashable {
 }
 
 extension AppRoute {
+    /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、ログインしていない Spotify の曲は nil
+    static func album(ofTrack track: CatalogTrack, spotifyConnected: Bool) -> AppRoute? {
+        if !track.serviceID.isEmpty {
+            guard track.service != .spotify || spotifyConnected else { return nil }
+            return .album(of: CatalogSong(service: track.service, id: track.serviceID))
+        }
+        guard track.service == .appleMusic, !track.title.isEmpty, track.album?.isEmpty == false else { return nil }
+        return .albumMatching(track)
+    }
+
     /// アルバムのアーティストのページ。ページがないもの（コンピレーション、自分のライブラリにだけあるアルバム）は nil
     static func artist(ofAlbum albumID: String, by name: String, service: StreamingService) -> AppRoute? {
         let compilations = ["", "various artists", "ヴァリアス・アーティスト"]
@@ -40,7 +52,7 @@ struct AppRouteView: View {
 
     var body: some View {
         switch route {
-        case .album, .artist, .albumArtist:
+        case .album, .artist, .albumMatching, .albumArtist:
             SongPageView(route: route)
         case .collection(let collection):
             CatalogCollectionView(collection: collection)

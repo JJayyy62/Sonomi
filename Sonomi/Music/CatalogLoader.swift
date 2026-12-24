@@ -35,6 +35,19 @@ enum CatalogLoader {
         }
     }
 
+    /// ID が分からない曲のアルバム。カタログで照合した曲が別のアルバムのものなら、間違ったアルバムを開かずに失敗にする
+    static func album(matching track: CatalogTrack) async throws -> CatalogCollection {
+        let match = await TrackNameLocalizer.shared.match(title: track.title, artist: track.artist, album: track.album,
+                                                          duration: track.duration ?? 0, catalogSongID: nil)
+        guard let wanted = track.album, let match, let song = match.catalogSong else { throw URLError(.resourceUnavailable) }
+        if match.album.map({ RecordingMatch.isSameAlbum($0, wanted) }) != true {
+            // Sonos は英語表記（ローマ字）で返すので、米国のストアでのアルバム名とも比べる
+            let english = try await ITunesCatalog.albumName(ofSong: song.id, country: "us")
+            guard let english, RecordingMatch.isSameAlbum(english, wanted) else { throw URLError(.resourceUnavailable) }
+        }
+        return try await album(of: song)
+    }
+
     static func artist(of song: CatalogSong) async throws -> CatalogArtist {
         switch song.service {
         case .spotify: return try await SpotifyService.shared.artist(ofTrack: song.id)

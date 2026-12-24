@@ -7,7 +7,7 @@ struct SongPageView: View {
         case artist(CatalogArtist)
     }
 
-    /// `.album(of:)`・`.artist(of:)`・`.albumArtist` のどれか
+    /// `.album(of:)`・`.albumMatching`・`.artist(of:)`・`.albumArtist` のどれか
     let route: AppRoute
     @State private var page: Page?
     @State private var failed = false
@@ -44,7 +44,7 @@ struct SongPageView: View {
 
     private var failureTitle: String {
         switch route {
-        case .album: return "アルバムを開けませんでした"
+        case .album, .albumMatching: return "アルバムを開けませんでした"
         default: return "アーティストを開けませんでした"
         }
     }
@@ -56,6 +56,7 @@ struct SongPageView: View {
         do {
             switch route {
             case .album(let song): page = .album(try await CatalogLoader.album(of: song))
+            case .albumMatching(let track): page = .album(try await CatalogLoader.album(matching: track))
             case .artist(let song): page = .artist(try await CatalogLoader.artist(of: song))
             case let .albumArtist(service, albumID):
                 page = .artist(try await CatalogLoader.artist(ofAlbum: albumID, service: service))

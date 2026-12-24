@@ -179,6 +179,8 @@ struct BrowseView: View {
             Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
             Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
         }
+        // アルバムの画面では、もうそのアルバムを開いている
+        if container?.upnpClass.contains("album") != true { AlbumMenuItem(track: CatalogTrack(item)) }
     }
 
     private func load() async {

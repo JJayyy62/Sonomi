@@ -125,7 +125,10 @@ struct CatalogTrackButton: View {
                      explicit: track.explicit)
         }
         .buttonStyle(.plain)
-        .contextMenu { EnqueueMenu(content: track.content) }
+        .contextMenu {
+            EnqueueMenu(content: track.content)
+            AlbumMenuItem(track: track)
+        }
     }
 }
 
@@ -138,6 +141,19 @@ struct EnqueueMenu: View {
         Button("再生", systemImage: "play.fill") { store.play(content) }
         Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(content, mode: .next) }
         Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(content, mode: .end) }
+    }
+}
+
+/// 曲の長押しメニューの「アルバムへ移動」。アルバムを調べられない曲では何も出さない
+struct AlbumMenuItem: View {
+    @Environment(SpotifyService.self) private var spotify
+    @Environment(AppNavigator.self) private var navigator: AppNavigator?
+    let track: CatalogTrack?
+
+    var body: some View {
+        if let navigator, let track, let route = AppRoute.album(ofTrack: track, spotifyConnected: spotify.isConnected) {
+            Button("アルバムへ移動", systemImage: "square.stack") { navigator.open(route) }
+        }
     }
 }
 
@@ -181,7 +197,11 @@ struct CatalogCollectionView: View {
                                  trailing: track.duration.map(TimeFormat.display))
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { EnqueueMenu(content: track.content) }
+                    .contextMenu {
+                        EnqueueMenu(content: track.content)
+                        // アルバムの画面では、もうそのアルバムを開いている
+                        if collection.kind != .album { AlbumMenuItem(track: track) }
+                    }
                 }
             } footer: {
                 if !tracks.isEmpty {
