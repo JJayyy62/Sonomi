@@ -12,11 +12,17 @@ extension LiriQoClient {
     /// - Apple Music：ISRC が再生中の録音のもの（`isrcs`）なら確か
     /// - LRCLIB：LiriQo の候補の代わりに、直接問い合わせて録音を確かめたもの（`lrclib.timed`）を使う
     /// - それ以外（ISRC の分からない Apple Music も）：曲名・アルバム・長さ・ISRC に、こちらが問い合わせた値がそのまま
-    ///   入っているので、どの版のものか分からない。録音を確かめた LRCLIB の歌詞と時刻が合うときだけ使う
+    ///   入っているので、どの版のものか分からない。次のどちらかのときだけ使う
+    ///   - 録音を確かめた LRCLIB の歌詞と時刻が合う
+    ///   - その歌詞に合う録音が、再生中のもの以外に無い（`otherLengths`。ほかの版が無いか、あっても歌詞の途中で終わる）。
+    ///     取得元どうしの時刻が合うだけでは決めない（「リライト」は、KuGou と NetEase がそろって別の版の時刻を返す）
     ///
-    /// 文章だけにした候補も、同じ名前の別の曲かもしれないので、ほかの取得元の歌詞と重ならなければ使わない
+    /// 文章だけにした候補も、同じ名前の別の曲かもしれないので、ほかの取得元（歌詞を出さない NetEase なども含む）の歌詞と
+    /// 重ならなければ使わない。KuGou は、LRCLIB と lrc.red に歌詞が無ければ単独でも使う（`LiriQoProvider.isReliableAlone`）
+    ///
+    /// `otherLengths`：再生中の曲の、ほかの録音の長さ（`RecordingMatch.otherLengths`）。分からなければ nil
     static func verified(_ tracks: [Track], isrcs: Set<String>, lrclib: LrclibClient.Findings, redText: [String]?,
-                         playing: PlayingRecording) -> [Track] {
+                         playing: PlayingRecording, otherLengths: [TrackLength]? = nil) -> [Track] {
         let title = playing.names.first?.title ?? ""
         let known = tracks.filter { allowedProviders.contains($0.provider) }
             .map { cleaned($0, title: title) }
@@ -28,6 +34,13 @@ extension LiriQoClient {
         }
         references += known.filter { $0.provider == appleMusic && isNamedLikePlaying($0) }.map(lines(of:))
 
+        /// 再生中の録音には収まり、ほかの録音には収まらない歌詞か
+        func fitsOnlyPlaying(_ timed: [LyricLine]) -> Bool {
+            guard let otherLengths, let length = playing.length,
+                  let last = timed.last(where: { !$0.isInterlude })?.time else { return false }
+            return last < length.high && otherLengths.allSatisfy { $0.high < last }
+        }
+
         var result = known.compactMap { track -> Track? in
             if track.provider == appleMusic {
                 let hasSameMarkers = track.title.map { RecordingMatch.hardMarkers(of: $0) == playing.hardMarkers } ?? true
@@ -35,11 +48,18 @@ extension LiriQoClient {
                 guard isNamedLikePlaying(track) else { return nil }
             } else {
                 let profile = LyricsSimilarity.Profile(lines(of: track))
-                let others = references + known.filter { $0.provider != track.provider }.map(lines(of:))
-                guard others.contains(where: { profile.similarity(to: LyricsSimilarity.Profile($0)) >= 0.5 }) else { return nil }
+                let others = references + tracks.filter { $0.provider != track.provider }.map(lines(of:))
+                let isTrusted = references.isEmpty && LiriQoProvider.of(track)?.isReliableAlone == true
+                guard isTrusted || others.contains(where: { profile.similarity(to: LyricsSimilarity.Profile($0)) >= 0.5 })
+                else { return nil }
             }
-            if track.provider != Self.lrclib, let reference = lrclib.timed, case .synced(let timed) = state(from: track),
-               LyricsTiming.agrees(timed, reference) == true { return track }
+            if track.provider != Self.lrclib, case .synced(let timed) = state(from: track) {
+                if let reference = lrclib.timed {
+                    if LyricsTiming.agrees(timed, reference) == true { return track }
+                } else if fitsOnlyPlaying(timed) {
+                    return track
+                }
+            }
             return untimed(track)
         }
         if let timed = lrclib.timed {

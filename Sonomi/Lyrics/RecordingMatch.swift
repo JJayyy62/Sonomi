@@ -131,6 +131,28 @@ enum RecordingMatch {
         return sameLabels ? .labels : .sameLength
     }
 
+    /// 同じアーティストの同じ曲の、再生中とは別の録音（リマスター・ライブ・TV サイズなど）の長さ。
+    /// どの版のものか分からない歌詞が、別の版のものでありうるかを確かめるのに使う（`LiriQoClient.verified`）。
+    ///
+    /// - `catalog`：カタログをその曲名で探した結果。再生中の録音が入っていなければ、ほかの版も見落としているかもしれないので nil
+    /// - `also`：Deezer と lrc.red で見つかった録音
+    static func otherLengths(catalog: [RecordingDescription], also: [RecordingDescription],
+                             _ playing: PlayingRecording) -> [TrackLength]? {
+        guard catalog.contains(where: { evidence($0, playing) != nil }) else { return nil }
+        let bases = playing.names.map { baseTitle($0.title) }.filter { !$0.isEmpty }
+        var lengths: [TrackLength] = []
+        for recording in catalog + also {
+            // 「曲名 -Live ver.-」のように版の表記を分けられないこともあるので、曲名の始まりだけで比べる
+            // （別の曲まで数えても、時刻を使わなくなるだけで、取り違えにはならない）。歌の無い版には歌詞が無い
+            let title = key(recording.title)
+            guard isSameArtist(recording.artist, playing.names), bases.contains(where: title.hasPrefix),
+                  !LyricsQuery.isInstrumentalVersion(recording.title), evidence(recording, playing) == nil else { continue }
+            guard let length = recording.length else { return nil }
+            lengths.append(length)
+        }
+        return lengths
+    }
+
     /// 片方にだけリマスターの表記があり、ほかの表記は同じか（どちらにもあって年が違うものは、別の版）
     static func differsOnlyByRemaster(_ a: String, _ b: String) -> Bool {
         func other(_ labels: Set<String>) -> Set<String> { labels.filter { $0 != "remaster" && Int($0) == nil } }
@@ -305,6 +327,9 @@ enum RecordingMatch {
 enum LyricsTiming {
     /// 同じ録音とみなす、ずれの中央値（秒）。手作業で付けた時刻の揺れは 0.3 秒ほど、版の違いは 1 秒前後
     static let tolerance = 0.6
+    /// 行ごとのずれの、中央値からのばらつき（秒）。7 割の行がこの中に収まらなければ、中央値が近くても別の版とみなす
+    /// （正しい 58 組はすべて収まり、「リライト」のシングル版とアルバム版は収まらなかった。2026-12-28）
+    static let spread = 0.5
 
     /// true：同じ録音の時刻、false：違う、nil：同じ行が少なくて比べられない
     static func agrees(_ a: [LyricLine], _ b: [LyricLine]) -> Bool? {
@@ -323,7 +348,7 @@ enum LyricsTiming {
         }.sorted()
         guard offsets.count >= 4 else { return nil }
         let median = offsets[offsets.count / 2]
-        let close = offsets.filter { abs($0 - median) <= 1 }.count
+        let close = offsets.filter { abs($0 - median) <= spread }.count
         return abs(median) <= tolerance && Double(close) >= Double(offsets.count) * 0.7
     }
 }

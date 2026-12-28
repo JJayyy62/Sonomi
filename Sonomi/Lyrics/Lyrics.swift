@@ -266,7 +266,8 @@ enum LyricsService {
     ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
     ///    LiriQo の Apple Music は、問い合わせ方によって見つかったり見つからなかったりするため
     ///    （46 曲で、どれか 1 つの問い合わせ方だけでは 26〜38 曲、合わせると 43 曲）
-    /// 5. 録音を確かめられた時刻付きの歌詞が無ければ、時刻の無い歌詞（文章だけ）を出す
+    /// 5. どの版のものか確かめられない歌詞しか無ければ、カタログでほかの版を探す。ほかの版が無ければその歌詞を使い、
+    ///    あれば時刻の無い歌詞（文章だけ）を出す
     /// 6. どの取得元にも歌詞が無ければ、LRCLIB の同じ録音の登録で、インストゥルメンタルかを調べる。
     ///    再生中の曲名にインストゥルメンタル版の印（「(Instrumental)」など）があれば、最初からインストゥルメンタルとする
     static func lookup(_ query: SongQuery) async -> (LyricsStore.State, LyricsSource?) {
@@ -334,7 +335,7 @@ enum LyricsService {
             redState = .plain(lines.filter { !$0.isInterlude }.map(\.text))
         }
         /// LiriQo の候補を、再生中の録音のものか確かめる
-        func verify(_ fetched: LiriQoClient.Fetch) async -> LiriQoClient.Fetch {
+        func verify(_ fetched: LiriQoClient.Fetch, otherLengths: [TrackLength]? = nil) async -> LiriQoClient.Fetch {
             var tracks: [LiriQoClient.Track] = []
             if case .found(let fetchedTracks) = fetched { tracks = fetchedTracks }
             var isrcs = Set(resolved.isrcs)
@@ -343,7 +344,7 @@ enum LyricsService {
                 if await ISRCResolver.confirm(isrc: code, playing) { isrcs.insert(code) }
             }
             let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: found, redText: text(of: redState),
-                                               playing: playing)
+                                               playing: playing, otherLengths: otherLengths)
             if !usable.isEmpty { return .found(usable) }
             if case .found = fetched { return .notFound }
             return fetched
@@ -355,6 +356,7 @@ enum LyricsService {
         var liriqoFailed = false
         if case .failed = fetched { liriqoFailed = true }
         var liriqoResult = await verify(fetched)
+        var fetches = [fetched]
 
         // 2 回目の問い合わせ：1 回目に ISRC を付けたなら付けずに、付けられなかったなら別の表記で
         let retryName: TrackNameVariant? = isrc != nil ? primary : playing.names.dropFirst().first
@@ -365,6 +367,26 @@ enum LyricsService {
             let second = await LiriQoClient.fetch(title: retryName.title, artist: retryName.artist, album: album,
                                                   duration: duration, isrc: nil)
             liriqoResult = merged(liriqoResult, await verify(second))
+            fetches.append(second)
+        }
+
+        // 時刻付きの歌詞はあるのに、どの版のものか確かめられなかったとき：ほかの版がカタログに無ければ、再生中の録音のもの
+        var catalogFailed = false
+        if !Task.isCancelled, !redState.isSynced, found.timed == nil, !hasTimed(liriqoResult), fetches.contains(where: hasTimed) {
+            await report(interim, redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
+                         duration: duration)
+            let catalog = await within(alternateNamesWait) {
+                await TrackNameLocalizer.shared.recordings(of: playing.names)
+            } ?? nil
+            if let catalog {
+                if let others = RecordingMatch.otherLengths(catalog: catalog, also: resolved.known, playing) {
+                    var checked = LiriQoClient.Fetch.notFound
+                    for fetch in fetches { checked = merged(checked, await verify(fetch, otherLengths: others)) }
+                    liriqoResult = checked
+                }
+            } else {
+                catalogFailed = true
+            }
         }
 
         var (state, source) = choose(redState: redState, liriqoResult: liriqoResult, isrc: isrc, title: title,
@@ -373,7 +395,7 @@ enum LyricsService {
         if state == .notFound, !liriqoFailed, found.isInstrumental { state = .instrumental }
         // 取得元が落ちていたり、別の表記を調べられなかったりしたときは、もっと良い歌詞があるかもしれないので保存しない
         // （`LyricsStore` が少しして探し直す）。lrc.red・Apple Music の歌詞なら、それより良いものは無い
-        let incomplete = others == nil || liriqoFailed || resolved.failed || (found.failed && !state.isSynced)
+        let incomplete = others == nil || liriqoFailed || catalogFailed || resolved.failed || (found.failed && !state.isSynced)
         let isBest = state.isSynced && source?.isTopRanked == true
         let saveable = state != .failed && state != .idle && (isBest || !incomplete)
         return (state, source, saveable)
@@ -408,6 +430,14 @@ enum LyricsService {
             return !tracks.contains { $0.provider == LiriQoClient.appleMusic && LiriQoClient.hasLyrics($0) }
         case .notFound: return true
         case .failed, .cancelled: return false
+        }
+    }
+
+    /// 使う取得元の、時刻付きの歌詞があるか
+    private static func hasTimed(_ fetch: LiriQoClient.Fetch) -> Bool {
+        guard case .found(let tracks) = fetch else { return false }
+        return tracks.contains { track in
+            LiriQoClient.allowedProviders.contains(track.provider) && track.syncLevel != "plain" && track.timed?.isEmpty == false
         }
     }
 
@@ -629,8 +659,9 @@ final class LyricsStore {
     /// （v13: v12 の優先を戻し、ほかの取得元の時刻付きの歌詞を先に使うようにしたので、それ以前に保存した歌詞は使わない）
     /// （v14: ほかに歌詞が無いときの最後の手段として PetitLyrics を戻したので、それ以前の「見つからない」は使わない）
     /// （v15: 別の版の歌詞を使わないようにし、鍵を版ごとに分けたので、それ以前に保存した歌詞は使わない）
+    /// （v16: 比べる歌詞の無い曲でも出すようにし、別の版の見分け方も厳しくしたので、それ以前に保存した歌詞は使わない）
     private static func diskKey(_ key: String) -> String {
-        "v15|\(key)"
+        "v16|\(key)"
     }
 
     /// 曲を区別する鍵。曲名とアーティスト名が同じでも、アルバムや版が違えば別の曲として扱う

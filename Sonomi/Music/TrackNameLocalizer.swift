@@ -194,6 +194,24 @@ actor TrackNameLocalizer {
         return unknown && names.isEmpty ? nil : names
     }
 
+    /// カタログをその曲名で探して見つかった録音（別の版や、同じ名前の別の曲も含む）。
+    /// 回数制限や通信エラーで調べられなかったときは nil
+    func recordings(of names: [TrackNameVariant]) async -> [RecordingDescription]? {
+        var found: [RecordingDescription] = []
+        for name in names.prefix(2) {
+            guard takeRequestSlot(),
+                  let songs = await request("search", ["term": "\(LyricsQuery.clean(name.title)) \(Self.primaryArtist(name.artist))",
+                                                       "entity": "song", "limit": "200", "media": "music",
+                                                       "country": Self.country]) else { return nil }
+            found += songs.compactMap { song in
+                guard song.kind == "song", let title = song.trackName, let artist = song.artistName else { return nil }
+                return RecordingDescription(title: title, artist: artist, album: song.collectionName,
+                                            length: song.duration.map(TrackLength.exact))
+            }
+        }
+        return found
+    }
+
     private enum EnglishNames {
         case found(TrackNameVariant)
         /// 見つからない、または英語表記も同じ

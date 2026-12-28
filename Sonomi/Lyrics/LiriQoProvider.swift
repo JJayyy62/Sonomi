@@ -11,6 +11,9 @@ struct LiriQoProvider: Sendable {
     let source: LyricsSource
     /// 曲の頭に、歌詞ではないクレジット行が付くか（`LiriQoClient.withoutCredits` で取り除く）
     var hasCredits = false
+    /// ほかの取得元に歌詞が無くても、同じ曲の歌詞とみなすか。70 曲で、ほかのどの取得元とも違う歌詞（別の曲）を返したのは、
+    /// KuGou は 42 曲中 0 曲、YouTube Music は 19 曲中 5 曲、Apple Music は 23 曲中 2 曲、Unison は 5 曲中 1 曲（2026-12-28）
+    var isReliableAlone = false
 
     /// 使う取得元（優先する順）。これ以外（Kuwo・NetEase・QQ Music など）は使わない
     /// （KuGou は中国の配信サービスの中で一番正確だった。
@@ -20,7 +23,7 @@ struct LiriQoProvider: Sendable {
         LiriQoProvider(id: LiriQoClient.appleMusic, source: .liriqoAppleMusic),
         LiriQoProvider(id: LiriQoClient.unison, source: .liriqoUnison),
         LiriQoProvider(id: LiriQoClient.petitLyrics, source: .liriqoPetitLyrics),
-        LiriQoProvider(id: LiriQoClient.kugou, source: .liriqoKuGou, hasCredits: true),
+        LiriQoProvider(id: LiriQoClient.kugou, source: .liriqoKuGou, hasCredits: true, isReliableAlone: true),
         LiriQoProvider(id: LiriQoClient.lrclib, source: .liriqoLRCLIB),
         LiriQoProvider(id: LiriQoClient.youtubeMusic, source: .liriqoYouTubeMusic),
     ]

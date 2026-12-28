@@ -66,6 +66,8 @@ enum ISRCResolver {
         var candidates: [Candidate]
         /// どちらの探し先も通信エラーで、探せなかった
         var failed: Bool
+        /// 見つかったすべての録音（別の版や別の曲も含む）
+        var known: [RecordingDescription] = []
 
         var isrcs: [String] { candidates.map(\.isrc) }
     }
@@ -119,7 +121,7 @@ enum ISRCResolver {
         // 版の表記まで合うものがあれば、アルバムは同じでも表記の違うものは、別の版とみなす
         if candidates.contains(where: { $0.0.evidence == .exact }) { candidates.removeAll { $0.0.evidence == .album } }
         return Result(candidates: candidates.sorted { ($0.1, $1.0.isrc) > ($1.1, $0.0.isrc) }.map(\.0),
-                      failed: deezer == nil && red == nil)
+                      failed: deezer == nil && red == nil, known: descriptions.values.flatMap { $0 })
     }
 
     /// 同じ ISRC についての説明をまとめて見て、再生中の録音と確かめられたか

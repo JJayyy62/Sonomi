@@ -21,9 +21,10 @@ struct LyricsVerificationTests {
                            })
     }
     private func pick(_ tracks: [LiriQoClient.Track], isrcs: Set<String> = [], timed: [LyricLine]? = nil,
-                      texts: [[String]] = []) -> (LyricsStore.State, LyricsSource)? {
+                      texts: [[String]] = [], otherLengths: [TrackLength]? = nil) -> (LyricsStore.State, LyricsSource)? {
         let findings = LrclibClient.Findings(timed: timed, texts: texts)
-        let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: findings, redText: nil, playing: playing)
+        let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: findings, redText: nil, playing: playing,
+                                           otherLengths: otherLengths)
         return LiriQoClient.select(lrcRed: nil, tracks: usable, duration: 232, title: "鳴り止まない")
     }
 
@@ -43,12 +44,67 @@ struct LyricsVerificationTests {
         #expect(pick([track(LiriQoClient.kugou, start: 14.7)], timed: lines(14.87), texts: [text])?.1 == .liriqoKuGou)
     }
 
+    /// 実例：「リライト」のシングル版で、KuGou のアルバム版の時刻が、ずれの中央値だけは近かった
+    @Test func scatteredOffsetsAreNotTheSameRecording() {
+        func shifted(_ offsets: [Double]) -> [LyricLine] {
+            zip(lines(14.87), offsets).map { LyricLine(id: $0.id, time: $0.time + $1, text: $0.text) }
+        }
+        #expect(LyricsTiming.agrees(lines(14.87), shifted([0.95, 0.32, 0.34, 0.6, -1.17])) == false)
+        #expect(LyricsTiming.agrees(lines(14.87), shifted([0.5, 0.4, 0.55, 0.45, 0.1])) == true)
+    }
+
     @Test func unsupportedTextIsDropped() {
-        // どの取得元とも重ならない歌詞は、同じ名前の別の曲かもしれない
-        #expect(pick([track(LiriQoClient.kugou, start: 14.87)]) == nil)
+        // どの取得元とも重ならない歌詞は、同じ名前の別の曲かもしれない（YouTube Music は 4 曲に 1 曲が別の曲だった）
+        #expect(pick([track(LiriQoClient.youtubeMusic, start: 14.87)]) == nil)
         #expect(pick([], texts: [text])?.0 == .plain(text))
         #expect(pick([track(LiriQoClient.kugou, start: 14.87, text: ["全く別の歌", "違う曲の歌詞", "同じ名前だけ", "他人の空似"])],
                      timed: lines(14.87), texts: [text])?.1 == .lrclib)
+    }
+
+    /// 実例：心梅「この心臓に花束を」は、使う取得元では KuGou にしか歌詞が無い
+    @Test func kuGouIsUsedEvenWhenItIsTheOnlySource() {
+        #expect(pick([track(LiriQoClient.kugou, start: 14.87)])?.0 == .plain(text))
+    }
+
+    @Test func textIsConfirmedByProvidersThatAreNotShown() {
+        #expect(pick([track(LiriQoClient.youtubeMusic, start: 14.87), track("netease", start: 14.8)])?.0 == .plain(text))
+        // 使わない取得元の歌詞そのものは出さない
+        #expect(pick([track("netease", start: 14.8), track("kuwo", start: 14.8)]) == nil)
+    }
+
+    @Test func timingIsUsedWhenNoOtherRecordingFits() {
+        let kugou = track(LiriQoClient.kugou, start: 14.87)   // 最後の行は 38.87 秒
+        #expect(pick([kugou], otherLengths: [])?.0.isSynced == true)
+        // 短い版（TV サイズなど）は、歌詞の途中で終わってしまうので、その版の歌詞ではない
+        #expect(pick([kugou], otherLengths: [.exact(30)])?.0.isSynced == true)
+        // 別の版の歌詞かもしれない
+        #expect(pick([kugou], otherLengths: [.exact(230)])?.0 == .plain(text))
+        // ほかの版があるか分からない
+        #expect(pick([kugou], otherLengths: nil)?.0 == .plain(text))
+        // 再生中の曲より長い
+        #expect(pick([track(LiriQoClient.kugou, start: 210)], otherLengths: [])?.0 == .plain(text))
+    }
+
+    private func known(_ title: String, _ seconds: Double, album: String = "友だちを殺してまで。",
+                       artist: String = "神聖かまってちゃん") -> RecordingDescription {
+        RecordingDescription(title: title, artist: artist, album: album, length: .exact(seconds))
+    }
+
+    @Test func otherRecordingsAreFoundInTheCatalog() {
+        let own = known("鳴り止まない", 232)
+        func others(_ catalog: [RecordingDescription], _ also: [RecordingDescription] = []) -> [TrackLength]? {
+            RecordingMatch.otherLengths(catalog: catalog, also: also, playing)
+        }
+        #expect(others([own]) == [])
+        // 同じ録音のシングル、別の人の同じ名前の曲、歌の無い版は数えない
+        #expect(others([own, known("鳴り止まない", 232.1, album: "鳴り止まない - Single"),
+                        known("鳴り止まない", 180, artist: "別の人"), known("鳴り止まない (Instrumental)", 232)]) == [])
+        #expect(others([own, known("鳴り止まない (TV size)", 89)]) == [.exact(89)])
+        #expect(others([own, known("鳴り止まない -Live ver.-", 240)]) == [.exact(240)])
+        #expect(others([own], [known("鳴り止まない (2011 Remaster)", 230)]) == [.exact(230)])
+        // 再生中の曲がカタログに見つからなければ、ほかの版も見落としているかもしれない
+        #expect(others([]) == nil)
+        #expect(others([known("鳴り止まない", 180)]) == nil)
     }
 
     private func record(_ title: String, _ album: String, _ duration: Double, start: Double?,
