@@ -20,7 +20,6 @@ enum StreamingService: String, CaseIterable, Identifiable, Codable, Sendable {
 
     var displayName: String { adapter.displayName }
 
-    /// ラベル用の大文字表記
     /// Sonos のサービスID
     var sonosServiceID: Int { adapter.sonosServiceID }
 

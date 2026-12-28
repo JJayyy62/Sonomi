@@ -294,7 +294,7 @@ struct PlayerControls: View {
                     .modifier(SongPageMenu(name: subtitle))
                 // 音楽の取得元（Apple Music など）は歌手名の下の段に出す
                 if let source = store.currentSource {
-                    ServiceTag(source: source, textColor: Theme.playerSecondary)
+                    ServiceTag(source: source)
                         .padding(.top, 4)
                 }
             }

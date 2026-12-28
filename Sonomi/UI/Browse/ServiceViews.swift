@@ -3,33 +3,39 @@ import SwiftUI
 
 // MARK: - Service tag & chips
 
-/// 「● Spotify」のような小さなサービス表示。色は点だけに付け、文字は読みやすい白にする
+/// 「● SPOTIFY」のような小さなサービス表示。大文字で、サービスのイメージカラーにする
 struct ServiceTag: View {
     let source: PlaybackSource
-    var textColor: Color
+    /// 標準の文字サイズのときの大きさ。文字サイズの設定に合わせて大きくなる
+    @ScaledMetric private var size: CGFloat
 
-    init(service: StreamingService) {
-        self.init(source: .service(service))
+    init(service: StreamingService, size: CGFloat = 10) {
+        self.init(source: .service(service), size: size)
     }
 
-    init(source: PlaybackSource, textColor: Color = Theme.textSecondary) {
+    init(source: PlaybackSource, size: CGFloat = 10) {
         self.source = source
-        self.textColor = textColor
+        _size = ScaledMetric(wrappedValue: size, relativeTo: .caption2)
     }
 
     var body: some View {
         HStack(spacing: 5) {
             if let symbol = source.symbol {
                 Image(systemName: symbol)
+                    .font(.system(size: size * 1.1, weight: .semibold))
+                    .foregroundStyle(source.tint)
             } else {
-                Circle().fill(source.tint).frame(width: 7, height: 7)
+                Circle().fill(source.tint).frame(width: size * 0.55, height: size * 0.55)
             }
-            Text(source.displayName)
+            Text(source.displayName.uppercased())
+                .font(.system(size: size, weight: .semibold))
+                .tracking(1)
+                .foregroundStyle(source.tint.opacity(0.9))
         }
-        .font(.caption.weight(.medium))
-        .foregroundStyle(textColor)
-        .accessibilityElement(children: .combine)
         .lineLimit(1)
+        // 大文字のままだと 1 文字ずつ読まれることがあるので、ふつうの表記で読む
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(source.displayName)
     }
 }
 
@@ -494,7 +500,7 @@ struct LinkPlaySheet: View {
                                 if preview?.explicit == true { ExplicitBadge(font: .subheadline, color: Theme.textSecondary) }
                             }
                             HStack(spacing: 8) {
-                                ServiceTag(service: parsed.service)
+                                ServiceTag(service: parsed.service, size: 11)
                                 Text(kindLabel(parsed.kind)).font(.caption).foregroundStyle(Theme.textSecondary)
                             }
                         }

@@ -21,7 +21,7 @@ struct LibraryView: View {
                     LibraryLink("プレイリスト", symbol: "music.note.list", route: .libraryPlaylists)
                     LibraryLink("アルバム", symbol: "square.stack", route: .libraryAlbums)
                 } header: {
-                    ServiceTag(service: .appleMusic)
+                    ServiceTag(service: .appleMusic, size: 11)
                 } footer: {
                     if let problem = music.libraryProblem { Text(problem) }
                 }
