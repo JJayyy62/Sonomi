@@ -203,6 +203,7 @@ struct BrowseView: View {
 /// アルバム／プレイリストのヘッダー
 struct AlbumHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutSizes) private var sizes
     @Environment(AppNavigator.self) private var navigator: AppNavigator?
     let artworkURL: URL?
     let title: String
@@ -217,7 +218,7 @@ struct AlbumHeader: View {
     var body: some View {
         VStack(spacing: 10) {
             ArtworkView(url: artworkURL, cornerRadius: 24, seed: title)
-                .frame(width: 250, height: 250)
+                .frame(width: sizes.headerArtwork, height: sizes.headerArtwork)
                 .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
                 .padding(.top, 8)
             Text(title)
@@ -267,6 +268,8 @@ struct AlbumHeader: View {
                 PillButton(title: "再生", symbol: "play.fill", primary: true, action: play)
                 PillButton(title: "シャッフル", symbol: "shuffle", action: shuffle)
             }
+            // 広い画面で、ボタンが端から端まで伸びないようにする（iPhone の幅では、ここまで広がらない）
+            .frame(maxWidth: LayoutSizes.buttonRowMaxWidth)
             .padding(.top, 6)
         }
         .frame(maxWidth: .infinity)

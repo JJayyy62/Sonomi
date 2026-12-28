@@ -397,6 +397,11 @@ final class VolumeHUDModel {
     /// 輪の回り具合（音量の単位）。純正と同じく、数字は 1 ずつ変わるが、輪は指に合わせてなめらかに回る
     var dial = 0.0
     var roomName = ""
+
+    /// 輪の直径。iPhone では幅の 8 割。横長や大きな画面では、はみ出したり大きくなりすぎたりしないようにする
+    nonisolated static func knobDiameter(in size: CGSize) -> CGFloat {
+        min(min(size.width, size.height) * 0.8, 400)
+    }
 }
 
 /// 回している間に出す表示。純正 Sonos アプリの「Virtual Volume Knob」と同じく、
@@ -411,7 +416,7 @@ struct VolumeHUDView: View {
                     Color.black.opacity(0.72)
                         .transition(.opacity)
                     VolumeKnob(volume: model.volume, dial: model.dial, roomName: model.roomName,
-                               diameter: geometry.size.width * 0.8)
+                               diameter: VolumeHUDModel.knobDiameter(in: geometry.size))
                         .position(x: geometry.size.width / 2,
                                   y: geometry.size.height * VolumeHUDModel.centerFraction)
                         .transition(.opacity.combined(with: .scale(scale: 0.96)))

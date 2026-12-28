@@ -90,7 +90,7 @@ struct HomeView: View {
             // いちばんよく使う棚なので、ほかの棚より大きく見せる
             Shelf(title: "お気に入り") {
                 ForEach(favorites) { favorite in
-                    FavoriteTile(favorite: favorite, side: 200)
+                    FavoriteTile(favorite: favorite)
                 }
             }
         }
@@ -286,8 +286,8 @@ struct ConnectServicesView: View {
 /// Sonosのお気に入り。プレイリスト・アルバムは押すと開き（曲を選んで再生できる）、曲やラジオは押すと再生する
 struct FavoriteTile: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     let favorite: DIDLItem
-    var side: CGFloat = 160
 
     var body: some View {
         if let collection = openableCollection {
@@ -313,7 +313,7 @@ struct FavoriteTile: View {
     private var tile: some View {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: favorite.artworkURL(host: store.artworkHost), cornerRadius: 10, seed: favorite.title)
-                    .frame(width: side, height: side)
+                    .frame(width: sizes.featuredTile, height: sizes.featuredTile)
                     .overlay(alignment: .bottomTrailing) {
                         if isCurrent && store.isPlaying {
                             PlayingBars(isAnimating: true, height: 12)
@@ -333,7 +333,7 @@ struct FavoriteTile: View {
                         .lineLimit(1)
                 }
             }
-            .frame(width: side, alignment: .leading)
+            .frame(width: sizes.featuredTile, alignment: .leading)
     }
 
     @ViewBuilder
@@ -357,6 +357,7 @@ struct FavoriteTile: View {
 }
 
 struct AppleMusicTile: View {
+    @Environment(\.layoutSizes) private var sizes
     let item: AppleMusicItem
 
     private var route: AppRoute {
@@ -370,11 +371,11 @@ struct AppleMusicTile: View {
         NavigationLink(value: route) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: item.artworkURL(400), cornerRadius: 10, seed: item.title)
-                    .frame(width: 160, height: 160)
+                    .frame(width: sizes.tile, height: sizes.tile)
                 TileText(text: item.title)
                 TileText(text: item.subtitle, secondary: true)
             }
-            .frame(width: 160, alignment: .leading)
+            .frame(width: sizes.tile, alignment: .leading)
         }
         .buttonStyle(PressableStyle())
     }

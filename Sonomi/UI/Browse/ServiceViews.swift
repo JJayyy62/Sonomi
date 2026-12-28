@@ -103,17 +103,18 @@ extension ChipBar where Value == StreamingService? {
 
 /// Spotify などのアルバム／プレイリストのタイル
 struct CatalogTile: View {
+    @Environment(\.layoutSizes) private var sizes
     let collection: CatalogCollection
 
     var body: some View {
         NavigationLink(value: AppRoute.collection(collection)) {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: collection.artworkURL, cornerRadius: 10, seed: collection.title)
-                    .frame(width: 160, height: 160)
+                    .frame(width: sizes.tile, height: sizes.tile)
                 TileText(text: collection.title)
                 TileText(text: collection.subtitle, secondary: true)
             }
-            .frame(width: 160, alignment: .leading)
+            .frame(width: sizes.tile, alignment: .leading)
         }
         .buttonStyle(PressableStyle())
     }
@@ -272,6 +273,7 @@ struct ArtistPhoto: View {
 }
 
 struct CatalogArtistView: View {
+    @Environment(\.layoutSizes) private var sizes
     let artist: CatalogArtist
 
     @State private var topTracks: [CatalogTrack] = []
@@ -281,7 +283,7 @@ struct CatalogArtistView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    ArtistPhoto(artist: artist, size: 200)
+                    ArtistPhoto(artist: artist, size: sizes.artistPhoto)
                     Text(artist.name).font(.system(.title, weight: .heavy))
                     ServiceTag(service: artist.service)
                 }

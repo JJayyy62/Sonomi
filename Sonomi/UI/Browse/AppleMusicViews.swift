@@ -152,6 +152,7 @@ struct AppleMusicPlaylistView: View {
 
 struct AppleMusicArtistView: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     let artist: Artist
 
     @State private var topSongs: [Song] = []
@@ -161,8 +162,8 @@ struct AppleMusicArtistView: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    ArtworkView(url: artist.artwork?.url(width: 500, height: 500), cornerRadius: 110, placeholderSymbol: "music.mic", seed: artist.name)
-                        .frame(width: 220, height: 220)
+                    ArtworkView(url: artist.artwork?.url(width: 500, height: 500), cornerRadius: sizes.artistPhoto / 2, placeholderSymbol: "music.mic", seed: artist.name)
+                        .frame(width: sizes.artistPhoto, height: sizes.artistPhoto)
                     Text(artist.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
                 }
                 .frame(maxWidth: .infinity)

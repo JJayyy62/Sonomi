@@ -27,6 +27,7 @@ struct RootView: View {
     /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
     @State private var nowPlayingPanel: NowPlayingView.Panel = .none
     @Namespace private var playerTransition
+    @State private var layoutSizes = LayoutSizes.compact
     #if DEBUG
     @State private var lyricsPreview = LyricsPreviewRequest.fromLaunchArguments
     /// 開発用：起動引数 -SonomiLinkSheet <リンク> で「リンクから再生」をそのリンク入りで開く
@@ -64,6 +65,13 @@ struct RootView: View {
         }
         // 覆い（再生画面）にも、タブの中の画面にも渡す
         .environment(navigator)
+        .environment(\.layoutSizes, layoutSizes)
+        // キーボードが出ても縦長・横長の判断が変わらないよう、安全領域を除かない画面全体の大きさで決める
+        .background {
+            Color.clear
+                .onGeometryChange(for: LayoutSizes.self) { LayoutSizes(size: $0.size) } action: { layoutSizes = $0 }
+                .ignoresSafeArea()
+        }
         #if DEBUG
         .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0) }
         .sheet(isPresented: Binding(get: { linkSheetText != nil }, set: { if !$0 { linkSheetText = nil } })) {
