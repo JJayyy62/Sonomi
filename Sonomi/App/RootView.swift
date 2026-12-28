@@ -50,10 +50,10 @@ struct RootView: View {
             }
         }
         .tabBarMinimizeBehavior(.onScrollDown)
-        .tabViewBottomAccessory {
-            MiniPlayer { navigator.showNowPlaying = true }
-                .matchedTransitionSource(id: "miniPlayer", in: playerTransition)
-        }
+        .modifier(MiniPlayerPlacement(isWide: layoutSizes.isWide, transition: playerTransition,
+                                      open: { navigator.showNowPlaying = true }) {
+            WideMiniPlayer(panel: $nowPlayingPanel) { navigator.showNowPlaying = true }
+        })
         .sensoryFeedback(.selection, trigger: navigator.section)
         .background(Theme.ink.ignoresSafeArea())
         .fullScreenCover(isPresented: $navigator.showNowPlaying) {
@@ -73,7 +73,7 @@ struct RootView: View {
                 .ignoresSafeArea()
         }
         #if DEBUG
-        .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0) }
+        .fullScreenCover(item: $lyricsPreview) { LyricsPreviewView(request: $0).environment(\.layoutSizes, layoutSizes) }
         .sheet(isPresented: Binding(get: { linkSheetText != nil }, set: { if !$0 { linkSheetText = nil } })) {
             LinkPlaySheet(initialText: linkSheetText ?? "").presentationDetents([.large])
         }

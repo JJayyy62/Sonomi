@@ -111,16 +111,19 @@ struct PanelToggleButton: View {
     /// 右上に小さく重ねる記号（キューのボタンでシャッフル・リピート中を知らせる）
     var badgeSymbols: [String] = []
     let action: () -> Void
+    @Environment(\.layoutSizes) private var sizes
 
     var body: some View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(isOn ? Theme.onAccent : Theme.playerSecondary)
-                .frame(width: 40, height: 34)
-                // 開いている間だけ、ラベンダーのガラスを敷く
+                .frame(width: sizes.isWide ? 38 : 40, height: sizes.isWide ? 38 : 34)
+                // 開いている間だけ、ラベンダーのガラスを敷く（iPad の Apple Music では丸）
                 .background {
-                    if isOn {
+                    if isOn, sizes.isWide {
+                        Color.clear.glass(Theme.accent, in: Circle())
+                    } else if isOn {
                         Color.clear.glass(Theme.accent, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                     }
                 }

@@ -80,6 +80,7 @@ struct SyncedLyricsView: View {
 
     private var isRunning: Bool {
         #if DEBUG
+        if LyricsPreviewRequest.heldAt != nil { return false }
         if LyricsPreviewRequest.clockStart != nil { return true }
         #endif
         return store.isPlaying
@@ -88,6 +89,7 @@ struct SyncedLyricsView: View {
     private func position(at date: Date) -> Double {
         #if DEBUG
         // 開発用の歌詞の確認画面では、スピーカーの代わりに端末の時計で進める
+        if let held = LyricsPreviewRequest.heldAt { return held }
         if let start = LyricsPreviewRequest.clockStart { return date.timeIntervalSince(start) }
         #endif
         return store.position(at: date)
@@ -155,12 +157,11 @@ struct LyricsScroller: View {
     /// 3 秒たって、いまの行へ戻る時が来た（戻す処理は、その時点の再生位置で行うため `onChange` でする）
     @State private var resumeDue = false
 
-    /// 行の間隔。Apple Music の画面録画（2026-12-05）で測った、行と行の文字の間（約 42pt）に合わせる
-    private let spacing: CGFloat = 31
+    @Environment(\.layoutSizes) private var sizes
+    private var spacing: CGFloat { sizes.lyricSpacing }
     /// いまの行の上端を置く高さ（歌詞の欄の上端から）。Apple Music と同じく、いまの行の文字の上端が
     /// アートワークの下端から約 71pt 下に来るようにする（歌詞の欄はアートワークの 14pt 下から始まる）。
     /// この高さだと、前の行は最後の 1 行だけが、上端のぼかしの中に薄く見える
-    private let activeLineTop: CGFloat = 48
 
     private var translationNote: String? {
         switch translationStatus {
@@ -205,7 +206,7 @@ struct LyricsScroller: View {
             result.append(y)
             // 間奏の「•••」は、出入りに合わせて高さを毎コマ連続して変える（測った高さを使うと、
             // 出入りの瞬間に下の行が一気に跳んでカクつく）
-            let height = line.isInterlude ? InterludeDots.height * interludeVisibility(line.id)
+            let height = line.isInterlude ? sizes.interludeHeight * interludeVisibility(line.id)
                                           : (heights[line.id] ?? 0)
             y += height + spacing
         }
@@ -221,9 +222,12 @@ struct LyricsScroller: View {
     }
 
     /// 各行を歌っているときの、表示の位置（歌詞の欄の上端に来る、歌詞の先頭からの位置）。
-    /// いまの行を、いつも同じ高さ（`activeLineTop`）に置く
+    /// いまの行を、いつも同じ高さ（`LayoutSizes.lyricTop`）に置く
     private func scrollTargets(tops: [CGFloat]) -> [CGFloat] {
-        tops.map { $0 - activeLineTop }
+        zip(lines, tops).map { line, top in
+            let height = line.isInterlude ? sizes.interludeHeight : (heights[line.id] ?? 0)
+            return top - sizes.lyricTop(lineHeight: height, viewport: viewportHeight)
+        }
     }
 
     /// 自動で追っているとき、`line` の行にとっての表示の位置（`scrollTargets`）。
@@ -269,7 +273,8 @@ struct LyricsScroller: View {
                     unblurred: userScrolling,
                     clock: karaokeClock(for: line.id),
                     sung: line.id < (focus.latest ?? 0) && !focus.active.contains(line.id),
-                    interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0)
+                    interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0,
+                    sizes: sizes)
                 .equatable()
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { heights[line.id] = $0 }
                 .offset(y: tops[line.id] - position)
@@ -306,9 +311,9 @@ struct LyricsScroller: View {
         }
         .mask(
             LinearGradient(stops: [
-                .init(color: .clear, location: 0),
-                .init(color: .black, location: 0.07),
-                .init(color: .black, location: 0.82),
+                .init(color: .clear, location: sizes.lyricFadeIn.lowerBound),
+                .init(color: .black, location: sizes.lyricFadeIn.upperBound),
+                .init(color: .black, location: sizes.lyricFadeStart),
                 .init(color: .clear, location: 1),
             ], startPoint: .top, endPoint: .bottom))
     }
@@ -382,6 +387,8 @@ struct LyricLineView: View, Equatable {
     var sung = false
     /// 間奏の行の「•••」の見え具合（0 → 1）。行の位置（高さ）もこれに合わせて変わる
     var interludeVisibility: CGFloat = 0
+    /// 文字の大きさと行間（同じ値なら描き直さないよう、環境からではなく外から渡す）
+    var sizes = LayoutSizes.compact
     private var tint: Color { Theme.lyricAccent }
 
     private var alignment: HorizontalAlignment { line.side == .trailing ? .trailing : .leading }
@@ -394,40 +401,40 @@ struct LyricLineView: View, Equatable {
         Group {
             if line.isInterlude {
                 if interludeVisibility > 0.01 {
-                    InterludeDots()
+                    InterludeDots(sizes: sizes)
                         .scaleEffect(min(interludeVisibility, 1.1), anchor: .leading)
                         .opacity(min(interludeVisibility, 1))
                 } else {
-                    Color.clear.frame(height: InterludeDots.height)
+                    Color.clear.frame(height: sizes.interludeHeight)
                 }
             } else {
                 VStack(alignment: alignment, spacing: 6) {
                     if !line.text.isEmpty {
                         lyricView(words: line.words, plain: line.text, clock: clock?.main, baseOpacity: 1,
-                                  size: 32, weight: .bold)
+                                  size: 32 * sizes.lyricScale, weight: .bold)
                     }
                     if !line.backgroundText.isEmpty {
                         lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
                                   baseOpacity: 0.75,
-                                  size: 21, weight: .semibold)
+                                  size: 21 * sizes.lyricScale, weight: .semibold)
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
                     if let translation = line.translation, !translation.isEmpty {
                         Text(translation)
-                            .font(.system(size: 19, weight: .semibold))
+                            .font(.system(size: 19 * sizes.lyricScale, weight: .semibold))
                             .foregroundStyle(tint.opacity(isActive ? 0.7 : dimmed * 0.8))
                             .padding(.top, 2)
                     }
                 }
-                .lineSpacing(4)
+                .lineSpacing(sizes.lyricLineSpacing)
                 .multilineTextAlignment(textAlignment)
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .blur(radius: isActive || unblurred ? 0 : min(Double(distance) * 0.6, 2.4))
-        .scaleEffect(isActive ? 1 : 0.96, anchor: anchor)
+        .blur(radius: isActive || unblurred ? 0 : min(CGFloat(distance) * sizes.lyricBlurStep, sizes.lyricBlurLimit))
+        .scaleEffect(isActive ? 1 : sizes.lyricInactiveScale, anchor: anchor)
         .frame(maxWidth: .infinity, alignment: frameAlignment)
-        .padding(line.side == .trailing ? .leading : .trailing, 28)
+        .padding(line.side == .trailing ? .leading : .trailing, sizes.lyricTrailing)
         .contentShape(Rectangle())
         .animation(.spring(response: 0.45, dampingFraction: 0.8), value: isActive)
         .animation(.easeOut(duration: 0.25), value: unblurred)
@@ -781,28 +788,28 @@ struct KaraokeRenderer: TextRenderer {
 
 /// 間奏中の「• • •」
 struct InterludeDots: View {
-    /// 点の高さ 12 と上下の余白 8 ずつ
-    static let height: CGFloat = 28
+    var sizes = LayoutSizes.compact
 
     var body: some View {
         TimelineView(.animation) { context in
             let t = context.date.timeIntervalSinceReferenceDate
-            HStack(spacing: 10) {
+            HStack(spacing: sizes.interludeGap) {
                 ForEach(0..<3, id: \.self) { index in
                     let phase = sin(t * 2.4 - Double(index) * 0.7)
                     Circle()
-                        .frame(width: 12, height: 12)
+                        .frame(width: sizes.interludeDot, height: sizes.interludeDot)
                         .opacity(0.45 + 0.55 * (phase + 1) / 2)
                         .scaleEffect(0.8 + 0.25 * (phase + 1) / 2)
                 }
             }
             .foregroundStyle(Theme.lyricAccent)
-            .padding(.vertical, 8)
+            .frame(height: sizes.interludeHeight)
         }
     }
 }
 
 struct PlainLyricsView: View {
+    @Environment(\.layoutSizes) private var sizes
     let lines: [String]
     var source: LyricsSource?
 
@@ -815,7 +822,7 @@ struct PlainLyricsView: View {
                     .padding(.top, 16)
                 ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
                     Text(line)
-                        .font(.system(size: 24, weight: .bold))
+                        .font(.system(size: 24 * sizes.lyricScale, weight: .bold))
                         .foregroundStyle(.white.opacity(0.85))
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }

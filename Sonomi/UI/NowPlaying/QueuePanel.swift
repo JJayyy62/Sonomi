@@ -2,15 +2,19 @@ import SwiftUI
 
 struct QueuePanel: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     @State private var showSave = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
+            // iPad では、再生ボタンの両脇にある（`PlayModeButton`）
+            if !sizes.isWide {
             HStack(spacing: 10) {
                 ModeChip(title: "シャッフル", symbol: "shuffle", isOn: store.isShuffleOn,
                          spokenValue: store.isShuffleOn ? "オン" : "オフ") { store.toggleShuffle() }
                 ModeChip(title: "リピート", symbol: store.playMode.repeatMode == .one ? "repeat.1" : "repeat",
                          isOn: store.playMode.repeatMode != .off, spokenValue: repeatValue) { store.cycleRepeat() }
+            }
             }
 
             if let spotify = store.spotifyConnect {

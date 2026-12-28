@@ -5,6 +5,7 @@ struct NowPlayingView: View {
 
     @Environment(SonosStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.layoutSizes) private var sizes
     /// 歌詞・キューのどちらを開いているか。最小化して開き直したときに同じ画面を出すため、外（RootView）で持つ
     @Binding var panel: Panel
     @State private var palette = ArtworkPalette.fallback
@@ -51,6 +52,7 @@ struct NowPlayingView: View {
         )
         .onAppear { scheduleHide() }
         .onChange(of: panel) { _, _ in userInteracted() }
+        .onChange(of: sizes.playerHasTwoColumns) { _, _ in userInteracted() }
         .onChange(of: store.isPlaying) { _, _ in userInteracted() }
         .onChange(of: store.lyrics.state.isSynced) { _, _ in userInteracted() }
         // シートを閉じたら、そこから数え直す
@@ -67,15 +69,7 @@ struct NowPlayingView: View {
             RoomPickerView()
                 .presentationDetents([.medium, .large])
         }
-        .sheet(isPresented: $showSound) {
-            NavigationStack {
-                SoundRoomsView(speakers: store.selectedGroup?.members ?? [])
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("完了") { showSound = false } }
-                    }
-            }
-            .presentationDetents([.medium, .large])
-        }
+        .soundSheet(isPresented: $showSound)
         .saveQueuePrompt(isPresented: $showSaveQueue)
         .sheet(isPresented: $showQuality) {
             QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
@@ -88,6 +82,55 @@ struct NowPlayingView: View {
             AnimatedMeshBackground(palette: palette, animate: store.isPlaying, dimmedForLyrics: panel == .lyrics)
                 .ignoresSafeArea()
 
+            if sizes.playerHasTwoColumns { twoColumns } else { singleColumn }
+        }
+        .coordinateSpace(.named(PullDownToClose<EmptyView>.space))
+        // 1 画面に全部の操作が収まるよう、これより大きい文字は止める
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        // VoiceOver の「戻る」（2 本指で Z）
+        .accessibilityAction(.escape) { dismiss() }
+    }
+
+    /// iPad の横向き（Apple Music と同じ）。歌詞・キューを開くと、中央にあるジャケットと操作が左へ寄り、右に並ぶ。
+    /// スピーカーと歌詞・キューのボタンは、開いていてもいなくても画面の左右の端に置く
+    private var twoColumns: some View {
+        VStack(spacing: 0) {
+            grabber
+            HStack(spacing: sizes.playerMargin) {
+                VStack(spacing: 0) {
+                    largeArtwork
+                    controls(showsTitle: true, showsBottomBar: false)
+                }
+                .frame(width: sizes.playerColumn)
+                if panel != .none {
+                    Group {
+                        if panel == .lyrics {
+                            // Apple Music と同じく、歌詞は下のボタンの後ろまで続いて消える
+                            LyricsPanel().padding(.bottom, -PlayerBottomBar.height)
+                        } else {
+                            QueuePanel().padding(.top, 24)
+                        }
+                    }
+                    .modifier(PanelFrameReader(frame: panelFrame))
+                    .transition(.opacity)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            PlayerBottomBar(panel: $panel, showRooms: $showRooms)
+                .frame(height: PlayerBottomBar.height, alignment: .bottom)
+                .zIndex(1)
+        }
+        .padding(.horizontal, sizes.playerMargin)
+        .padding(.bottom, 12)
+    }
+
+    private func controls(showsTitle: Bool, showsBottomBar: Bool) -> some View {
+        PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound,
+                       showSaveQueue: $showSaveQueue, skipSwipe: skipSwipe, showsTitle: showsTitle,
+                       showsBottomBar: showsBottomBar)
+    }
+
+    private var singleColumn: some View {
             VStack(spacing: 0) {
                 grabber
 
@@ -111,19 +154,12 @@ struct NowPlayingView: View {
 
                 if !controlsHidden {
                     // Apple Music と同じく、少し下へずれながら消える（歌詞の欄はその分だけ下へ広がる）
-                    PlayerControls(panel: $panel, showRooms: $showRooms, showQuality: $showQuality, showSound: $showSound, showSaveQueue: $showSaveQueue,
-                                   skipSwipe: skipSwipe)
+                    controls(showsTitle: panel == .none, showsBottomBar: true)
                         .transition(.offset(y: 40).combined(with: .opacity))
                 }
             }
-            .padding(.horizontal, 26)
-            .padding(.bottom, 6)
-        }
-        .coordinateSpace(.named(PullDownToClose<EmptyView>.space))
-        // 1 画面に全部の操作が収まるよう、これより大きい文字は止める
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        // VoiceOver の「戻る」（2 本指で Z）
-        .accessibilityAction(.escape) { dismiss() }
+            .padding(.horizontal, sizes.playerMargin)
+            .padding(.bottom, sizes.isWide ? 11 : 6)
     }
 
     /// 曲送りができる音源か（テレビ・ライン入力には前後の曲がない）
@@ -141,9 +177,13 @@ struct NowPlayingView: View {
         skipCount += 1
     }
 
-    /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）
+    /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）。
+    /// 2 列のときは、操作部分が歌詞の場所を取っていないので隠さない
     private var canHideControls: Bool {
-        panel == .lyrics && store.isPlaying && store.lyrics.state.isSynced
+        #if DEBUG
+        if LyricsPreviewRequest.heldAt != nil { return false }
+        #endif
+        return panel == .lyrics && !sizes.playerHasTwoColumns && store.isPlaying && store.lyrics.state.isSynced
             // 読み上げやスイッチで操作している間は、画面に触れなくても操作部分が要る
             && !UIAccessibility.isVoiceOverRunning && !UIAccessibility.isSwitchControlRunning
     }
@@ -182,7 +222,7 @@ struct NowPlayingView: View {
     /// 大きなアートワーク。一時停止すると少し縮む
     private var largeArtwork: some View {
         GeometryReader { geometry in
-            let side = min(geometry.size.width, geometry.size.height)
+            let side = min(geometry.size.width, geometry.size.height, sizes.artworkLimit)
             ArtworkView(url: store.displayArtworkURL, cornerRadius: 12, placeholderSymbol: placeholderSymbol,
                         seed: store.track?.title)
                 .matchedGeometryEffect(id: "artwork", in: artworkSpace)
@@ -205,7 +245,7 @@ struct NowPlayingView: View {
             ArtworkView(url: store.displayArtworkURL, cornerRadius: 6, placeholderSymbol: placeholderSymbol,
                         seed: store.track?.title)
                 .matchedGeometryEffect(id: "artwork", in: artworkSpace)
-                .frame(width: 60, height: 60)
+                .frame(width: sizes.compactArtwork, height: sizes.compactArtwork)
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
                 .onTapGesture { setPanel(.none) }
                 .accessibilityElement()
@@ -234,7 +274,8 @@ struct NowPlayingView: View {
             Spacer(minLength: 8)
             PlayerMoreMenu(panel: $panel, openSound: { showSound = true }, saveQueue: { showSaveQueue = true })
         }
-        .padding(.vertical, 14)
+        .padding(.top, sizes.isWide ? 28 : 14)
+        .padding(.bottom, 14)
     }
 
     private var placeholderSymbol: String {
@@ -261,20 +302,26 @@ struct PlayerControls: View {
     @Binding var showSound: Bool
     @Binding var showSaveQueue: Bool
     let skipSwipe: SkipSwipe
+    let showsTitle: Bool
+    let showsBottomBar: Bool
+    @Environment(\.layoutSizes) private var sizes
 
     var body: some View {
         VStack(spacing: 0) {
-            if panel == .none {
+            if showsTitle {
                 titleRow
                     .padding(.bottom, 16)
                     .transition(.opacity)
             }
             ProgressScrubber(showQuality: $showQuality)
             transport
-                .padding(.vertical, 14)
+                .padding(.top, sizes.transportTop)
+                .padding(.bottom, sizes.transportBottom)
             VolumeBar()
-            bottomBar
-                .padding(.top, 14)
+            if showsBottomBar {
+                PlayerBottomBar(panel: $panel, showRooms: $showRooms)
+                    .padding(.top, sizes.bottomBarTop)
+            }
         }
     }
 
@@ -316,6 +363,8 @@ struct PlayerControls: View {
 
     private var transport: some View {
         HStack {
+            // iPad の Apple Music と同じく、シャッフルとリピートを再生ボタンの両脇に置く（iPhone ではキューの中）
+            if sizes.isWide { PlayModeButton(mode: .shuffle) }
             Spacer()
             Button { store.previous() } label: {
                 Image(systemName: "backward.fill").font(.system(size: 32))
@@ -327,7 +376,7 @@ struct PlayerControls: View {
                     .font(.system(size: 46))
                     .contentTransition(.symbolEffect(.replace))
             }
-            .buttonStyle(TransportButtonStyle(size: 88))
+            .buttonStyle(TransportButtonStyle(size: sizes.playButton))
             .accessibilityLabel(store.isPlaying ? "一時停止" : "再生")
             Spacer()
             Button { store.next() } label: {
@@ -335,19 +384,63 @@ struct PlayerControls: View {
             }
             .accessibilityLabel("次の曲")
             Spacer()
+            if sizes.isWide { PlayModeButton(mode: .repeat) }
         }
-        .buttonStyle(TransportButtonStyle())
+        .frame(maxWidth: sizes.isWide ? 410 : .infinity)
+        .buttonStyle(TransportButtonStyle(size: sizes.skipButton))
         .foregroundStyle(.white)
         .disabled(store.track?.kind == .tv || store.track?.kind == .lineIn)
         .sensoryFeedback(.impact(weight: .light), trigger: store.isPlaying)
     }
 
-    private var bottomBar: some View {
-        HStack {
-            PanelToggleButton(title: "歌詞", symbol: panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", isOn: panel == .lyrics) {
-                toggle(.lyrics)
+}
+
+/// 再生画面のいちばん下の、歌詞・スピーカー・キューのボタン
+struct PlayerBottomBar: View {
+    /// ボタン（44pt）と、その上の余白（14pt）
+    static let height: CGFloat = 58
+    @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
+    @Binding var panel: NowPlayingView.Panel
+    @Binding var showRooms: Bool
+
+    var body: some View {
+        if sizes.playerHasTwoColumns {
+            HStack(spacing: 12) {
+                // 文字の左端を、上のシークバーの左端にそろえる
+                roomButton.padding(.leading, -12)
+                Spacer()
+                lyricsButton
+                queueButton
             }
-            Spacer()
+        } else {
+            HStack {
+                lyricsButton
+                Spacer()
+                roomButton
+                Spacer()
+                queueButton
+            }
+            // iPad の縦向きでは、Apple Music と同じく 3 つを中央に寄せる
+            .frame(maxWidth: sizes.isWide ? 340 : .infinity)
+        }
+    }
+
+    private var lyricsButton: some View {
+        PanelToggleButton(title: "歌詞", symbol: panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", isOn: panel == .lyrics) {
+            toggle(.lyrics)
+        }
+    }
+
+    private var queueButton: some View {
+        PanelToggleButton(title: "キュー", symbol: "list.bullet", isOn: panel == .queue,
+                          // iPad では、シャッフルとリピートのボタンがいつも見えている
+                          badgeSymbols: sizes.isWide ? [] : queueBadgeSymbols) {
+            toggle(.queue)
+        }
+    }
+
+    private var roomButton: some View {
             Button { showRooms = true } label: {
                 HStack(spacing: 6) {
                     Image(systemName: (store.selectedGroup?.members.count ?? 1) > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
@@ -363,11 +456,6 @@ struct PlayerControls: View {
             .buttonStyle(.plain)
             .accessibilityLabel("スピーカー: \(store.selectedGroup?.name ?? "未接続")")
             .accessibilityHint("スピーカーとグループを選びます")
-            Spacer()
-            PanelToggleButton(title: "キュー", symbol: "list.bullet", isOn: panel == .queue, badgeSymbols: queueBadgeSymbols) {
-                toggle(.queue)
-            }
-        }
     }
 
     /// Apple Music と同じく、シャッフル・リピート中はキューのボタンに記号を重ねる
@@ -427,6 +515,7 @@ private struct SongPageMenu: ViewModifier {
 
 struct PlayerMoreMenu: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     @Binding var panel: NowPlayingView.Panel
     var openSound: () -> Void = {}
     var saveQueue: () -> Void = {}
@@ -470,13 +559,19 @@ struct PlayerMoreMenu: View {
             }
             Button("キューを消去…", systemImage: "trash", role: .destructive) { confirmClear = true }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 15, weight: .bold))
-                .foregroundStyle(.white)
-                .frame(width: 32, height: 32)
-                .glass(in: Circle())
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            let icon = Image(systemName: "ellipsis").foregroundStyle(.white)
+            Group {
+                // iPad の Apple Music では、丸い枠を付けない
+                if sizes.isWide {
+                    icon.font(.system(size: 20, weight: .bold))
+                } else {
+                    icon.font(.system(size: 15, weight: .bold))
+                        .frame(width: 32, height: 32)
+                        .glass(in: Circle())
+                }
+            }
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
         }
         // 丸の右端を、下のシークバーの右端にそろえる
         .padding(.trailing, -6)
@@ -492,12 +587,74 @@ struct PlayerMoreMenu: View {
     }
 }
 
+extension View {
+    /// 「サウンド設定」のシート
+    func soundSheet(isPresented: Binding<Bool>) -> some View { modifier(SoundSheet(isPresented: isPresented)) }
+}
+
+private struct SoundSheet: ViewModifier {
+    @Environment(SonosStore.self) private var store
+    @Binding var isPresented: Bool
+
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: $isPresented) {
+            NavigationStack {
+                SoundRoomsView(speakers: store.selectedGroup?.members ?? [])
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("完了") { isPresented = false } }
+                    }
+            }
+            .presentationDetents([.medium, .large])
+        }
+    }
+}
+
+/// 再生ボタンの両脇に置く、シャッフル・リピートのボタン（iPad）
+struct PlayModeButton: View {
+    enum Mode { case shuffle, `repeat` }
+    @Environment(SonosStore.self) private var store
+    let mode: Mode
+
+    var body: some View {
+        Button {
+            switch mode {
+            case .shuffle: store.toggleShuffle()
+            case .repeat: store.cycleRepeat()
+            }
+        } label: {
+            Image(systemName: mode == .repeat && store.playMode.repeatMode == .one ? "repeat.1" : mode == .repeat ? "repeat" : "shuffle")
+                .font(.system(size: 16, weight: .semibold))
+                // iPad の Apple Music（画面録画、2026-12-28）と同じく、オフは薄く、オンは明るくして、まわりをぼんやり光らせる。
+                // 切り替わりは一瞬で、アニメーションはない
+                .foregroundStyle(Theme.accent.opacity(isOn ? 1 : 0.35))
+                .shadow(color: Theme.accent.opacity(isOn ? 0.55 : 0), radius: 9)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(mode == .shuffle ? "シャッフル" : "リピート")
+        .accessibilityValue(spokenValue)
+    }
+
+    private var isOn: Bool { mode == .shuffle ? store.isShuffleOn : store.playMode.repeatMode != .off }
+
+    private var spokenValue: String {
+        guard mode == .repeat else { return isOn ? "オン" : "オフ" }
+        switch store.playMode.repeatMode {
+        case .off: return "オフ"
+        case .all: return "すべて"
+        case .one: return "1曲"
+        }
+    }
+}
+
 // MARK: - Scrubber
 
 struct ProgressScrubber: View {
     @Environment(SonosStore.self) private var store
     @Binding var showQuality: Bool
     @State private var scrubFraction: Double?
+    @Environment(\.layoutSizes) private var sizes
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 0.25)) { context in
@@ -505,7 +662,7 @@ struct ProgressScrubber: View {
             let position = store.position(at: context.date)
             let shownPosition = scrubFraction.map { $0 * duration } ?? position
 
-            VStack(spacing: 4) {
+            VStack(spacing: sizes.timeSpacing) {
                 if store.track?.isLive ?? true {
                     Capsule().fill(.white.opacity(0.22)).frame(height: 7).frame(height: 28)
                 } else {

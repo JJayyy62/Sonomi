@@ -19,6 +19,15 @@ struct LyricsPreviewRequest: Identifiable {
     /// 歌詞を時間どおりに進める時計の起点（-SonomiLyricsPreviewStart <秒> で、その位置から進める）
     @MainActor static var clockStart: Date?
 
+    /// 歌詞をその位置で止めて見せる（-SonomiLyricsPreviewHold <秒>。画面写真と見比べるため）
+    @MainActor static var heldAt: Double? {
+        UserDefaults.standard.object(forKey: "SonomiLyricsPreviewHold") == nil
+            ? nil : UserDefaults.standard.double(forKey: "SonomiLyricsPreviewHold")
+    }
+
+    /// 本物の再生画面の中に歌詞を出す（-SonomiLyricsPreviewPlayer YES）
+    static var usesPlayer: Bool { UserDefaults.standard.bool(forKey: "SonomiLyricsPreviewPlayer") }
+
     static var fromLaunchArguments: LyricsPreviewRequest? {
         guard let value = UserDefaults.standard.string(forKey: "SonomiLyricsPreview") else { return nil }
         let parts = value.split(separator: "|", omittingEmptySubsequences: false).map(String.init)
@@ -32,8 +41,21 @@ struct LyricsPreviewRequest: Identifiable {
 struct LyricsPreviewView: View {
     let request: LyricsPreviewRequest
     @Environment(SonosStore.self) private var store
+    @State private var panel = NowPlayingView.Panel.lyrics
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if LyricsPreviewRequest.usesPlayer {
+            NowPlayingView(panel: $panel).task {
+                // 再生中の曲の歌詞が先に読み込まれるのを待ってから、差し替える
+                try? await Task.sleep(for: .seconds(4))
+                store.lyrics.load(request.query)
+            }
+        } else {
+            standalone
+        }
+    }
+
+    private var standalone: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("\(request.title) — \(request.artist)")
                 .font(.headline)
