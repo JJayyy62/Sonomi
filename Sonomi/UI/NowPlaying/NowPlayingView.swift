@@ -120,6 +120,10 @@ struct NowPlayingView: View {
             .padding(.bottom, 6)
         }
         .coordinateSpace(.named(PullDownToClose<EmptyView>.space))
+        // 1 画面に全部の操作が収まるよう、これより大きい文字は止める
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        // VoiceOver の「戻る」（2 本指で Z）
+        .accessibilityAction(.escape) { dismiss() }
     }
 
     /// 曲送りができる音源か（テレビ・ライン入力には前後の曲がない）
@@ -140,6 +144,8 @@ struct NowPlayingView: View {
     /// 操作部分を隠してよいとき：時間同期の歌詞を表示して再生している間（一時停止中は隠さない）
     private var canHideControls: Bool {
         panel == .lyrics && store.isPlaying && store.lyrics.state.isSynced
+            // 読み上げやスイッチで操作している間は、画面に触れなくても操作部分が要る
+            && !UIAccessibility.isVoiceOverRunning && !UIAccessibility.isSwitchControlRunning
     }
 
     /// 触ったら操作部分を出し、隠すまでの時間を数え直す
@@ -186,6 +192,8 @@ struct NowPlayingView: View {
                         y: store.isPlaying ? 16 : 6)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .animation(.spring(response: 0.5, dampingFraction: 0.68), value: store.isPlaying)
+                // 曲名はすぐ下で読み上げる
+                .accessibilityHidden(true)
         }
         .padding(.vertical, 18)
         .modifier(SkipSwipeArea(swipe: skipSwipe, id: "artwork"))
@@ -200,16 +208,21 @@ struct NowPlayingView: View {
                 .frame(width: 60, height: 60)
                 .shadow(color: .black.opacity(0.3), radius: 8, y: 4)
                 .onTapGesture { setPanel(.none) }
+                .accessibilityElement()
+                .accessibilityLabel("アートワーク")
+                .accessibilityHint("歌詞やキューを閉じます")
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { setPanel(.none) }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 10,
                                 trailingBleed: store.isExplicit ? 0 : 8)
                         .font(.headline)
-                    if store.isExplicit { ExplicitBadge(font: .footnote, color: .white.opacity(0.6)) }
+                    if store.isExplicit { ExplicitBadge(font: .footnote, color: Theme.playerSecondary) }
                 }
                 MarqueeText(store.displayArtist ?? "", leadingBleed: 10, trailingBleed: 8)
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Theme.playerSecondary)
                     .modifier(SongPageMenu(name: store.displayArtist ?? ""))
             }
             // 曲名とアーティスト名は、そろって流れ始める
@@ -261,7 +274,7 @@ struct PlayerControls: View {
                 .padding(.vertical, 14)
             VolumeBar()
             bottomBar
-                .padding(.top, 20)
+                .padding(.top, 14)
         }
     }
 
@@ -273,15 +286,15 @@ struct PlayerControls: View {
                     MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 26,
                                 trailingBleed: store.isExplicit ? 0 : 8)
                         .font(.title3.weight(.bold))
-                    if store.isExplicit { ExplicitBadge(font: .subheadline, color: .white.opacity(0.6)) }
+                    if store.isExplicit { ExplicitBadge(font: .subheadline, color: Theme.playerSecondary) }
                 }
                 MarqueeText(subtitle, leadingBleed: 26, trailingBleed: 8)
                     .font(.title3)
-                    .foregroundStyle(.white.opacity(0.6))
+                    .foregroundStyle(Theme.playerSecondary)
                     .modifier(SongPageMenu(name: subtitle))
                 // 音楽の取得元（Apple Music など）は歌手名の下の段に出す
                 if let source = store.currentSource {
-                    ServiceTag(source: source, size: 10)
+                    ServiceTag(source: source, textColor: Theme.playerSecondary)
                         .padding(.top, 4)
                 }
             }
@@ -331,7 +344,7 @@ struct PlayerControls: View {
 
     private var bottomBar: some View {
         HStack {
-            PanelToggleButton(symbol: panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", isOn: panel == .lyrics) {
+            PanelToggleButton(title: "歌詞", symbol: panel == .lyrics ? "quote.bubble.fill" : "quote.bubble", isOn: panel == .lyrics) {
                 toggle(.lyrics)
             }
             Spacer()
@@ -342,13 +355,16 @@ struct PlayerControls: View {
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                 }
-                .foregroundStyle(.white.opacity(0.75))
+                .foregroundStyle(Theme.playerSecondary)
                 .padding(.horizontal, 12)
-                .frame(height: 34)
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("スピーカー: \(store.selectedGroup?.name ?? "未接続")")
+            .accessibilityHint("スピーカーとグループを選びます")
             Spacer()
-            PanelToggleButton(symbol: "list.bullet", isOn: panel == .queue, badgeSymbols: queueBadgeSymbols) {
+            PanelToggleButton(title: "キュー", symbol: "list.bullet", isOn: panel == .queue, badgeSymbols: queueBadgeSymbols) {
                 toggle(.queue)
             }
         }
@@ -414,6 +430,7 @@ struct PlayerMoreMenu: View {
     @Binding var panel: NowPlayingView.Panel
     var openSound: () -> Void = {}
     var saveQueue: () -> Void = {}
+    @State private var confirmClear = false
 
     /// 共有シートの見出し。曲名と、画面に出ているジャケット画像を出す
     private var sharePreview: SharePreview<Image, Never> {
@@ -451,13 +468,26 @@ struct PlayerMoreMenu: View {
             if store.canSaveQueue {
                 Button("キューをプレイリストとして保存…", systemImage: "text.badge.plus", action: saveQueue)
             }
-            Button("キューを消去", systemImage: "trash", role: .destructive) { store.clearQueue() }
+            Button("キューを消去…", systemImage: "trash", role: .destructive) { confirmClear = true }
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 15, weight: .bold))
                 .foregroundStyle(.white)
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
                 .glass(in: Circle())
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        // 丸の右端を、下のシークバーの右端にそろえる
+        .padding(.trailing, -6)
+        .accessibilityLabel("その他")
+        // 消したキューは元に戻せないので、先に確かめる
+        .alert("キューを消去しますか？", isPresented: $confirmClear) {
+            Button("キャンセル", role: .cancel) {}
+            Button("消去", role: .destructive) { store.clearQueue() }
+        } message: {
+            Text(store.queue.isEmpty ? "キューの曲をすべて消します。元に戻せません。"
+                 : "キューの\(store.queue.count)曲をすべて消します。元に戻せません。")
         }
     }
 }
@@ -485,6 +515,12 @@ struct ProgressScrubber: View {
                         onEnd: { fraction in
                             store.seek(to: fraction * duration)
                             scrubFraction = nil
+                        },
+                        label: "再生位置",
+                        spokenValue: "\(PlayerAccessibility.spokenTime(shownPosition))、全体\(PlayerAccessibility.spokenTime(duration))",
+                        onAdjust: { forward in
+                            store.seek(to: PlayerAccessibility.seekTarget(from: store.position(at: Date()), forward: forward,
+                                                                          duration: duration))
                         })
                 }
                 ZStack {
@@ -494,11 +530,15 @@ struct ProgressScrubber: View {
                         Text(store.track?.isLive ?? true ? "" : "-" + TimeFormat.display(max(0, duration - shownPosition)))
                     }
                     .font(.caption2.weight(.semibold).monospacedDigit())
-                    .foregroundStyle(.white.opacity(scrubFraction == nil ? 0.5 : 0.9))
+                    .foregroundStyle(scrubFraction == nil ? Theme.playerSecondary : .white)
+                    // 時間は再生位置のバーで読み上げる
+                    .accessibilityHidden(true)
 
                     centerBadge
                 }
-                .frame(height: 18)
+                .frame(minHeight: 18)
+                // 「Hi-Res Lossless」が左右の時間と重ならない大きさで止める
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
         }
     }
@@ -508,9 +548,10 @@ struct ProgressScrubber: View {
         if let quality = store.quality, quality.badge != nil {
             Button { showQuality = true } label: { QualityBadge(quality: quality) }
                 .buttonStyle(.plain)
+                .accessibilityHint("音質の詳細を表示します")
         } else if store.track?.isLive == true, store.track?.kind == .radio {
             Text("LIVE")
-                .font(.system(size: 10, weight: .heavy))
+                .font(.caption2.weight(.heavy))
                 .padding(.horizontal, 6).padding(.vertical, 2)
                 .background(.white.opacity(0.18), in: RoundedRectangle(cornerRadius: 4))
                 .foregroundStyle(.white.opacity(0.8))
@@ -528,19 +569,31 @@ struct VolumeBar: View {
             Button { store.toggleMute() } label: {
                 Image(systemName: store.groupMuted ? "speaker.slash.fill" : "speaker.fill")
                     .font(.system(size: 13))
-                    .frame(width: 20)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            // 見た目の位置（幅 20pt）は変えず、押せる範囲だけ 44pt に広げる
+            .padding(.horizontal, -12)
+            .padding(.vertical, -8)
+            .accessibilityLabel(store.groupMuted ? "ミュートを解除" : "ミュート")
             CapsuleSlider(
                 value: store.groupMuted ? 0 : Double(store.groupVolume) / 100,
                 onBegin: { store.beginVolumeChange() },
                 onChange: { store.setGroupVolume(Int(($0 * 100).rounded())) },
-                onEnd: { store.setGroupVolume(Int(($0 * 100).rounded())) })
+                onEnd: { store.setGroupVolume(Int(($0 * 100).rounded())) },
+                label: "音量",
+                spokenValue: store.groupMuted ? "ミュート中" : "\(store.groupVolume)%",
+                onAdjust: { up in
+                    store.beginVolumeChange()
+                    store.setGroupVolume(PlayerAccessibility.volumeTarget(from: store.groupVolume, up: up))
+                })
             Image(systemName: "speaker.wave.3.fill")
                 .font(.system(size: 13))
                 .frame(width: 24)
+                .accessibilityHidden(true)
         }
-        .foregroundStyle(.white.opacity(0.6))
+        .foregroundStyle(Theme.playerSecondary)
     }
 }
 

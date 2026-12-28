@@ -115,17 +115,17 @@ private struct LevelSlider: View {
                 Text(title)
                 Spacer()
                 Text(value == 0 ? "0" : String(format: "%+d", value))
-                    .font(Theme.label(14))
+                    .font(Theme.label(.subheadline))
                     .foregroundStyle(value == 0 ? Theme.textSecondary : Theme.accent)
                     .contentTransition(.numericText())
                     .animation(.snappy, value: value)
             }
             HStack(spacing: 10) {
-                Text("\(range.lowerBound)").font(Theme.label(10)).foregroundStyle(Theme.textTertiary)
+                Text("\(range.lowerBound)").font(Theme.label()).foregroundStyle(Theme.textTertiary)
                 Slider(value: Binding(get: { Double(value) }, set: { value = Int($0.rounded()) }),
                        in: Double(range.lowerBound)...Double(range.upperBound), step: 1)
                     .tint(Theme.accent)
-                Text("+\(range.upperBound)").font(Theme.label(10)).foregroundStyle(Theme.textTertiary)
+                Text("+\(range.upperBound)").font(Theme.label()).foregroundStyle(Theme.textTertiary)
             }
         }
         .padding(.vertical, 2)
@@ -149,13 +149,13 @@ private struct BalanceSlider: View {
     var body: some View {
         VStack(spacing: 8) {
             HStack {
-                Text("L").font(Theme.label(13)).foregroundStyle(value < 0 ? Theme.accent : Theme.textTertiary)
+                Text("L").font(Theme.label(.footnote)).foregroundStyle(value < 0 ? Theme.accent : Theme.textTertiary)
                 Spacer()
                 Text(label)
-                    .font(Theme.label(13))
+                    .font(Theme.label(.footnote))
                     .foregroundStyle(value == 0 ? Theme.textSecondary : Theme.accent)
                 Spacer()
-                Text("R").font(Theme.label(13)).foregroundStyle(value > 0 ? Theme.accent : Theme.textTertiary)
+                Text("R").font(Theme.label(.footnote)).foregroundStyle(value > 0 ? Theme.accent : Theme.textTertiary)
             }
             Slider(value: Binding(get: { Double(value) }, set: { raw in
                 let rounded = Int((raw / 5).rounded()) * 5

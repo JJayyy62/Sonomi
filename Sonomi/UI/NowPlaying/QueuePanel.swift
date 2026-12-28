@@ -7,9 +7,10 @@ struct QueuePanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 10) {
-                ModeChip(symbol: "shuffle", isOn: store.isShuffleOn) { store.toggleShuffle() }
-                ModeChip(symbol: store.playMode.repeatMode == .one ? "repeat.1" : "repeat",
-                         isOn: store.playMode.repeatMode != .off) { store.cycleRepeat() }
+                ModeChip(title: "シャッフル", symbol: "shuffle", isOn: store.isShuffleOn,
+                         spokenValue: store.isShuffleOn ? "オン" : "オフ") { store.toggleShuffle() }
+                ModeChip(title: "リピート", symbol: store.playMode.repeatMode == .one ? "repeat.1" : "repeat",
+                         isOn: store.playMode.repeatMode != .off, spokenValue: repeatValue) { store.cycleRepeat() }
             }
 
             if let spotify = store.spotifyConnect {
@@ -23,19 +24,29 @@ struct QueuePanel: View {
         .saveQueuePrompt(isPresented: $showSave)
     }
 
+    private var repeatValue: String {
+        switch store.playMode.repeatMode {
+        case .off: return "オフ"
+        case .all: return "すべて"
+        case .one: return "1曲"
+        }
+    }
+
     @ViewBuilder
     private var sonosQueue: some View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("次に再生").font(.headline)
                     if !store.isPlayingQueue, store.track != nil {
-                        Text("現在はキュー以外のソースを再生中です")
+                        Text("キュー以外の音楽を再生中です")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(Theme.playerSecondary)
                     } else if !store.queue.isEmpty {
                         Text("長押しして並べ替え・左にスワイプして削除")
                             .font(.caption)
-                            .foregroundStyle(.white.opacity(0.5))
+                            .foregroundStyle(Theme.playerSecondary)
+                            // 読み上げでは、行のアクションで同じことができる
+                            .accessibilityHidden(true)
                     }
                 }
                 Spacer()
@@ -44,7 +55,7 @@ struct QueuePanel: View {
                         Image(systemName: "text.badge.plus")
                             .font(.system(size: 16, weight: .semibold))
                             .foregroundStyle(.white.opacity(0.8))
-                            .frame(width: 44, height: 36, alignment: .trailing)
+                            .frame(width: 44, height: 44, alignment: .trailing)
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -53,8 +64,8 @@ struct QueuePanel: View {
             }
 
             if store.queue.isEmpty {
-                Text("キューは空です")
-                    .foregroundStyle(.white.opacity(0.5))
+                ContentUnavailableView("キューは空です", systemImage: "list.bullet",
+                                       description: Text("曲を長押しして「最後に追加」を選ぶと、ここに並びます。"))
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollViewReader { proxy in
@@ -66,6 +77,18 @@ struct QueuePanel: View {
                                      isPlaying: store.isPlaying,
                                      isPast: store.isPlayingQueue && index + 1 < store.currentTrackNumber)
                             .onTapGesture { store.playQueueItem(at: index) }
+                            .accessibilityElement(children: .combine)
+                            .accessibilityAddTraits(store.isPlayingQueue && index + 1 == store.currentTrackNumber
+                                                    ? [.isButton, .isSelected] : .isButton)
+                            .accessibilityAction { store.playQueueItem(at: index) }
+                            .accessibilityActions {
+                                if let target = PlayerAccessibility.queueMove(index: index, up: true, count: store.queue.count) {
+                                    Button("上へ移動") { store.moveQueueItem(from: [index], to: target) }
+                                }
+                                if let target = PlayerAccessibility.queueMove(index: index, up: false, count: store.queue.count) {
+                                    Button("下へ移動") { store.moveQueueItem(from: [index], to: target) }
+                                }
+                            }
                             .listRowBackground(Color.clear)
                             .listRowInsets(EdgeInsets(top: 6, leading: 0, bottom: 6, trailing: Self.trailingBleed))
                             .listRowSeparatorTint(.white.opacity(0.12))
@@ -153,7 +176,7 @@ private struct SpotifyUpNext: View {
                      ? "Spotifyで1曲だけ再生しているため、次からはSpotifyのおすすめ（自動再生）が流れます。続けて聴きたい場合は、アルバムやプレイリストのリンクから再生してください。"
                      : "Spotifyの「\(info.contextName ?? "アルバム")」を再生中です。次の曲はSpotifyが決めます。")
                     .font(.caption)
-                    .foregroundStyle(.white.opacity(0.5))
+                    .foregroundStyle(Theme.playerSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let name = info.nextName {
@@ -164,7 +187,7 @@ private struct SpotifyUpNext: View {
                         Text(name).lineLimit(1)
                         Text(info.nextArtist ?? "")
                             .font(.subheadline)
-                            .foregroundStyle(.white.opacity(0.55))
+                            .foregroundStyle(Theme.playerSecondary)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 4)
@@ -205,28 +228,28 @@ private struct QueueRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     Text(names?.title ?? item.title).lineLimit(1)
-                    if explicit { ExplicitBadge(color: .white.opacity(0.55)) }
+                    if explicit { ExplicitBadge(color: Theme.playerSecondary) }
                 }
                 Text(names?.artist ?? item.artist ?? "")
                     .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.55))
+                    .foregroundStyle(Theme.playerSecondary)
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
             if let duration = item.durationSeconds {
                 Text(TimeFormat.display(duration))
                     .font(.caption.monospacedDigit())
-                    .foregroundStyle(.white.opacity(0.45))
+                    .foregroundStyle(Theme.playerSecondary)
             }
             // 並べ替えられることを示すつまみ（長押しでドラッグ）
             Image(systemName: "line.3.horizontal")
                 .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(.white.opacity(0.35))
+                .foregroundStyle(.white.opacity(0.55))
                 .padding(.leading, 4)
                 .accessibilityHidden(true)
         }
         .foregroundStyle(.white)
-        .opacity(isPast ? 0.45 : 1)
+        .opacity(isPast ? 0.65 : 1)
         .contentShape(Rectangle())
         .task(id: item.id) { await lookUpCatalog() }
     }

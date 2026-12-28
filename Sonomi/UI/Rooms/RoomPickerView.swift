@@ -31,6 +31,13 @@ struct RoomPickerView: View {
                                 if editing { store.beginVolumeChange() }
                             })
                             .tint(Color.appAccent)
+                            .accessibilityElement(children: .ignore)
+                            .accessibilityLabel("\(group.name)の音量")
+                            .accessibilityValue("\(store.groupVolume)%")
+                            .accessibilityAdjustableAction { direction in
+                                store.beginVolumeChange()
+                                store.setGroupVolume(PlayerAccessibility.volumeTarget(from: store.groupVolume, up: direction == .increment))
+                            }
                         }
                         .padding(.vertical, 4)
                         NavigationLink {
@@ -127,14 +134,26 @@ private struct GroupPlaybackLine: View {
             }
             .font(.caption)
             .foregroundStyle(.secondary)
+            // 記号は押したときの動きを表すので、そのまま読むと状態と逆になる
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spoken(playback, text: text))
         }
+    }
+
+    private func spoken(_ playback: SonosStore.GroupPlayback, text: String) -> String {
+        guard let state = stateText(playback.state), state != text else { return text }
+        return "\(state)、\(text)"
     }
 
     private func description(_ playback: SonosStore.GroupPlayback) -> String? {
         if let title = playback.title, !title.isEmpty {
             return [title, playback.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
         }
-        switch playback.state {
+        return stateText(playback.state)
+    }
+
+    private func stateText(_ state: TransportState?) -> String? {
+        switch state {
         case .playing, .transitioning: return "再生中"
         case .paused: return "一時停止中"
         case .stopped, .noMedia: return "停止中"
@@ -165,7 +184,7 @@ private struct RoomRow: View {
             HStack {
                 Text(speaker.roomName)
                 if speaker.uuid == group.coordinator.uuid, group.members.count > 1 {
-                    Text("コーディネーター")
+                    Text("代表のルーム")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -180,8 +199,14 @@ private struct RoomRow: View {
                     Image(systemName: isMember ? "checkmark.circle.fill" : "circle")
                         .font(.title3)
                         .foregroundStyle(isMember ? Color.appAccent : Color.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .padding(.vertical, -8)
+                .padding(.trailing, -10)
+                .accessibilityLabel("\(speaker.roomName)で再生")
+                .accessibilityAddTraits(isMember ? .isSelected : [])
                 .disabled(isMember && group.members.count == 1)
             }
             if isMember, group.members.count > 1 {
@@ -192,6 +217,13 @@ private struct RoomRow: View {
                         set: { store.setMemberVolume(speaker, Int($0.rounded())) }),
                            in: 0...100)
                     .tint(.secondary)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("\(speaker.roomName)の音量")
+                    .accessibilityValue("\(store.memberVolumes[speaker.uuid] ?? 0)%")
+                    .accessibilityAdjustableAction { direction in
+                        store.setMemberVolume(speaker, PlayerAccessibility.volumeTarget(
+                            from: store.memberVolumes[speaker.uuid] ?? 0, up: direction == .increment))
+                    }
                     Text("\(store.memberVolumes[speaker.uuid] ?? 0)")
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -200,22 +232,5 @@ private struct RoomRow: View {
             }
         }
         .padding(.vertical, 2)
-    }
-}
-
-/// ツールバー用の現在のスピーカー表示
-struct RoomChip: View {
-    @Environment(SonosStore.self) private var store
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 5) {
-                Image(systemName: (store.selectedGroup?.members.count ?? 1) > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
-                Text(store.selectedGroup?.name ?? "未接続")
-                    .lineLimit(1)
-            }
-            .font(.subheadline.weight(.semibold))
-        }
     }
 }

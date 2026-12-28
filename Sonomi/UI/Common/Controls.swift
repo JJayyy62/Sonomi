@@ -7,6 +7,11 @@ struct CapsuleSlider: View {
     var onBegin: () -> Void = {}
     var onChange: (Double) -> Void = { _ in }
     var onEnd: (Double) -> Void = { _ in }
+    /// VoiceOver で読む名前と値
+    let label: String
+    let spokenValue: String
+    /// VoiceOver の上下スワイプ（true で増やす）
+    let onAdjust: (Bool) -> Void
 
     @State private var dragValue: Double?
     @State private var startValue = 0.0
@@ -44,7 +49,19 @@ struct CapsuleSlider: View {
             )
             .animation(.spring(response: 0.3, dampingFraction: 0.7), value: editing)
         }
-        .frame(height: 28)
+        // 見た目の間隔は 28pt のまま、押せる範囲を 44pt に広げる
+        .frame(height: 44)
+        .padding(.vertical, -8)
+        .accessibilityElement()
+        .accessibilityLabel(label)
+        .accessibilityValue(spokenValue)
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: onAdjust(true)
+            case .decrement: onAdjust(false)
+            @unknown default: break
+            }
+        }
     }
 }
 
@@ -88,6 +105,7 @@ struct TransportButtonStyle: ButtonStyle {
 
 /// 歌詞・キューボタンなどのトグル
 struct PanelToggleButton: View {
+    let title: String
     let symbol: String
     let isOn: Bool
     /// 右上に小さく重ねる記号（キューのボタンでシャッフル・リピート中を知らせる）
@@ -98,7 +116,7 @@ struct PanelToggleButton: View {
         Button(action: action) {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .semibold))
-                .foregroundStyle(isOn ? Theme.onAccent : Color.white.opacity(0.75))
+                .foregroundStyle(isOn ? Theme.onAccent : Theme.playerSecondary)
                 .frame(width: 40, height: 34)
                 // 開いている間だけ、ラベンダーのガラスを敷く
                 .background {
@@ -115,8 +133,13 @@ struct PanelToggleButton: View {
                             .transition(.scale.combined(with: .opacity))
                     }
                 }
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .padding(.horizontal, -2)
+        .accessibilityLabel(title)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
         .animation(.easeOut(duration: 0.2), value: isOn)
         .animation(.spring(response: 0.3, dampingFraction: 0.7), value: badgeSymbols)
     }
@@ -141,8 +164,11 @@ struct PanelToggleButton: View {
 
 /// シャッフル / リピートのチップ
 struct ModeChip: View {
+    let title: String
     let symbol: String
     let isOn: Bool
+    /// 読み上げる状態（オン・オフ・1曲など）
+    let spokenValue: String
     let action: () -> Void
 
     var body: some View {
@@ -151,10 +177,12 @@ struct ModeChip: View {
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(isOn ? Theme.onAccent : Color.white.opacity(0.8))
                 .frame(maxWidth: .infinity)
-                .frame(height: 36)
+                .frame(height: 44)
                 .glassCapsule(isOn ? Theme.accent : nil)
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(spokenValue)
         .animation(.easeOut(duration: 0.2), value: isOn)
     }
 }
@@ -172,7 +200,8 @@ struct PillButton: View {
                 .font(.headline)
                 .foregroundStyle(primary ? Theme.onAccent : .white)
                 .frame(maxWidth: .infinity)
-                .frame(height: 50)
+                .padding(.vertical, 8)
+                .frame(minHeight: 50)
                 .glassCapsule(primary ? Theme.accent : nil)
         }
         .buttonStyle(.plain)
@@ -236,12 +265,13 @@ struct TrackRow: View {
     var trailing: String?
     /// Explicit（E マーク）を曲名の横に出す
     var explicit = false
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         HStack(spacing: 12) {
             if let leadingNumber {
-                Text(String(format: "%02d", leadingNumber))
-                    .font(Theme.label(13))
+                Text("\(leadingNumber)")
+                    .font(Theme.label(.footnote))
                     .foregroundStyle(Theme.textTertiary)
                     .frame(minWidth: 24, alignment: .center)
             } else {
@@ -250,7 +280,8 @@ struct TrackRow: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(title).lineLimit(1)
+                    // 文字を大きくしているときは、1 行だと数文字しか見えない
+                    Text(title).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     if explicit { ExplicitBadge() }
                 }
                 if let subtitle, !subtitle.isEmpty {
@@ -258,8 +289,8 @@ struct TrackRow: View {
                 }
             }
             Spacer(minLength: 8)
-            if let trailing {
-                Text(trailing).font(Theme.label(12)).foregroundStyle(Theme.textTertiary)
+            if let trailing, !typeSize.isAccessibilitySize {
+                Text(trailing).font(Theme.label(.caption)).foregroundStyle(Theme.textTertiary)
             }
         }
         .contentShape(Rectangle())
@@ -318,6 +349,7 @@ private struct MarqueeLine: View {
     let trailingBleed: CGFloat
     let group: MarqueeGroup
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var id = UUID()
     @State private var available: CGFloat = 0
     @State private var fullWidth: CGFloat = 0
@@ -328,7 +360,8 @@ private struct MarqueeLine: View {
     /// 端をぼかす幅
     private let fade: CGFloat = 14
 
-    private var overflows: Bool { fullWidth > available + 0.5 && available > 0 }
+    /// 「視差効果を減らす」では流さず、ふつうの Text と同じく末尾を省略する
+    private var overflows: Bool { !reduceMotion && fullWidth > available + 0.5 && available > 0 }
     private var distance: CGFloat { fullWidth + gap }
     /// 一周にかかる時間（収まるときは nil）
     private var duration: Double? { overflows ? Double(distance / speed) : nil }

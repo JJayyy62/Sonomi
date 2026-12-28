@@ -21,8 +21,6 @@ enum StreamingService: String, CaseIterable, Identifiable, Codable, Sendable {
     var displayName: String { adapter.displayName }
 
     /// ラベル用の大文字表記
-    var label: String { displayName.uppercased() }
-
     /// Sonos のサービスID
     var sonosServiceID: Int { adapter.sonosServiceID }
 
@@ -82,8 +80,6 @@ enum PlaybackSource: Hashable, Sendable {
         case .airPlay: return "AirPlay"
         }
     }
-
-    var label: String { displayName.uppercased() }
 
     var tint: Color {
         switch self {

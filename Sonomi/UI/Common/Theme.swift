@@ -2,7 +2,8 @@ import SwiftUI
 
 /// Sonomi のデザイントークン
 ///
-/// ダークモードの Apple Music に近い黒基調。基本色はやわらかいラベンダー #B4A7F5 を一点だけ使う
+/// ダークモードの Apple Music に近い黒基調。色と動きは音楽（ジャケット・歌詞）のためにとっておき、
+/// 基本色のラベンダー #B4A7F5 は「選択中」と「主要なボタン」だけに使う
 enum Theme {
     /// 基本色（#B4A7F5 ラベンダー）
     static let accent = Color(red: 180 / 255, green: 167 / 255, blue: 245 / 255)
@@ -21,34 +22,21 @@ enum Theme {
     /// 細い境界線
     static let hairline = Color.white.opacity(0.08)
 
-    static let textSecondary = Color.white.opacity(0.58)
-    static let textTertiary = Color.white.opacity(0.36)
+    /// 黒地・カードの上で 4.5:1 以上になる濃さ
+    static let textSecondary = Color.white.opacity(0.62)
+    static let textTertiary = Color.white.opacity(0.55)
+    /// 再生画面の控えめな文字。ジャケットの色の上でも読めるよう、黒地のときより濃くする
+    static let playerSecondary = Color.white.opacity(0.8)
 
-    /// 小さなラベル・数字（時間や音量）用。数字は桁幅をそろえる
-    static func label(_ size: CGFloat = 11) -> Font {
-        .system(size: size, weight: .semibold).monospacedDigit()
+    /// 小さなラベル・数字（時間や音量）用。数字は桁幅をそろえる。文字サイズの設定に合わせて大きくなる
+    static func label(_ style: Font.TextStyle = .caption2) -> Font {
+        .system(style, weight: .semibold).monospacedDigit()
     }
 }
 
 extension Color {
     /// 既存コードとの互換用。中身は Theme.accent
     static let appAccent = Theme.accent
-}
-
-/// 見出しの上に置く小さなラベル（例: APPLE MUSIC）
-struct IndexLabel: View {
-    let index: Int?
-    let text: String
-    /// サービス名などを色付きで出すとき
-    var tint: Color?
-
-    var body: some View {
-        // index は互換のために受け取るだけで表示しない
-        Text(text.uppercased())
-            .foregroundStyle(tint ?? Theme.textTertiary)
-            .font(Theme.label())
-            .tracking(0.6)
-    }
 }
 
 /// 一覧画面（List）の背景を墨色にそろえる

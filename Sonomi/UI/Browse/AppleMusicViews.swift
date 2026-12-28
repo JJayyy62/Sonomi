@@ -44,6 +44,9 @@ struct AppleMusicAlbumView: View {
             } footer: {
                 if !tracks.isEmpty {
                     Text("\(tracks.count)曲、\(TimeFormat.display(tracks.compactMap(\.duration).reduce(0, +)))")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .listRowSeparator(.hidden)
                 }
             }
         }
@@ -56,8 +59,9 @@ struct AppleMusicAlbumView: View {
                     Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueueAppleMusic(content, mode: .next) }
                     Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueueAppleMusic(content, mode: .end) }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Label("その他", systemImage: "ellipsis")
                 }
+                .tint(.white)
             }
         }
         .task {

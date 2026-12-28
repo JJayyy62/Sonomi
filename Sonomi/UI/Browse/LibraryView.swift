@@ -3,83 +3,80 @@ import SwiftUI
 struct LibraryView: View {
     @Environment(AppleMusicService.self) private var music
 
-    private struct Entry: Identifiable {
-        let id: String
-        let title: String
-        let symbol: String
-    }
-
-    private let sonosEntries = [
-        Entry(id: "FV:2", title: "Sonosお気に入り", symbol: "star"),
-        Entry(id: "SQ:", title: "Sonosプレイリスト", symbol: "music.note.list"),
-    ]
-
-    private let libraryEntries = [
-        Entry(id: "A:ALBUMARTIST", title: "アーティスト", symbol: "music.mic"),
-        Entry(id: "A:ALBUM", title: "アルバム", symbol: "square.stack"),
-        Entry(id: "A:TRACKS", title: "曲", symbol: "music.note"),
-        Entry(id: "A:GENRE", title: "ジャンル", symbol: "guitars"),
-        Entry(id: "A:PLAYLISTS", title: "読み込んだプレイリスト", symbol: "list.bullet.rectangle"),
-    ]
-
     var body: some View {
         List {
             Section {
-                ForEach(sonosEntries) { entry in row(entry) }
+                LibraryLink("Sonosお気に入り", symbol: "star", route: .browse(title: "Sonosお気に入り", id: "FV:2"))
+                LibraryLink("Sonosプレイリスト", symbol: "music.note.list", route: .browse(title: "Sonosプレイリスト", id: "SQ:"))
             }
-            // Apple Music API が使えないときは、開いても空になる行は出さない
-            if music.apiAvailable != false {
+            if !music.isAuthorized {
                 Section {
-                    appleRow("プレイリスト", symbol: "music.note.list", route: .libraryPlaylists)
-                    appleRow("アルバム", symbol: "square.stack", route: .libraryAlbums)
-                } header: {
-                    ServiceTag(service: .appleMusic, size: 11)
+                    LibraryLink("Apple Musicと連携", symbol: "link", route: .connectServices)
                 } footer: {
-                    if !music.isAuthorized {
-                        Text("Apple Musicと連携すると、自分のライブラリのプレイリストとアルバムが表示されます。")
-                    } else if let problem = music.libraryProblem {
-                        Text(problem)
-                    }
+                    Text("連携すると、自分のプレイリストとアルバムが表示されます。")
+                }
+            } else if music.apiAvailable != false {
+                // Apple Music API が使えないときは、開いても空になる行は出さない
+                Section {
+                    LibraryLink("プレイリスト", symbol: "music.note.list", route: .libraryPlaylists)
+                    LibraryLink("アルバム", symbol: "square.stack", route: .libraryAlbums)
+                } header: {
+                    ServiceTag(service: .appleMusic)
+                } footer: {
+                    if let problem = music.libraryProblem { Text(problem) }
                 }
             }
             Section {
-                ForEach(libraryEntries) { entry in row(entry) }
-            } header: {
-                Text("ミュージックライブラリ（NAS・共有フォルダ）")
+                LibraryLink("ミュージックライブラリ", symbol: "externaldrive", route: .musicLibrary)
             } footer: {
-                Text("Sonosに登録したローカルの音楽ライブラリです。Apple Musicなどのストリーミングは「検索」から探せます。自分のプレイリストは、純正のSonosアプリで「お気に入り」に追加すると「Sonosお気に入り」から再生できます。")
+                Text("Sonosに登録した、NASや共有フォルダの音楽です。")
             }
         }
         .inkBackground()
         .navigationTitle("ライブラリ")
     }
+}
 
-    private func appleRow(_ title: String, symbol: String, route: AppRoute) -> some View {
-        NavigationLink(value: route) {
-            HStack(spacing: 14) {
-                Image(systemName: symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(StreamingService.appleMusic.tint)
-                    .frame(width: 38, height: 38)
-                    .background(StreamingService.appleMusic.tint.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                Text(title).font(.body.weight(.semibold))
-            }
-            .padding(.vertical, 2)
+/// Sonos に登録したミュージックライブラリ（NAS・共有フォルダ）の入り口
+struct MusicLibraryView: View {
+    var body: some View {
+        List {
+            link("アーティスト", symbol: "music.mic", id: "A:ALBUMARTIST")
+            link("アルバム", symbol: "square.stack", id: "A:ALBUM")
+            link("曲", symbol: "music.note", id: "A:TRACKS")
+            link("ジャンル", symbol: "guitars", id: "A:GENRE")
+            link("読み込んだプレイリスト", symbol: "list.bullet.rectangle", id: "A:PLAYLISTS")
         }
-        .disabled(!music.isAuthorized)
+        .inkBackground()
+        .navigationTitle("ミュージックライブラリ")
+        .navigationBarTitleDisplayMode(.inline)
     }
 
-    private func row(_ entry: Entry) -> some View {
-        NavigationLink(value: AppRoute.browse(title: entry.title, id: entry.id)) {
-            HStack(spacing: 14) {
-                Image(systemName: entry.symbol)
-                    .font(.system(size: 16, weight: .semibold))
-                    .foregroundStyle(Theme.accent)
-                    .frame(width: 38, height: 38)
-                    .background(Theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                Text(entry.title).font(.body.weight(.semibold))
+    private func link(_ title: String, symbol: String, id: String) -> some View {
+        LibraryLink(title, symbol: symbol, route: .browse(title: title, id: id))
+    }
+}
+
+/// ライブラリの行。アイコンは色を付けず、並びを静かに見せる
+private struct LibraryLink: View {
+    let title: String
+    let symbol: String
+    let route: AppRoute
+
+    init(_ title: String, symbol: String, route: AppRoute) {
+        self.title = title
+        self.symbol = symbol
+        self.route = route
+    }
+
+    var body: some View {
+        NavigationLink(value: route) {
+            Label {
+                Text(title)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(.white)
             }
-            .padding(.vertical, 2)
+            .padding(.vertical, 6)
         }
     }
 }
@@ -205,6 +202,7 @@ struct BrowseView: View {
 
 /// アルバム／プレイリストのヘッダー
 struct AlbumHeader: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(AppNavigator.self) private var navigator: AppNavigator?
     let artworkURL: URL?
     let title: String
@@ -228,21 +226,31 @@ struct AlbumHeader: View {
             if let subtitle {
                 let name = Text(subtitle)
                     .font(.title3)
-                    .foregroundStyle(Color.appAccent)
+                    .foregroundStyle(.white.opacity(0.8))
                     .multilineTextAlignment(.center)
                 if let artist, let navigator {
                     // リスト全体の行が押せるようにならないよう、リンクではなくボタンにする
                     Button { navigator.open(artist) } label: {
-                        name.contentShape(Rectangle().inset(by: -8))
+                        // 押せることが、色ではなく記号でも分かるようにする
+                        HStack(spacing: 5) {
+                            name
+                            Image(systemName: "chevron.forward")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundStyle(Theme.textSecondary)
+                                .accessibilityHidden(true)
+                        }
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle())
+                    .padding(.vertical, -8)
                     .accessibilityHint("アーティストへ移動します")
                 } else {
                     name
                 }
             }
             if let detail {
-                Text(detail.uppercased()).font(Theme.label(11)).tracking(1).foregroundStyle(Theme.textTertiary)
+                Text(detail).font(.footnote).foregroundStyle(Theme.textSecondary)
             }
             if !badges.isEmpty {
                 HStack(spacing: 8) {
@@ -253,7 +261,9 @@ struct AlbumHeader: View {
                     }
                 }
             }
-            HStack(spacing: 14) {
+            // 文字が大きいときは横に並べると切れるので、縦に並べる
+            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
+            layout {
                 PillButton(title: "再生", symbol: "play.fill", primary: true, action: play)
                 PillButton(title: "シャッフル", symbol: "shuffle", action: shuffle)
             }

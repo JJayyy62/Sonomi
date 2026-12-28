@@ -8,7 +8,7 @@ struct SearchView: View {
 
         var service: StreamingService? { StreamingService(rawValue: rawValue) }
         var title: String { service?.displayName ?? "ライブラリ" }
-        var tint: Color { service?.tint ?? Theme.accent }
+        var tint: Color { service?.tint ?? Theme.textSecondary }
     }
 
     @Environment(SonosStore.self) private var store
@@ -32,6 +32,9 @@ struct SearchView: View {
         var id: String { title }
     }
     @State private var searching = false
+    /// 最後まで探し終えた検索（入力の途中で「見つかりません」を出さないため）
+    @State private var finishedSearch: String?
+    private var searchKey: String { "\(scope.rawValue)|\(query)" }
 
     var body: some View {
         List {
@@ -49,23 +52,31 @@ struct SearchView: View {
             if showsHistory { historyList }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
         .inkBackground()
         .navigationTitle("検索")
         // 検索欄はいつも見えるよう、見出しの下に固定する
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Self.prompt(for: scope))
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showLink = true } label: { Image(systemName: "link") }
-                    .accessibilityLabel("リンクから再生")
+                Button("リンクから再生", systemImage: "link") { showLink = true }
+                    .tint(.white)
             }
         }
         .sheet(isPresented: $showLink) {
             LinkPlaySheet(preferred: scope.service).presentationDetents([.medium, .large])
         }
         .overlay {
-            if searching { ProgressView() }
+            if searching {
+                ProgressView()
+            } else if showsStart {
+                startView
+            } else if finishedSearch == searchKey, hasNoResults {
+                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+            }
         }
-        .task(id: "\(scope.rawValue)|\(query)") {
+        .task(id: searchKey) {
+            let key = searchKey
             let term = query.trimmingCharacters(in: .whitespaces)
             guard !term.isEmpty else {
                 results = AppleMusicSearchResults()
@@ -78,7 +89,10 @@ struct SearchView: View {
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             searching = true
-            defer { searching = false }
+            defer {
+                searching = false
+                if !Task.isCancelled { finishedSearch = key }
+            }
             switch scope {
             case .appleMusic:
                 searchError = nil
@@ -105,11 +119,16 @@ struct SearchView: View {
                 }
             case .spotify:
                 guard spotify.isConnected else { return }
+                searchError = nil
                 do {
                     let found = try await spotify.search(term)
                     if !Task.isCancelled { spotifyResults = found }
                 } catch {
-                    if !Task.isCancelled { store.show(error) }
+                    // 通信の失敗を「見つかりません」と取り違えないよう、画面にも出す
+                    if !Task.isCancelled {
+                        spotifyResults = CatalogSearchResults()
+                        searchError = "Spotifyを検索できませんでした（\(error.localizedDescription)）"
+                    }
                 }
             case .library:
                 await searchLibrary(term)
@@ -124,6 +143,41 @@ struct SearchView: View {
         query.trimmingCharacters(in: .whitespaces).isEmpty
             && !history.items.isEmpty
             && (scope != .spotify || spotify.isConnected)
+    }
+
+    /// 検索欄も履歴も空のとき
+    private var showsStart: Bool {
+        query.trimmingCharacters(in: .whitespaces).isEmpty
+            && history.items.isEmpty
+            && (scope != .spotify || spotify.isConnected)
+    }
+
+    private var startView: some View {
+        ContentUnavailableView {
+            Label("音楽を探す", systemImage: "magnifyingglass")
+        } description: {
+            Text(scope == .library
+                 ? "Sonosに登録したミュージックライブラリから、曲・アルバム・アーティストを探せます。"
+                 : "曲・アルバム・アーティストを探せます。共有リンクを貼り付けて再生することもできます。")
+        } actions: {
+            if scope != .library {
+                Button { showLink = true } label: {
+                    Text("リンクから再生").foregroundStyle(.white)
+                }
+                .buttonStyle(.glass)
+                .controlSize(.large)
+            }
+        }
+    }
+
+    private var hasNoResults: Bool {
+        switch scope {
+        case .appleMusic:
+            return searchError == nil && appleFallbackResults.isEmpty && results.songs.isEmpty && results.albums.isEmpty
+                && results.playlists.isEmpty && results.artists.isEmpty
+        case .spotify: return spotify.isConnected && searchError == nil && spotifyResults.isEmpty
+        case .library: return libraryResults.isEmpty
+        }
     }
 
     private var historyList: some View {
@@ -148,7 +202,7 @@ struct SearchView: View {
                 Spacer()
                 Button("消去") { withAnimation { history.clear() } }
                     .font(.subheadline)
-                    .foregroundStyle(Theme.accent)
+                    .foregroundStyle(.white)
                     .buttonStyle(.plain)
                     .accessibilityLabel("最近検索した項目をすべて消去")
             }
@@ -204,6 +258,7 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
         } else {
+            searchErrorRow
             catalogResultList(spotifyResults)
         }
     }
@@ -250,7 +305,7 @@ struct SearchView: View {
     // MARK: Apple Music
 
     @ViewBuilder
-    private var appleMusicResults: some View {
+    private var searchErrorRow: some View {
         if let searchError {
             Label(searchError, systemImage: "exclamationmark.triangle")
                 .font(.subheadline)
@@ -258,9 +313,14 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
         }
+    }
+
+    @ViewBuilder
+    private var appleMusicResults: some View {
+        searchErrorRow
         if music.usesFallbackSearch || !appleFallbackResults.isEmpty {
             if !query.isEmpty, !appleFallbackResults.isEmpty {
-                Text("簡易検索で表示しています（プレイリストは検索できません）。設定 > 音楽サービス > Apple Music で理由を確認できます。")
+                Text("プレイリストは検索できません。理由は 設定 > 音楽サービス > Apple Music で確認できます。")
                     .font(.caption)
                     .foregroundStyle(Theme.textTertiary)
                     .listRowSeparator(.hidden)

@@ -23,6 +23,10 @@ enum AppRoute: Hashable {
     /// Apple Music の自分のライブラリ
     case libraryPlaylists
     case libraryAlbums
+    /// まだつないでいない音楽サービスの案内
+    case connectServices
+    /// Sonos に登録したミュージックライブラリ（NAS・共有フォルダ）の入り口
+    case musicLibrary
 }
 
 extension AppRoute {
@@ -72,6 +76,10 @@ struct AppRouteView: View {
         case .libraryAlbums:
             CatalogListView(title: "アルバム", load: { await music.libraryAlbums() },
                             problem: { music.apiProblem ?? music.libraryProblem })
+        case .connectServices:
+            ConnectServicesView()
+        case .musicLibrary:
+            MusicLibraryView()
         }
     }
 }

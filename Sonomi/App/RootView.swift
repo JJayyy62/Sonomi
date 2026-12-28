@@ -130,18 +130,22 @@ struct MiniPlayer: View {
             // 曲名とアーティスト名は、そろって流れ始める
             .marqueeGroup()
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("再生画面を開きます")
+            .accessibilityAction { open() }
             .offset(x: dragOffset)
             .opacity(1 - min(abs(dragOffset) / 160, 0.5))
             // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
             .layoutPriority(1)
             Spacer(minLength: 4)
             // Apple Music と同じく、スキップを再生ボタンに寄せてカプセルの丸い端から離す
-            HStack(spacing: 4) {
+            HStack(spacing: 0) {
             Button { store.togglePlayPause() } label: {
                 Image(systemName: store.isPlaying ? "pause.fill" : "play.fill")
                     .font(.title3)
                     .contentTransition(.symbolEffect(.replace))
-                    .frame(width: 36, height: 36)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .accessibilityLabel(store.isPlaying ? "一時停止" : "再生")
@@ -150,7 +154,7 @@ struct MiniPlayer: View {
                 Button { store.next() } label: {
                     Image(systemName: "forward.fill")
                         .font(.title3)
-                        .frame(width: 36, height: 36)
+                        .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
                 .accessibilityLabel("次の曲")
@@ -161,8 +165,10 @@ struct MiniPlayer: View {
         .foregroundStyle(.white)
         // Apple Music と同じく、ジャケットをカプセルの丸い端から離して置く
         .padding(.leading, 10)
-        .padding(.trailing, 8)
+        .padding(.trailing, 6)
         .frame(maxHeight: .infinity)
+        // 欄の高さはシステムが決めていて伸びない。はみ出さない大きさで止める（標準のタブの文字と同じ考え方）
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
         .contentShape(Rectangle())
         .onTapGesture(perform: open)
         // 左にスワイプで次の曲、右にスワイプで前の曲（Apple Music のミニプレーヤーと同じ）

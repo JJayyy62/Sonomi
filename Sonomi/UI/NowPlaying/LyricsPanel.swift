@@ -46,7 +46,7 @@ struct LyricsPanel: View {
             Image(systemName: symbol).font(.largeTitle)
             Text(text).font(.headline)
         }
-        .foregroundStyle(.white.opacity(0.55))
+        .foregroundStyle(Theme.playerSecondary)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }

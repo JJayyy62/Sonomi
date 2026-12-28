@@ -3,34 +3,32 @@ import SwiftUI
 
 // MARK: - Service tag & chips
 
-/// 「● SPOTIFY」のような小さなサービス表示
+/// 「● Spotify」のような小さなサービス表示。色は点だけに付け、文字は読みやすい白にする
 struct ServiceTag: View {
     let source: PlaybackSource
-    var size: CGFloat = 10
+    var textColor: Color
 
-    init(service: StreamingService, size: CGFloat = 10) {
-        self.init(source: .service(service), size: size)
+    init(service: StreamingService) {
+        self.init(source: .service(service))
     }
 
-    init(source: PlaybackSource, size: CGFloat = 10) {
+    init(source: PlaybackSource, textColor: Color = Theme.textSecondary) {
         self.source = source
-        self.size = size
+        self.textColor = textColor
     }
 
     var body: some View {
         HStack(spacing: 5) {
             if let symbol = source.symbol {
                 Image(systemName: symbol)
-                    .font(.system(size: size * 1.1, weight: .semibold))
-                    .foregroundStyle(source.tint)
             } else {
-                Circle().fill(source.tint).frame(width: size * 0.55, height: size * 0.55)
+                Circle().fill(source.tint).frame(width: 7, height: 7)
             }
-            Text(source.label)
-                .font(Theme.label(size))
-                .tracking(1)
-                .foregroundStyle(source.tint.opacity(0.9))
+            Text(source.displayName)
         }
+        .font(.caption.weight(.medium))
+        .foregroundStyle(textColor)
+        .accessibilityElement(children: .combine)
         .lineLimit(1)
     }
 }
@@ -66,17 +64,21 @@ struct ChipBar<Value: Hashable>: View {
                         }
                         .foregroundStyle(selected ? Theme.onAccent : .white.opacity(0.85))
                         .padding(.horizontal, 14)
-                        .frame(height: 36)
-                        .glassCapsule(selected ? item.tint : nil)
+                        .padding(.vertical, 6)
+                        .frame(minHeight: 36)
+                        // どのサービスを選んでも、選択中の色は同じ（色の意味を 1 つにする）
+                        .glassCapsule(selected ? Theme.accent : nil)
+                        // 見た目は 36pt のまま、押せる範囲を 44pt に広げる
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
                 }
             }
             // 選択は AppStorage に保存され、withAnimation では動かないので、値の変化を見て枠の幅と色を動かす
             .animation(.smooth(duration: 0.4), value: selection)
             .padding(.horizontal, 20)
-            // ガラスの影や膨らみが上下で切れないよう、少し余白を取る
-            .padding(.vertical, 4)
         }
         .sensoryFeedback(.selection, trigger: selection)
     }
@@ -102,8 +104,8 @@ struct CatalogTile: View {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: collection.artworkURL, cornerRadius: 10, seed: collection.title)
                     .frame(width: 160, height: 160)
-                Text(collection.title).font(.subheadline).lineLimit(1)
-                Text(collection.subtitle).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                TileText(text: collection.title)
+                TileText(text: collection.subtitle, secondary: true)
             }
             .frame(width: 160, alignment: .leading)
         }
@@ -214,6 +216,9 @@ struct CatalogCollectionView: View {
             } footer: {
                 if !tracks.isEmpty {
                     Text("\(tracks.count)曲、\(TimeFormat.display(tracks.compactMap(\.duration).reduce(0, +)))")
+                        .font(.footnote)
+                        .foregroundStyle(Theme.textSecondary)
+                        .listRowSeparator(.hidden)
                 }
             }
         }
@@ -231,8 +236,9 @@ struct CatalogCollectionView: View {
                     Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(collection.content, mode: .next) }
                     Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(collection.content, mode: .end) }
                 } label: {
-                    Image(systemName: "ellipsis.circle")
+                    Label("その他", systemImage: "ellipsis")
                 }
+                .tint(.white)
             }
         }
         .task {
@@ -310,6 +316,7 @@ struct CatalogArtistView: View {
 struct ServiceConnectCard: View {
     @Environment(AppleMusicService.self) private var music
     @Environment(SpotifyService.self) private var spotify
+    @Environment(\.openURL) private var openURL
     let service: StreamingService
     @State private var showLink = false
 
@@ -318,29 +325,36 @@ struct ServiceConnectCard: View {
             ServiceTag(service: service)
             Text(title).font(.system(.title3, weight: .bold))
             Text(message).font(.subheadline).foregroundStyle(Theme.textSecondary)
-            HStack(spacing: 10) {
-                switch service {
-                case .appleMusic:
-                    CardButton(title: "連携する", symbol: "link", tint: service.tint) {
-                        Task { await music.requestAuthorization() }
-                    }
-                case .spotify:
-                    SpotifyLoginButton()
-                    CardButton(title: "リンクから再生", symbol: "link", tint: nil) { showLink = true }
-                }
+            // 文字が大きくて横に並ばないときは縦に並べる
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 10) { buttons }
+                VStack(alignment: .leading, spacing: 10) { buttons }
             }
             .padding(.top, 2)
         }
         .padding(18)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .fill(LinearGradient(colors: [service.tint.opacity(0.16), Theme.surface],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(Theme.hairline))
-        }
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .sheet(isPresented: $showLink) {
             LinkPlaySheet(preferred: service).presentationDetents([.medium, .large])
+        }
+    }
+
+    @ViewBuilder
+    private var buttons: some View {
+        switch service {
+        case .appleMusic:
+            CardButton(title: "連携する", symbol: "link", tint: Theme.accent) {
+                // 一度断ると確認は二度と出ないので、iPhone の設定を開く
+                if music.status == .denied, let settings = URL(string: UIApplication.openSettingsURLString) {
+                    openURL(settings)
+                } else {
+                    Task { await music.requestAuthorization() }
+                }
+            }
+        case .spotify:
+            SpotifyLoginButton()
+            CardButton(title: "リンクから再生", symbol: "link", tint: nil) { showLink = true }
         }
     }
 
@@ -354,11 +368,11 @@ struct ServiceConnectCard: View {
     private var message: String {
         switch service {
         case .appleMusic:
-            return "連携すると、Apple Musicのカタログ検索・おすすめの表示、曲ごとのロスレス / Dolby Atmos情報の取得ができます。再生はSonosに登録済みのApple Musicアカウントで行われます。"
+            return "おすすめや自分のライブラリ、曲ごとの音質が表示されます。再生には、Sonosに登録済みのアカウントを使います。"
         case .spotify:
             return spotify.clientID.isEmpty
-                ? "Spotifyの検索・プレイリストの表示には、設定 > 音楽サービス > Spotify で Client ID の登録が必要です。共有リンクからの再生は Client ID なしで使えます（最初に1回、SonosアプリでSpotifyの曲をお気に入りに追加しておいてください）。"
-                : "ログインすると、Spotifyの検索・保存したアルバム・プレイリストを表示できます。再生はSonosに登録済みのSpotifyアカウントで行われます。"
+                ? "検索やプレイリストの表示には、Client ID の登録が必要です。共有リンクからの再生は、登録なしで使えます（先にSonosアプリで、Spotifyの曲を1つお気に入りに追加してください）。"
+                : "検索や、保存したアルバム・プレイリストが表示されます。再生には、Sonosに登録済みのアカウントを使います。"
         }
     }
 }
@@ -373,11 +387,11 @@ private struct CardButton: View {
         Button(action: action) {
             Label(title, systemImage: symbol)
                 .font(.subheadline.weight(.bold))
-                .lineLimit(1)
                 .minimumScaleFactor(0.8)
                 .foregroundStyle(tint == nil ? .white : Theme.onAccent)
                 .padding(.horizontal, 16)
-                .frame(height: 40)
+                .padding(.vertical, 8)
+                .frame(minHeight: 44)
                 .glassCapsule(tint)
         }
         .buttonStyle(.plain)
@@ -394,7 +408,7 @@ struct SpotifyLoginButton: View {
     var body: some View {
         CardButton(title: spotify.clientID.isEmpty ? "設定する" : "ログイン",
                    symbol: spotify.clientID.isEmpty ? "gearshape" : "person.crop.circle",
-                   tint: StreamingService.spotify.tint) {
+                   tint: Theme.accent) {
             if spotify.clientID.isEmpty {
                 showSettings = true
             } else {
@@ -480,7 +494,7 @@ struct LinkPlaySheet: View {
                                 if preview?.explicit == true { ExplicitBadge(font: .subheadline, color: Theme.textSecondary) }
                             }
                             HStack(spacing: 8) {
-                                ServiceTag(service: parsed.service, size: 11)
+                                ServiceTag(service: parsed.service)
                                 Text(kindLabel(parsed.kind)).font(.caption).foregroundStyle(Theme.textSecondary)
                             }
                         }

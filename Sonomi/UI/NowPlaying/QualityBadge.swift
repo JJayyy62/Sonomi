@@ -9,17 +9,20 @@ struct QualityBadge: View {
             HStack(spacing: 4) {
                 QualityIcon(badge: badge, size: 9)
                 Text(quality.title)
-                    .font(.system(size: 11, weight: .semibold))
+                    .font(.caption2.weight(.semibold))
             }
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(Theme.playerSecondary)
             // 枠は付けず、アイコンと文字だけを出す。押しやすいように当たり判定だけ少し広げる
             .padding(.horizontal, 7)
-            .padding(.vertical, 3)
+            .padding(.vertical, 8)
             .contentShape(Rectangle())
+            .padding(.vertical, -5)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(quality.source == .appleMusicCatalog ? "\(quality.title)、カタログの情報" : quality.title)
             .overlay(alignment: .topTrailing) {
                 if quality.source == .appleMusicCatalog {
                     // カタログ由来の推定であることを小さく示す
-                    Circle().fill(Theme.accent.opacity(0.7)).frame(width: 4, height: 4).offset(x: 1.5, y: -1.5)
+                    Circle().fill(Theme.playerSecondary).frame(width: 4, height: 4).offset(x: 1.5, y: -1.5)
                 }
             }
         }

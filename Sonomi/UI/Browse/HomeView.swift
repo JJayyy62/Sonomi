@@ -9,12 +9,18 @@ struct HomeView: View {
     @State private var appleLibraryShelves: [CatalogShelf] = []
     @State private var showSettings = false
     @State private var showRooms = false
+    /// お気に入りとサービスの棚を一度読み終えたか（読み込み中に「何もない」ときの案内を出さないため）
+    @State private var favoritesLoaded = false
+    @State private var appleLoaded = false
+    @State private var spotifyLoaded = false
     @AppStorage("homeServiceFilter") private var filterRaw = ""
 
     private var filter: StreamingService? { StreamingService(rawValue: filterRaw) }
     private var filterBinding: Binding<StreamingService?> {
         Binding(get: { filter }, set: { filterRaw = $0?.rawValue ?? "" })
     }
+
+    private var loaded: Bool { favoritesLoaded && appleLoaded && spotifyLoaded }
 
     private func shows(_ service: StreamingService) -> Bool { filter == nil || filter == service }
 
@@ -49,18 +55,22 @@ struct HomeView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Button("設定", systemImage: "gearshape") { showSettings = true }
-                    .tint(Theme.accent)
+                    .tint(.white)
             }
         }
         .refreshable { await reload() }
         .task(id: store.selectedGroup?.coordinator.uuid) {
+            guard store.selectedGroup != nil else { return }
             await store.loadFavorites()
+            favoritesLoaded = true
         }
         .task(id: music.isAuthorized) {
             await loadApple()
+            appleLoaded = true
         }
         .task(id: spotify.isConnected) {
             spotifyShelves = await spotify.homeShelves()
+            spotifyLoaded = true
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
         .sheet(isPresented: $showRooms) {
@@ -74,18 +84,26 @@ struct HomeView: View {
         let appleVisible = shows(.appleMusic) ? appleShelves : []
         let spotifyVisible = shows(.spotify) ? spotifyShelves : []
         let appleLibraryVisible = shows(.appleMusic) ? appleLibraryShelves : []
-        let favoriteOffset = favorites.isEmpty ? 0 : 1
+        let isEmpty = favorites.isEmpty && appleVisible.isEmpty && appleLibraryVisible.isEmpty && spotifyVisible.isEmpty
 
         if !favorites.isEmpty {
-            Shelf(index: 1, label: "Sonos Favorites", title: "お気に入り") {
+            // いちばんよく使う棚なので、ほかの棚より大きく見せる
+            Shelf(title: "お気に入り") {
                 ForEach(favorites) { favorite in
-                    FavoriteTile(favorite: favorite)
+                    FavoriteTile(favorite: favorite, side: 200)
                 }
             }
         }
 
-        ForEach(Array(appleLibraryVisible.enumerated()), id: \.element.id) { offset, shelf in
-            Shelf(index: favoriteOffset + offset + 1, label: "Apple Music", labelTint: StreamingService.appleMusic.tint, title: shelf.title) {
+        // 続きを聴きやすいよう、最近再生した項目とおすすめを、自分のライブラリより先に出す
+        ForEach(appleVisible) { shelf in
+            Shelf(title: shelf.title, service: shelfService(.appleMusic)) {
+                ForEach(shelf.items) { item in AppleMusicTile(item: item) }
+            }
+        }
+
+        ForEach(appleLibraryVisible) { shelf in
+            Shelf(title: shelf.title, service: shelfService(.appleMusic)) {
                 ForEach(shelf.items) { item in CatalogTile(collection: item) }
             }
         }
@@ -96,15 +114,8 @@ struct HomeView: View {
                 .padding(.horizontal, 20)
         }
 
-        ForEach(Array(appleVisible.enumerated()), id: \.element.id) { offset, shelf in
-            Shelf(index: favoriteOffset + appleLibraryVisible.count + offset + 1, label: "Apple Music", labelTint: StreamingService.appleMusic.tint, title: shelf.title) {
-                ForEach(shelf.items) { item in AppleMusicTile(item: item) }
-            }
-        }
-
-        ForEach(Array(spotifyVisible.enumerated()), id: \.element.id) { offset, shelf in
-            Shelf(index: favoriteOffset + appleLibraryVisible.count + appleVisible.count + offset + 1, label: "Spotify",
-                  labelTint: StreamingService.spotify.tint, title: shelf.title) {
+        ForEach(spotifyVisible) { shelf in
+            Shelf(title: shelf.title, service: shelfService(.spotify)) {
                 ForEach(shelf.items) { item in CatalogTile(collection: item) }
             }
         }
@@ -114,31 +125,47 @@ struct HomeView: View {
                 ServiceConnectCard(service: filter)
                     .padding(.horizontal, 20)
             }
-            if favorites.isEmpty && appleVisible.isEmpty && appleLibraryVisible.isEmpty && spotifyVisible.isEmpty
-                && !needsCard(filter) && music.apiProblem == nil && music.libraryProblem == nil {
+            if isEmpty && !needsCard(filter) && music.apiProblem == nil && music.libraryProblem == nil {
                 ContentUnavailableView("\(filter.displayName)の項目がありません",
                                        systemImage: "music.note.house",
                                        description: Text("Sonosアプリで\(filter.displayName)の曲をお気に入りに登録すると、ここに表示されます。"))
             }
-        } else if !unconnected.isEmpty {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 4) {
-                    IndexLabel(index: nil, text: "Services")
-                    Text("音楽サービスをつなぐ")
-                        .font(.system(.title2, weight: .bold))
-                }
-                .padding(.horizontal, 20)
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(alignment: .top, spacing: 14) {
-                        ForEach(unconnected) { service in
-                            ServiceConnectCard(service: service)
-                                .frame(width: 300)
-                        }
-                    }
-                    .padding(.horizontal, 20)
-                }
+        } else if isEmpty, loaded {
+            // 出せる音楽が何もないときは、始め方をそのまま見せる
+            VStack(alignment: .leading, spacing: 16) {
+                Text("Sonosアプリで曲やプレイリストをお気に入りに登録すると、ここから再生できます。")
+                    .foregroundStyle(Theme.textSecondary)
+                ForEach(unconnected) { ServiceConnectCard(service: $0) }
             }
+            .padding(.horizontal, 20)
+        } else if !isEmpty, !unconnected.isEmpty {
+            NavigationLink(value: AppRoute.connectServices) {
+                HStack(spacing: 12) {
+                    Image(systemName: "plus.circle").foregroundStyle(Theme.textSecondary)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("音楽サービスをつなぐ")
+                        Text(unconnected.map(\.displayName).joined(separator: "・"))
+                            .font(.subheadline)
+                            .foregroundStyle(Theme.textSecondary)
+                    }
+                    Spacer(minLength: 8)
+                    Image(systemName: "chevron.forward")
+                        .font(.footnote.weight(.semibold))
+                        .foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                }
+                .padding(16)
+                .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .padding(.horizontal, 20)
         }
+    }
+
+    /// 棚の見出しに付けるサービス。1 つに絞り込んでいるときは分かりきっているので付けない
+    private func shelfService(_ service: StreamingService) -> StreamingService? {
+        filter == nil ? service : nil
     }
 
     private func needsCard(_ service: StreamingService) -> Bool {
@@ -175,7 +202,7 @@ private struct RoomToolbarButton: View {
         Button(action: action) {
             HStack(spacing: 6) {
                 Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.footnote.weight(.semibold))
                 Text(group.name)
                     .font(.subheadline.weight(.semibold))
                     .lineLimit(1)
@@ -184,28 +211,27 @@ private struct RoomToolbarButton: View {
                     PlayingBars(isAnimating: store.isPlaying, height: 11)
                 }
             }
-            .foregroundStyle(Theme.accent)
+            .foregroundStyle(.white)
             .padding(.horizontal, 4)
         }
         .accessibilityLabel("スピーカー: \(group.name)")
     }
 }
 
+/// 見出しと、横にスクロールする棚
 struct Shelf<Content: View>: View {
-    var index: Int?
-    var label: String = ""
-    var labelTint: Color?
     let title: String
+    /// どのサービスの棚か（見出しの下に小さく出す）
+    var service: StreamingService?
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                if !label.isEmpty {
-                    IndexLabel(index: index, text: label, tint: labelTint)
-                }
                 Text(title)
                     .font(.title2.bold())
+                    .accessibilityAddTraits(.isHeader)
+                if let service { ServiceTag(service: service) }
             }
             .padding(.horizontal, 20)
             ScrollView(.horizontal, showsIndicators: false) {
@@ -218,10 +244,50 @@ struct Shelf<Content: View>: View {
     }
 }
 
+/// タイルの下の文字。文字を大きくしているときは 2 行まで見せる
+struct TileText: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
+    let text: String
+    var secondary = false
+
+    var body: some View {
+        Text(text)
+            .font(.subheadline)
+            .foregroundStyle(secondary ? Theme.textSecondary : .white)
+            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+    }
+}
+
+/// まだつないでいない音楽サービスの案内（ホームとライブラリの「つなぐ」から開く）
+struct ConnectServicesView: View {
+    @Environment(AppleMusicService.self) private var music
+    @Environment(SpotifyService.self) private var spotify
+
+    var body: some View {
+        let unconnected = StreamingService.allCases.filter { !$0.adapter.isConnected }
+        ScrollView {
+            VStack(spacing: 16) {
+                ForEach(unconnected) { ServiceConnectCard(service: $0) }
+            }
+            .padding(20)
+        }
+        .background(Theme.ink.ignoresSafeArea())
+        .overlay {
+            if unconnected.isEmpty {
+                ContentUnavailableView("すべてつながっています", systemImage: "checkmark.circle",
+                                       description: Text("ホームや検索から、音楽を探せます。"))
+            }
+        }
+        .navigationTitle("音楽サービス")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 /// Sonosのお気に入り。プレイリスト・アルバムは押すと開き（曲を選んで再生できる）、曲やラジオは押すと再生する
 struct FavoriteTile: View {
     @Environment(SonosStore.self) private var store
     let favorite: DIDLItem
+    var side: CGFloat = 160
 
     var body: some View {
         if let collection = openableCollection {
@@ -247,7 +313,7 @@ struct FavoriteTile: View {
     private var tile: some View {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: favorite.artworkURL(host: store.artworkHost), cornerRadius: 10, seed: favorite.title)
-                    .frame(width: 160, height: 160)
+                    .frame(width: side, height: side)
                     .overlay(alignment: .bottomTrailing) {
                         if isCurrent && store.isPlaying {
                             PlayingBars(isAnimating: true, height: 12)
@@ -257,20 +323,17 @@ struct FavoriteTile: View {
                                 .padding(8)
                         }
                     }
-                Text(favorite.title)
-                    .font(.subheadline)
-                    .foregroundStyle(.white)
-                    .lineLimit(1)
+                TileText(text: favorite.title)
                 if let service = StreamingService.detect(favorite) {
                     ServiceTag(service: service)
-                } else {
-                    Text((favorite.serviceDescription ?? "").uppercased())
-                        .font(Theme.label(10))
-                        .foregroundStyle(Theme.textTertiary)
+                } else if let description = favorite.serviceDescription, !description.isEmpty {
+                    Text(description)
+                        .font(.caption)
+                        .foregroundStyle(Theme.textSecondary)
                         .lineLimit(1)
                 }
             }
-            .frame(width: 160, alignment: .leading)
+            .frame(width: side, alignment: .leading)
     }
 
     @ViewBuilder
@@ -308,17 +371,13 @@ struct AppleMusicTile: View {
             VStack(alignment: .leading, spacing: 8) {
                 ArtworkView(url: item.artworkURL(400), cornerRadius: 10, seed: item.title)
                     .frame(width: 160, height: 160)
-                Text(item.title).font(.subheadline).lineLimit(1)
-                Text(item.subtitle).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                TileText(text: item.title)
+                TileText(text: item.subtitle, secondary: true)
             }
             .frame(width: 160, alignment: .leading)
         }
         .buttonStyle(PressableStyle())
     }
-}
-
-struct AppleMusicConnectCard: View {
-    var body: some View { ServiceConnectCard(service: .appleMusic) }
 }
 
 struct ConnectView: View {
@@ -330,11 +389,12 @@ struct ConnectView: View {
         VStack(spacing: 18) {
             Image(systemName: "hifispeaker.2")
                 .font(.system(size: 54))
-                .foregroundStyle(Color.appAccent)
+                .foregroundStyle(Theme.textSecondary)
+                .accessibilityHidden(true)
                 .symbolEffect(.pulse, isActive: store.connection == .searching)
             Text(store.connection == .unreachable ? "スピーカーに接続できません" : "Sonosスピーカーを探しています…")
                 .font(.title3.bold())
-            Text("iPhoneがSonosと同じWi-Fiに接続されていることを確認してください。「ローカルネットワーク」へのアクセスを許可していない場合は、設定アプリ > プライバシーとセキュリティ > ローカルネットワーク で許可してください。")
+            Text("iPhoneをSonosと同じWi-Fiに接続してください。見つからないときは、設定アプリ > プライバシーとセキュリティ > ローカルネットワーク で、Sonomiを許可してください。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

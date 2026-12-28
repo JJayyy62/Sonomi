@@ -380,9 +380,13 @@ struct ArtworkView: View {
                         .transition(.opacity)
                 } else {
                     GeneratedCover(seed: seed, symbol: placeholderSymbol, centered: circular)
+                        // 頭文字と模様は飾り。模様が枠の外まで広がるので、読み上げの範囲からも外す
+                        .accessibilityHidden(true)
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            // 切り抜いても押せる範囲は狭まらないので、見えている形にそろえる
+            .contentShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
             .overlay {
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                     .strokeBorder(Theme.hairline, lineWidth: 0.5)
@@ -532,8 +536,26 @@ struct ArtworkPalette: Equatable {
         return ArtworkPalette(colors: colors)
     }
 
-    /// 再生画面の背景にかける黒の濃さ（歌詞を表示していないとき）
-    static let dimming: Double = 0.22
+    /// 再生画面の背景にかける黒の濃さ（歌詞を表示していないとき）。
+    /// 明るいジャケットでは、控えめな文字（`Theme.playerSecondary`）とのコントラスト比が 4.5 に届くまで暗くする
+    var playerDimming: Double {
+        let background = colors.map { Self.components(of: $0) }
+        let opacity = Self.playerTextOpacity
+        var dimming = 0.22
+        while dimming < 0.6 {
+            let readable = background.allSatisfy { rgb in
+                let dimmed = rgb.map { $0 * (1 - dimming) }
+                let text = dimmed.map { opacity + $0 * (1 - opacity) }
+                return (Self.luminance(text) + 0.05) / (Self.luminance(dimmed) + 0.05) >= 4.5
+            }
+            if readable { break }
+            dimming += 0.02
+        }
+        return dimming
+    }
+
+    /// `Theme.playerSecondary` の白の濃さ
+    private static let playerTextOpacity = 0.8
 
     /// 歌詞を表示している間に背景にかける黒の濃さ。
     /// 歌詞の色（`Theme.lyricAccent` のラベンダー）は変えずに、背景の一番明るい色とのコントラスト比が 2.5 に届くまで暗くする
@@ -578,13 +600,14 @@ struct AnimatedMeshBackground: View {
     var animate: Bool
     /// 歌詞を表示している間は、歌詞が読みやすいように暗くする（`ArtworkPalette.lyricsDimming`）
     var dimmedForLyrics = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animate)) { context in
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !animate || reduceMotion)) { context in
             let t = Float(context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 10_000))
             MeshGradient(width: 3, height: 3, points: Self.points(t), colors: palette.colors)
         }
-        .overlay(Color.black.opacity(dimmedForLyrics ? palette.lyricsDimming : ArtworkPalette.dimming))
+        .overlay(Color.black.opacity(dimmedForLyrics ? palette.lyricsDimming : palette.playerDimming))
         .animation(.easeInOut(duration: 1.2), value: palette)
         .animation(.easeInOut(duration: 0.4), value: dimmedForLyrics)
     }
