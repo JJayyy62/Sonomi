@@ -117,7 +117,7 @@ struct ServiceAccount: Equatable, Sendable {
 
 /// サービスのカタログ上の曲・アルバム・プレイリスト
 struct ServiceContent: Hashable, Sendable {
-    enum Kind: String, Sendable { case track, album, playlist }
+    enum Kind: String, Codable, Sendable { case track, album, playlist }
 
     var service: StreamingService
     var kind: Kind

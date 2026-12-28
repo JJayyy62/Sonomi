@@ -14,7 +14,9 @@ struct SearchView: View {
     @Environment(SonosStore.self) private var store
     @Environment(AppleMusicService.self) private var music
     @Environment(SpotifyService.self) private var spotify
+    @Environment(AppNavigator.self) private var navigator
     @State private var query = ""
+    @State private var history = SearchHistory()
     @AppStorage("searchScope") private var scope: Scope = .appleMusic
     @State private var results = AppleMusicSearchResults()
     @State private var spotifyResults = CatalogSearchResults()
@@ -43,6 +45,8 @@ struct SearchView: View {
             case .spotify: spotifyResultList
             case .library: libraryResultList
             }
+
+            if showsHistory { historyList }
         }
         .listStyle(.plain)
         .inkBackground()
@@ -113,6 +117,77 @@ struct SearchView: View {
         }
     }
 
+    // MARK: History
+
+    /// 検索欄が空のときに出す。Spotify につないでいないときは、つなぐカードだけを出す
+    private var showsHistory: Bool {
+        query.trimmingCharacters(in: .whitespaces).isEmpty
+            && !history.items.isEmpty
+            && (scope != .spotify || spotify.isConnected)
+    }
+
+    private var historyList: some View {
+        Section {
+            ForEach(history.items) { item in
+                Group {
+                    switch item {
+                    case .song(let track): songButton(track)
+                    case .artist(let artist): artistButton(artist)
+                    case .album(let album): collectionLink(album)
+                    case .library(let item): libraryRow(item)
+                    }
+                }
+                .swipeActions {
+                    Button("削除", systemImage: "trash", role: .destructive) { history.remove(item) }
+                        .tint(.red)
+                }
+            }
+        } header: {
+            HStack {
+                Text("最近検索した項目")
+                Spacer()
+                Button("消去") { withAnimation { history.clear() } }
+                    .font(.subheadline)
+                    .foregroundStyle(Theme.accent)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("最近検索した項目をすべて消去")
+            }
+        }
+    }
+
+    private func songButton(_ track: CatalogTrack) -> some View {
+        CatalogTrackButton(track: track) { history.add(.song(track)) }
+    }
+
+    private func artistButton(_ artist: CatalogArtist) -> some View {
+        openButton(.catalogArtist(artist), remember: .artist(artist)) {
+            ArtistPhoto(artist: artist, size: 48)
+            Text(artist.name)
+        }
+    }
+
+    /// 開いたことを履歴に残すリンク。`NavigationLink` はタップを知らせてくれないので、同じ見た目のボタンにする
+    private func openButton(_ route: AppRoute, remember item: SearchHistory.Item,
+                            @ViewBuilder label: () -> some View) -> some View {
+        Button {
+            // 開く途中でもう一度押されても、2 枚積まない
+            guard navigator.paths[.search]?.isEmpty ?? true else { return }
+            history.add(item)
+            navigator.open(route)
+        } label: {
+            HStack(spacing: 12) {
+                label()
+                Spacer(minLength: 8)
+                Image(systemName: "chevron.forward")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
     static func prompt(for scope: Scope) -> String {
         switch scope {
         case .library: return "ライブラリのアーティスト、曲、アルバム"
@@ -138,7 +213,7 @@ struct SearchView: View {
     private func catalogResultList(_ found: CatalogSearchResults) -> some View {
         if !found.tracks.isEmpty {
             Section("曲") {
-                ForEach(found.tracks) { track in CatalogTrackButton(track: track) }
+                ForEach(found.tracks) { track in songButton(track) }
             }
         }
         if !found.albums.isEmpty {
@@ -154,22 +229,22 @@ struct SearchView: View {
         if !found.artists.isEmpty {
             Section("アーティスト") {
                 ForEach(found.artists) { artist in
-                        NavigationLink(value: AppRoute.catalogArtist(artist)) {
-                            HStack(spacing: 12) {
-                                ArtistPhoto(artist: artist, size: 48)
-                                Text(artist.name)
-                            }
-                        }
-                    }
+                    artistButton(artist)
                 }
             }
+        }
     }
 
+    @ViewBuilder
     private func collectionLink(_ collection: CatalogCollection) -> some View {
-        NavigationLink(value: AppRoute.collection(collection)) {
-            TrackRow(title: collection.title, subtitle: collection.subtitle, artworkURL: collection.artworkURL)
+        let row = TrackRow(title: collection.title, subtitle: collection.subtitle, artworkURL: collection.artworkURL)
+        if collection.kind == .album {
+            openButton(.collection(collection), remember: .album(collection)) { row }
+                .contextMenu { EnqueueMenu(content: collection.content) { history.add(.album(collection)) } }
+        } else {
+            NavigationLink(value: AppRoute.collection(collection)) { row }
+                .contextMenu { EnqueueMenu(content: collection.content) }
         }
-        .contextMenu { EnqueueMenu(content: collection.content) }
     }
 
     // MARK: Apple Music
@@ -196,14 +271,14 @@ struct SearchView: View {
             if !results.songs.isEmpty {
                 Section("曲") {
                     ForEach(results.songs) { song in
-                        SongRow(song: song)
+                        SongRow(song: song) { history.add(.song(CatalogTrack(song))) }
                     }
                 }
             }
             if !results.albums.isEmpty {
                 Section("アルバム") {
                     ForEach(results.albums) { album in
-                        NavigationLink(value: AppRoute.appleAlbum(album)) {
+                        openButton(.appleAlbum(album), remember: .album(CatalogCollection(album))) {
                             TrackRow(title: album.title, subtitle: album.artistName,
                                      artworkURL: album.artwork?.url(width: 120, height: 120))
                         }
@@ -223,12 +298,10 @@ struct SearchView: View {
             if !results.artists.isEmpty {
                 Section("アーティスト") {
                     ForEach(results.artists) { artist in
-                        NavigationLink(value: AppRoute.appleArtist(artist)) {
-                            HStack(spacing: 12) {
-                                ArtworkView(url: artist.artwork?.url(width: 120, height: 120), cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
-                                    .frame(width: 48, height: 48)
-                                Text(artist.name)
-                            }
+                        openButton(.appleArtist(artist), remember: .artist(CatalogArtist(artist))) {
+                            ArtworkView(url: artist.artwork?.url(width: 120, height: 120), cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
+                                .frame(width: 48, height: 48)
+                            Text(artist.name)
                         }
                     }
                 }
@@ -242,24 +315,30 @@ struct SearchView: View {
     private var libraryResultList: some View {
         ForEach(libraryResults) { section in
             Section(section.title) {
-                ForEach(section.items) { item in
-                    if item.isBrowsable {
-                        NavigationLink(value: AppRoute.browse(title: item.title, id: item.id, container: item)) {
-                            TrackRow(title: item.title, subtitle: item.artist, artworkURL: item.artworkURL(host: store.artworkHost))
-                        }
-                    } else {
-                        Button { store.play(item) } label: {
-                            TrackRow(title: item.title, subtitle: [item.artist, item.album].compactMap { $0 }.joined(separator: " · "),
-                                     artworkURL: item.artworkURL(host: store.artworkHost))
-                        }
-                        .buttonStyle(.plain)
-                        .contextMenu {
-                            Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
-                            Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
-                            AlbumMenuItem(track: CatalogTrack(item))
-                        }
-                    }
-                }
+                ForEach(section.items) { item in libraryRow(item) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func libraryRow(_ item: DIDLItem) -> some View {
+        if item.isBrowsable {
+            openButton(.browse(title: item.title, id: item.id, container: item), remember: .library(item)) {
+                TrackRow(title: item.title, subtitle: item.artist, artworkURL: item.artworkURL(host: store.artworkHost))
+            }
+        } else {
+            Button {
+                history.add(.library(item))
+                store.play(item)
+            } label: {
+                TrackRow(title: item.title, subtitle: [item.artist, item.album].compactMap { $0 }.joined(separator: " · "),
+                         artworkURL: item.artworkURL(host: store.artworkHost))
+            }
+            .buttonStyle(.plain)
+            .contextMenu {
+                Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
+                Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
+                AlbumMenuItem(track: CatalogTrack(item))
             }
         }
     }
@@ -285,9 +364,12 @@ struct SearchView: View {
 struct SongRow: View {
     @Environment(SonosStore.self) private var store
     let song: Song
+    /// タップして再生したときに呼ぶ（検索の履歴に残すため）
+    var onPlay: () -> Void = {}
 
     var body: some View {
         Button {
+            onPlay()
             store.playAppleMusic(.song(id: song.id.rawValue, title: song.title))
         } label: {
             TrackRow(title: song.title,
@@ -305,5 +387,28 @@ struct SongRow: View {
             AlbumMenuItem(track: .appleMusic(id: song.id.rawValue, title: song.title, artist: song.artistName,
                                              album: song.albumTitle, duration: song.duration))
         }
+    }
+}
+
+private extension CatalogTrack {
+    init(_ song: Song) {
+        self = .appleMusic(id: song.id.rawValue, title: song.title, artist: song.artistName,
+                           album: song.albumTitle, duration: song.duration)
+        artworkURL = song.artwork?.url(width: 120, height: 120)
+        explicit = song.contentRating == .explicit
+    }
+}
+
+private extension CatalogCollection {
+    init(_ album: Album) {
+        self.init(service: .appleMusic, kind: .album, serviceID: album.id.rawValue, title: album.title,
+                  subtitle: album.artistName, artworkURL: album.artwork?.url(width: 500, height: 500))
+    }
+}
+
+private extension CatalogArtist {
+    init(_ artist: Artist) {
+        self.init(service: .appleMusic, serviceID: artist.id.rawValue, name: artist.name,
+                  artworkURL: artist.artwork?.url(width: 500, height: 500))
     }
 }

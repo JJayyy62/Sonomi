@@ -1,7 +1,7 @@
 import Foundation
 
 /// DIDL-Lite の item / container 1件分
-struct DIDLItem: Identifiable, Hashable, Sendable {
+struct DIDLItem: Identifiable, Hashable, Codable, Sendable {
     var id: String
     var parentID = ""
     var isContainer = false

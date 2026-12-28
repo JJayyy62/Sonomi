@@ -115,9 +115,14 @@ struct CatalogTrackButton: View {
     @Environment(SonosStore.self) private var store
     let track: CatalogTrack
     var showsArtwork = true
+    /// タップして再生したときに呼ぶ（検索の履歴に残すため）
+    var onPlay: () -> Void = {}
 
     var body: some View {
-        Button { store.play(track.content) } label: {
+        Button {
+            onPlay()
+            store.play(track.content)
+        } label: {
             TrackRow(title: track.title,
                      subtitle: [track.artist, track.album].compactMap { $0?.nilIfEmpty }.joined(separator: " · "),
                      artworkURL: showsArtwork ? track.artworkURL : nil,
@@ -126,7 +131,7 @@ struct CatalogTrackButton: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            EnqueueMenu(content: track.content)
+            EnqueueMenu(content: track.content, onPlay: onPlay)
             AlbumMenuItem(track: track)
         }
     }
@@ -136,9 +141,13 @@ struct CatalogTrackButton: View {
 struct EnqueueMenu: View {
     @Environment(SonosStore.self) private var store
     let content: ServiceContent
+    var onPlay: () -> Void = {}
 
     var body: some View {
-        Button("再生", systemImage: "play.fill") { store.play(content) }
+        Button("再生", systemImage: "play.fill") {
+            onPlay()
+            store.play(content)
+        }
         Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(content, mode: .next) }
         Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(content, mode: .end) }
     }

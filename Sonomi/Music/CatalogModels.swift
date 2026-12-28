@@ -1,7 +1,7 @@
 import Foundation
 
 /// サービスをまたいで使う、棚や検索結果のアルバム／プレイリスト
-struct CatalogCollection: Identifiable, Hashable, Sendable {
+struct CatalogCollection: Identifiable, Hashable, Codable, Sendable {
     var service: StreamingService
     var kind: ServiceContent.Kind
     var serviceID: String
@@ -15,7 +15,7 @@ struct CatalogCollection: Identifiable, Hashable, Sendable {
 }
 
 /// サービスをまたいで使う曲
-struct CatalogTrack: Identifiable, Hashable, Sendable {
+struct CatalogTrack: Identifiable, Hashable, Codable, Sendable {
     var service: StreamingService
     var serviceID: String
     var title: String
@@ -48,7 +48,7 @@ extension CatalogTrack {
     }
 }
 
-struct CatalogArtist: Identifiable, Hashable, Sendable {
+struct CatalogArtist: Identifiable, Hashable, Codable, Sendable {
     var service: StreamingService
     var serviceID: String
     var name: String
