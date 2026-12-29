@@ -94,3 +94,19 @@ struct TrackListStatus: View {
         .listRowBackground(Color.clear)
     }
 }
+
+/// アルバムやプレイリストの一覧の最後に出す、曲数と合計時間。
+/// `.plain` の List の footer にすると、システムの黒い背景が敷かれてページの色が途切れるので、ふつうの行として置く
+struct TrackListSummary: View {
+    let count: Int
+    let duration: TimeInterval
+
+    var body: some View {
+        Text("\(count)曲、\(TimeFormat.display(duration))")
+            .font(.footnote)
+            .foregroundStyle(Theme.textSecondary)
+            .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}

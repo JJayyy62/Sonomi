@@ -230,12 +230,8 @@ struct CatalogCollectionView: View {
                 if phase != .loaded || tracks.isEmpty {
                     TrackListStatus(phase: phase, isEmpty: tracks.isEmpty) { attempt += 1 }
                 }
-            } footer: {
                 if !tracks.isEmpty {
-                    Text("\(tracks.count)曲、\(TimeFormat.display(tracks.compactMap(\.duration).reduce(0, +)))")
-                        .font(.footnote)
-                        .foregroundStyle(Theme.textSecondary)
-                        .listRowSeparator(.hidden)
+                    TrackListSummary(count: tracks.count, duration: tracks.compactMap(\.duration).reduce(0, +))
                 }
             }
         }
