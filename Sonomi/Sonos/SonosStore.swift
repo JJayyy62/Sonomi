@@ -403,6 +403,7 @@ final class SonosStore {
             guard group.coordinator.uuid == selectedGroup?.coordinator.uuid else { return }
             apply(position: timed.info, measuredAt: timed.measuredAt, uncertainty: timed.uncertainty,
                   precise: precise, state: state, group: group)
+            if spotifyConnect != nil, let mode = precise?.status.playMode { apply(liveMode: mode) }
             failureCount = 0
             if connection != .connected { connection = .connected }
         } catch {
@@ -414,11 +415,17 @@ final class SonosStore {
         }
     }
 
+    /// WebSocket で届いた再生モード。操作した直後は、古い値で戻さない
+    private func apply(liveMode mode: PlayMode) {
+        if Date() >= modeLockUntil, mode != playMode { playMode = mode }
+    }
+
     private func pollSlow(client: SOAPClient, group: SonosGroup) async {
         // 問い合わせどうしは関係しないので同時に送り（1 つずつ待つと、その分だけ再生位置の反映が遅れる）、
         // 結果は 1 つずつ順に反映する
         let current = track
-        let checksMode = Date() >= modeLockUntil
+        // Spotify Connect のシャッフル・リピートは、WebSocket で届く値を使う
+        let checksMode = Date() >= modeLockUntil && !(spotifyConnect != nil && live.isConnected)
         // WebSocket につながっていれば、音量の変化は通知で届く
         let checksVolume = Date() >= volumeLockUntil && !live.isConnected
         async let mediaRequest = try? client.mediaInfo()
@@ -898,6 +905,10 @@ final class SonosStore {
         liveItemID = nil
         liveMetadata = nil
         pendingTrack = nil
+        queueLane = QueueLane()
+        shuffleTarget = nil
+        shuffleOriginal = selectedGroup.flatMap { savedShuffleOriginal($0.coordinator.uuid) }
+        spotifyConnect = nil
         lyrics.clear()
     }
 
@@ -1008,23 +1019,47 @@ final class SonosStore {
 
     // MARK: - Shuffle
 
-    /// シャッフル中か。Sonos アプリなどで Sonos のシャッフルモードにされているときもオンと表示する
-    var isShuffleOn: Bool { playMode.shuffle || shuffleOriginal != nil }
+    /// シャッフル中か。Sonos アプリなどで Sonos のシャッフルモードにされているときもオンと表示する。
+    /// Spotify Connect では Sonos のキューを使わないので、Spotify のシャッフルだけを見る
+    var isShuffleOn: Bool {
+        if spotifyConnect != nil { return playMode.shuffle }
+        return shuffleTarget ?? (playMode.shuffle || shuffleOriginal != nil)
+    }
 
     /// Sonomi でシャッフルする前のキューの曲順（曲の URI）。シャッフルを解除するときに元の順へ戻すのに使う
     private(set) var shuffleOriginal: [String]?
-    @ObservationIgnored private var shuffleOriginalKey: String?
-    @ObservationIgnored private var reorderingQueue = false
+    /// 切り替えている途中の、切り替えた後の状態（並べ替えが終わるのを待たずに、ボタンに出す）
+    private var shuffleTarget: Bool?
+    /// 選んでいるルームのキューの順番待ち
+    @ObservationIgnored private var queueLane = QueueLane()
 
-    private var shuffleStorageKey: String? {
-        selectedGroup.map { "queueShuffleOriginal.\($0.coordinator.uuid)" }
+    private static func shuffleStorageKey(_ coordinatorID: String) -> String { "queueShuffleOriginal.\(coordinatorID)" }
+
+    private func savedShuffleOriginal(_ coordinatorID: String) -> [String]? {
+        UserDefaults.standard.stringArray(forKey: Self.shuffleStorageKey(coordinatorID))
     }
 
-    private func saveShuffleOriginal(_ value: [String]?) {
-        shuffleOriginal = value
-        guard let key = shuffleStorageKey else { return }
-        shuffleOriginalKey = key
+    /// 操作している間にルームを切り替えても、ほかのルームの記録を書き換えないよう、どのルームのものかを渡す
+    private func saveShuffleOriginal(_ value: [String]?, for coordinatorID: String) {
+        let key = Self.shuffleStorageKey(coordinatorID)
         if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+        if selectedGroup?.coordinator.uuid == coordinatorID, shuffleOriginal != value { shuffleOriginal = value }
+    }
+
+    /// キューを書き換える操作を、前の操作が終わってから行う。
+    /// - Parameter stopsReorder: 進んでいる並べ替えがもう要らない操作なら true（終わりを待たずにやめさせる）
+    private func runOnQueue(stopsReorder: Bool = false,
+                            _ operation: @escaping @MainActor (SOAPClient, QueueLane, Int) async throws -> Void) {
+        let lane = queueLane
+        let previous = lane.task
+        if stopsReorder { lane.generation += 1 }
+        let generation = lane.generation
+        let task = run { client in
+            await previous?.value
+            defer { if lane === self.queueLane, lane.generation == generation { self.shuffleTarget = nil } }
+            try await operation(client, lane, generation)
+        }
+        if let task { lane.task = task } else { shuffleTarget = nil }
     }
 
     /// シャッフルのオン・オフ。
@@ -1032,91 +1067,88 @@ final class SonosStore {
     /// Apple Music と同じように、オンにすると**キューの曲順そのもの**を並べ替える（いまの曲より後の曲だけ）。
     /// Sonos のシャッフルモードは再生順を Sonos の中で決めるだけで、キューの一覧は元の順のまま返ってくるため、
     /// 次に何が流れるかを表示できない。そこで Sonos のモードはシャッフルなしのまま、キューを並べ替える。
-    /// オフにすると、いまの曲より後の曲を元の順に戻す
+    /// オフにすると、元の順でいまの曲の後に続く曲から並べ直す（`QueueShuffle.unshuffled`）
     func toggleShuffle() {
-        guard !reorderingQueue else { return }
-        if playMode.shuffle {
-            // Sonos アプリなどでかけられた Sonos のシャッフルモードを解除する
+        let turnsOn = !isShuffleOn
+        if spotifyConnect != nil {
+            // Spotify Connect では Sonos のキューが使われないので、Spotify のシャッフルを切り替える
             var mode = playMode
-            mode.shuffle = false
+            mode.shuffle = turnsOn
             setPlayMode(mode)
-        } else if shuffleOriginal != nil {
-            unshuffleQueue()
-        } else {
-            shuffleQueue(keeping: isPlayingQueue ? min(currentTrackNumber, queue.count) : 0,
-                         original: queue.map { $0.resURI ?? "" })
+            return
         }
-    }
-
-    /// 先頭から `keeping` 曲はそのままにして、それより後ろの曲をランダムに並べ替える
-    private func shuffleQueue(keeping keep: Int, original: [String]) {
-        saveShuffleOriginal(original)
-        guard queue.count - keep > 1 else { return }
-        let order = Array(0..<keep) + Array(keep..<queue.count).shuffled()
-        applyQueueOrder(order)
-    }
-
-    /// いまの曲より後ろの曲を、シャッフル前の順に戻す
-    private func unshuffleQueue() {
-        guard let original = shuffleOriginal else { return }
-        saveShuffleOriginal(nil)
-        let keep = isPlayingQueue ? min(currentTrackNumber, queue.count) : 0
-        // 各曲のシャッフル前の位置（同じ曲が複数あっても、前から順に対応させる）
-        var positions: [String: [Int]] = [:]
-        for (index, uri) in original.enumerated() { positions[uri, default: []].append(index) }
-        let rank = queue.map { item -> Int in
-            let uri = item.resURI ?? ""
-            guard var list = positions[uri], !list.isEmpty else { return Int.max }
-            let first = list.removeFirst()
-            positions[uri] = list
-            return first
+        guard let group = selectedGroup else {
+            show(SonosError.noGroup)
+            return
         }
-        let tail = Array(keep..<queue.count).sorted { (rank[$0], $0) < (rank[$1], $1) }
-        applyQueueOrder(Array(0..<keep) + tail)
-    }
-
-    /// キューを `order`（いまのキューの位置の並び）の順に並べ替える。
-    /// Sonos には 1 曲ずつ動かす命令しかないので、前から順に、来るべき曲をその位置へ動かす。
-    /// 動かすのは並べ替える範囲の曲だけなので、再生中の曲の位置は変わらない
-    private func applyQueueOrder(_ order: [Int]) {
-        let snapshot = queue
-        guard order.count == snapshot.count, order != Array(snapshot.indices) else { return }
-        queue = order.map { snapshot[$0] }
-        reorderingQueue = true
-        run { client in
-            defer { self.reorderingQueue = false }
-            var current = Array(snapshot.indices)
-            for (target, wanted) in order.enumerated() {
-                guard let from = current.firstIndex(of: wanted), from != target else { continue }
-                try await client.reorderQueue(start: from + 1, count: 1, insertBefore: target + 1)
-                current.remove(at: from)
-                current.insert(wanted, at: target)
+        let room = group.coordinator.uuid
+        shuffleTarget = turnsOn
+        runOnQueue(stopsReorder: true) { client, lane, generation in
+            // Sonos アプリなどでかけられた Sonos のシャッフルモードを解除する
+            try await self.turnOffSonosShuffle(client)
+            // 手元の一覧はほかのアプリの操作で古くなっていることがあるので、読み直してから並べ替える
+            let items = try await self.fetchQueue(client)
+            if lane === self.queueLane { self.apply(queue: items) }
+            guard !items.isEmpty else {
+                self.saveShuffleOriginal(nil, for: room)
+                if turnsOn { self.show(message: "キューに曲がありません") }
+                return
             }
-            self.reorderingQueue = false
-            await self.refreshQueue()
+            let usesQueue = try await client.mediaInfo().currentURI.hasPrefix("x-rincon-queue:")
+            let keep = usesQueue ? min(try await client.positionInfo().trackNumber, items.count) : 0
+            let uris = items.map { $0.resURI ?? "" }
+            let original = self.savedShuffleOriginal(room)
+            if turnsOn {
+                // 解除の途中でまたオンにしたときは、途中の順ではなく、残っている元の順を使い続ける
+                self.saveShuffleOriginal(original ?? uris, for: room)
+                try await self.reorder(items, to: QueueShuffle.shuffled(count: items.count, keeping: keep), group: group,
+                                       client: client, lane: lane, generation: generation)
+            } else if let original {
+                let order = QueueShuffle.unshuffled(uris, original: original, keeping: keep)
+                // 途中でやめたとき・失敗したときは記録を残し、もう一度戻せるようにする
+                if try await self.reorder(items, to: order, group: group, client: client, lane: lane, generation: generation) {
+                    self.saveShuffleOriginal(nil, for: room)
+                }
+            }
         }
     }
 
-    /// キューの中身が変わったら、シャッフル前の曲順の記録を合わせる。
-    /// 曲が追加されただけなら記録にも足し、別のキューに置き換わっていたら記録を消す（シャッフルはオフになる）
-    private func reconcileShuffle(with items: [DIDLItem]) {
-        let key = shuffleStorageKey
-        if shuffleOriginalKey != key {
-            shuffleOriginalKey = key
-            shuffleOriginal = key.flatMap { UserDefaults.standard.stringArray(forKey: $0) }
+    private func turnOffSonosShuffle(_ client: SOAPClient) async throws {
+        guard playMode.shuffle else { return }
+        var mode = playMode
+        mode.shuffle = false
+        modeLockUntil = Date().addingTimeInterval(2)
+        try await client.setPlayMode(mode.sonosValue)
+        playMode = mode
+    }
+
+    /// キューを `order`（`items` の位置の並び）の順に並べ替える。画面には、並べ替えた後の順をすぐ出す。
+    /// 最後まで並べ替えたら true、別の操作のために途中でやめたら false
+    @discardableResult
+    private func reorder(_ items: [DIDLItem], to order: [Int], group: SonosGroup, client: SOAPClient,
+                         lane: QueueLane, generation: Int) async throws -> Bool {
+        guard lane.generation == generation else { return false }
+        let reorder = QueueReorder(order: order)
+        lane.reorder = reorder
+        lane.revision += 1
+        if lane === queueLane {
+            queue = order.map { items[$0] }
+            prepareNeighbors()
         }
-        guard let original = shuffleOriginal else { return }
-        var remaining: [String: Int] = [:]
-        for uri in original { remaining[uri, default: 0] += 1 }
-        var added: [String] = []
-        for item in items {
-            let uri = item.resURI ?? ""
-            if let count = remaining[uri], count > 0 { remaining[uri] = count - 1 } else { added.append(uri) }
-        }
-        if remaining.values.contains(where: { $0 > 0 }) || items.isEmpty {
-            saveShuffleOriginal(nil)
-        } else if !added.isEmpty {
-            saveShuffleOriginal(original + added)
+        do {
+            let finished = try await reorder.run(isCancelled: { lane.generation != generation }, move: { from, to in
+                try await client.reorderQueue(start: from + 1, count: 1, insertBefore: to + 1)
+            }, play: { index in
+                try await self.playFromQueue(index, group: group, client: client)
+            })
+            lane.reorder = nil
+            if finished, lane === queueLane { await refreshQueue() }
+            return finished
+        } catch {
+            // 途中まで動いているので、画面を本当の順に合わせる
+            lane.reorder = nil
+            if lane === queueLane { await refreshQueue() }
+            throw error
         }
     }
 
@@ -1133,7 +1165,10 @@ final class SonosStore {
     private func setPlayMode(_ mode: PlayMode) {
         playMode = mode
         modeLockUntil = Date().addingTimeInterval(2)
-        run { try await $0.setPlayMode(mode.sonosValue) }
+        let usesLive = spotifyConnect != nil && live.isConnected
+        run { client in
+            if usesLive { try await self.live.setPlayMode(mode) } else { try await client.setPlayMode(mode.sonosValue) }
+        }
     }
 
     // MARK: - Volume
@@ -1212,38 +1247,56 @@ final class SonosStore {
     // MARK: - Queue
 
     func refreshQueue() async {
-        guard let client = coordinatorClient, !reorderingQueue else { return }
+        let lane = queueLane
+        guard let client = coordinatorClient, lane.reorder == nil else { return }
+        let revision = lane.revision
+        // 読めなかったときは、途中までの一覧で置き換えない（シャッフル前の曲順の記録まで消えてしまう）
+        guard let items = try? await fetchQueue(client),
+              lane === queueLane, lane.reorder == nil, lane.revision == revision else { return }
+        apply(queue: items)
+    }
+
+    private func fetchQueue(_ client: SOAPClient) async throws -> [DIDLItem] {
         var items: [DIDLItem] = []
-        var start = 0
-        while start < 1000 {
-            guard let result = try? await client.browse("Q:0", start: start, count: 100) else { break }
+        while items.count < 1000 {
+            let result = try await client.browse("Q:0", start: items.count, count: 100)
             items += result.items
-            start += result.items.count
-            if result.items.isEmpty || start >= result.total { break }
+            if result.items.isEmpty || items.count >= result.total { break }
         }
-        guard !reorderingQueue else { return }
+        return items
+    }
+
+    /// 読み込んだキューを画面に出し、シャッフル前の曲順の記録を合わせる
+    private func apply(queue items: [DIDLItem]) {
         if items != queue {
             queue = items
             prepareNeighbors()
         }
-        reconcileShuffle(with: items)
+        guard let room = selectedGroup?.coordinator.uuid, let original = shuffleOriginal else { return }
+        let reconciled = QueueShuffle.reconciled(original: original, with: items.map { $0.resURI ?? "" })
+        if reconciled != original { saveShuffleOriginal(reconciled, for: room) }
     }
 
     func playQueueItem(at index: Int) {
         guard let group = selectedGroup else { return }
-        let needsQueue = !isPlayingQueue
-        let queueURI = "x-rincon-queue:\(group.coordinator.uuid)#0"
-        run { client in
-            if needsQueue { try await client.setAVTransportURI(queueURI, metadata: "") }
-            try await client.seek(trackNumber: index + 1)
-            try await client.play()
+        // 並べ替えの途中では画面と Sonos の順が違うので、並べ替えている側に曲を渡して再生してもらう
+        if let reorder = queueLane.reorder, reorder.jump(to: index) { return }
+        run { try await self.playFromQueue(index, group: group, client: $0) }
+    }
+
+    /// Sonos のキューの `index` 番目（0 から）の曲を再生する
+    private func playFromQueue(_ index: Int, group: SonosGroup, client: SOAPClient) async throws {
+        if !isPlayingQueue {
+            try await client.setAVTransportURI("x-rincon-queue:\(group.coordinator.uuid)#0", metadata: "")
         }
+        try await client.seek(trackNumber: index + 1)
+        try await client.play()
     }
 
     func removeQueueItems(at offsets: IndexSet) {
         let positions = offsets.sorted(by: >).map { $0 + 1 }
         queue.remove(atOffsets: offsets)
-        run { client in
+        runOnQueue { client, _, _ in
             for position in positions { try await client.removeTrackFromQueue(position: position) }
             await self.refreshQueue()
         }
@@ -1252,7 +1305,7 @@ final class SonosStore {
     func moveQueueItem(from source: IndexSet, to destination: Int) {
         guard source.count == 1, let from = source.first else { return }
         queue.move(fromOffsets: source, toOffset: destination)
-        run { client in
+        runOnQueue { client, _, _ in
             try await client.reorderQueue(start: from + 1, count: 1, insertBefore: destination + 1)
             await self.refreshQueue()
         }
@@ -1264,7 +1317,7 @@ final class SonosStore {
     func saveQueue(title: String) {
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { return }
-        run { client in
+        runOnQueue { client, _, _ in
             try await client.saveQueue(title: title)
             self.sonosPlaylistsRevision += 1
             self.show(message: "「\(title)」を保存しました")
@@ -1272,8 +1325,13 @@ final class SonosStore {
     }
 
     func clearQueue() {
+        guard let room = selectedGroup?.coordinator.uuid else { return }
         queue = []
-        run { try await $0.removeAllTracksFromQueue() }
+        shuffleTarget = nil
+        runOnQueue(stopsReorder: true) { client, _, _ in
+            try await client.removeAllTracksFromQueue()
+            self.saveShuffleOriginal(nil, for: room)
+        }
     }
 
     // MARK: - Playing content
@@ -1293,9 +1351,13 @@ final class SonosStore {
             show(SonosError.noGroup)
             return
         }
-        let queueURI = "x-rincon-queue:\(group.coordinator.uuid)#0"
-        run { client in
+        let room = group.coordinator.uuid
+        let queueURI = "x-rincon-queue:\(room)#0"
+        shuffleTarget = shuffle
+        runOnQueue(stopsReorder: true) { client, lane, generation in
             try await client.removeAllTracksFromQueue()
+            // 新しいキューなので、前のシャッフルの記録は使わない
+            self.saveShuffleOriginal(nil, for: room)
             var lastError: Error?
             var added = false
             for candidate in candidates {
@@ -1309,26 +1371,21 @@ final class SonosStore {
             }
             if !added, let lastError { throw lastError }
             try await client.setAVTransportURI(queueURI, metadata: "")
-            // 新しいキューなので、前のシャッフルの記録は使わない
-            self.saveShuffleOriginal(nil)
-            if shuffle != nil, self.playMode.shuffle {
-                // シャッフルは Sonos のモードではなくキューの並べ替えで行う（toggleShuffle を参照）
-                var mode = self.playMode
-                mode.shuffle = false
-                try await client.setPlayMode(mode.sonosValue)
-                self.playMode = mode
-            }
+            // シャッフルは Sonos のモードではなくキューの並べ替えで行う（toggleShuffle を参照）
+            if shuffle != nil { try await self.turnOffSonosShuffle(client) }
             if shuffle == true {
                 // ランダムに選んだ 1 曲を先頭に動かしてすぐ再生し、残りの曲はそのあとで並べ替える
-                await self.refreshQueue()
-                let original = self.queue.map { $0.resURI ?? "" }
-                if self.queue.count > 1 {
-                    let first = Int.random(in: 0..<self.queue.count)
-                    if first > 0 { try await client.reorderQueue(start: first + 1, count: 1, insertBefore: 1) }
-                }
-                try await client.play()
-                await self.refreshQueue()
-                self.shuffleQueue(keeping: 1, original: original)
+                var items = try await self.fetchQueue(client)
+                let original = items.map { $0.resURI ?? "" }
+                let first = items.indices.randomElement() ?? 0
+                try await QueueShuffle.start(first: first, move: { from, to in
+                    try await client.reorderQueue(start: from + 1, count: 1, insertBefore: to + 1)
+                }, seek: { try await client.seek(trackNumber: $0 + 1) }, play: { try await client.play() })
+                guard !items.isEmpty else { return }
+                items.insert(items.remove(at: first), at: 0)
+                self.saveShuffleOriginal(original, for: room)
+                try await self.reorder(items, to: QueueShuffle.shuffled(count: items.count, keeping: 1), group: group,
+                                       client: client, lane: lane, generation: generation)
                 return
             }
             if startTrack > 1 { try await client.seek(trackNumber: startTrack) }
@@ -1338,8 +1395,8 @@ final class SonosStore {
     }
 
     func enqueue(candidates: [(uri: String, metadata: String)], mode: EnqueueMode) {
-        let nextPosition = isPlayingQueue && currentTrackNumber > 0 ? currentTrackNumber + 1 : 0
-        run { client in
+        runOnQueue { client, _, _ in
+            let nextPosition = self.isPlayingQueue && self.currentTrackNumber > 0 ? self.currentTrackNumber + 1 : 0
             try await self.addToQueue(candidates, mode: mode) { uri, metadata in
                 try await client.addURIToQueue(uri, metadata: metadata,
                                                position: mode == .next ? nextPosition : 0, asNext: mode == .next)
@@ -1380,13 +1437,17 @@ final class SonosStore {
     func playFavorite(_ favorite: DIDLItem) {
         if live.isConnected, favorite.id.hasPrefix("FV:2/") {
             let favoriteID = String(favorite.id.dropFirst("FV:2/".count))
+            let room = selectedGroup?.coordinator.uuid
+            let replacesQueue = !(favorite.resURI.map(Self.isStreamURI) ?? false)
+            let lane = queueLane
+            if replacesQueue { lane.generation += 1 }
             Task {
                 do {
+                    // 並べ替えが止まるのを待ってから、キューを置き換える
+                    if replacesQueue, lane.reorder != nil { await lane.task?.value }
                     try await self.live.loadFavorite(favoriteID)
-                    if !(favorite.resURI.map(Self.isStreamURI) ?? false) {
-                        // 新しいキューなので、前のシャッフルの記録は使わない
-                        self.saveShuffleOriginal(nil)
-                    }
+                    // 新しいキューなので、前のシャッフルの記録は使わない
+                    if replacesQueue, let room { self.saveShuffleOriginal(nil, for: room) }
                     await self.pollImmediately()
                     await self.refreshQueue()
                 } catch {
@@ -1446,7 +1507,7 @@ final class SonosStore {
     /// Apple Music / Spotify の曲・アルバム・プレイリストを、Sonosに登録済みのアカウントで再生する
     func play(_ content: ServiceContent, startIndex: Int = 0, shuffle: Bool? = nil) {
         if let objectID = content.service.adapter.localAPIObjectID(of: content) {
-            playThroughLocalAPI(content, objectID: objectID)
+            playThroughLocalAPI(content, objectID: objectID, shuffle: shuffle)
             return
         }
         let candidates = SonosServiceURI.candidates(for: content, account: account(for: content.service))
@@ -1455,7 +1516,7 @@ final class SonosStore {
 
     /// キューに追加できないサービス（Spotify）を、純正 Sonos アプリと同じローカル API で再生する。
     /// 再生は Spotify Connect で行われ、キューは置き換わる
-    private func playThroughLocalAPI(_ content: ServiceContent, objectID: String) {
+    private func playThroughLocalAPI(_ content: ServiceContent, objectID: String, shuffle: Bool?) {
         guard let group = selectedGroup else {
             show(SonosError.noGroup)
             return
@@ -1473,6 +1534,10 @@ final class SonosStore {
                 try await SonosLocalAPI.shared.loadContent(host: group.coordinator.host, type: type,
                                                            serviceID: service.sonosServiceID,
                                                            objectID: objectID, accountSerial: serial)
+                // 次の曲は Spotify が決めるので、キューの並べ替えではなく Spotify のシャッフルを使う
+                if content.kind != .track, let shuffle, shuffle || self.playMode.shuffle {
+                    try await SonosLocalAPI.shared.setShuffle(shuffle, host: group.coordinator.host)
+                }
             } catch {
                 self.show(error)
             }
@@ -1613,6 +1678,7 @@ final class SonosStore {
             liveItemID = status.itemID
             let previousState = transportState
             if Date() >= stateLockUntil, status.state != transportState { transportState = status.state }
+            if let mode = status.playMode { apply(liveMode: mode) }
             // 曲が変わった・再生や一時停止をしたときに届く。その瞬間の位置をミリ秒単位で合わせる
             if Date() >= seekLockUntil, let millis = status.positionMillis {
                 reanchor(reported: Double(millis) / 1000, resolution: 0.001, measuredAt: receivedAt,

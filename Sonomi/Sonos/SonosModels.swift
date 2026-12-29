@@ -55,6 +55,16 @@ struct PlayMode: Equatable, Sendable {
         }
     }
 
+    /// ローカル API の playModes（{"shuffle": …, "repeat": …, "repeatOne": …}）
+    init(local modes: [String: Any]) {
+        let repeats: RepeatMode = modes["repeatOne"] as? Bool == true ? .one : modes["repeat"] as? Bool == true ? .all : .off
+        self.init(shuffle: modes["shuffle"] as? Bool == true, repeatMode: repeats)
+    }
+
+    var localValue: [String: Bool] {
+        ["shuffle": shuffle, "repeat": repeatMode == .all, "repeatOne": repeatMode == .one]
+    }
+
     var sonosValue: String {
         switch (shuffle, repeatMode) {
         case (false, .off): return "NORMAL"

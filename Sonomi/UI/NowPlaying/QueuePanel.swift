@@ -74,7 +74,8 @@ struct QueuePanel: View {
             } else {
                 ScrollViewReader { proxy in
                     List {
-                        ForEach(Array(store.queue.enumerated()), id: \.element.id) { index, item in
+                        ForEach(QueueEntry.entries(store.queue)) { entry in
+                            let index = entry.index, item = entry.item
                             QueueRow(item: item,
                                      host: store.artworkHost,
                                      isCurrent: store.isPlayingQueue && index + 1 == store.currentTrackNumber,
@@ -133,7 +134,25 @@ struct QueuePanel: View {
     private func scrollToCurrent(_ proxy: ScrollViewProxy) {
         let index = store.currentTrackNumber - 1
         guard store.isPlayingQueue, store.queue.indices.contains(index) else { return }
-        proxy.scrollTo(store.queue[index].id, anchor: .top)
+        proxy.scrollTo(QueueEntry.entries(store.queue)[index].id, anchor: .top)
+    }
+}
+
+/// キューの 1 行。Sonos の曲の ID（"Q:0/3"）は何番目かを表すだけで、並べ替えると別の曲の ID になる。
+/// それを行の目印にすると、前の曲の日本語表記やジャケットが別の曲の行に残るので、曲の URI を目印にする
+struct QueueEntry: Identifiable {
+    let id: String
+    let index: Int
+    let item: DIDLItem
+
+    static func entries(_ queue: [DIDLItem]) -> [QueueEntry] {
+        var seen: [String: Int] = [:]
+        return queue.enumerated().map { index, item in
+            let uri = item.resURI ?? item.title
+            let copy = seen[uri, default: 0]
+            seen[uri] = copy + 1
+            return QueueEntry(id: "\(uri)#\(copy)", index: index, item: item)
+        }
     }
 }
 
@@ -255,7 +274,7 @@ private struct QueueRow: View {
         .foregroundStyle(.white)
         .opacity(isPast ? 0.65 : 1)
         .contentShape(Rectangle())
-        .task(id: item.id) { await lookUpCatalog() }
+        .task(id: item.resURI) { await lookUpCatalog() }
     }
 
     /// Apple のカタログで曲を照合して、日本語表記・アートワーク・Explicit かどうかを得る（再生画面と同じ照合）

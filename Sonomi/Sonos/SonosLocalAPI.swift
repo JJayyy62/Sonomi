@@ -103,10 +103,12 @@ actor SonosLocalAPI {
     enum LoadError: LocalizedError {
         case noGroup
         case rejected(Int, String?)
+        case shuffleRejected
 
         var errorDescription: String? {
             switch self {
             case .noGroup: return "スピーカーのグループを確認できませんでした"
+            case .shuffleRejected: return "シャッフルを切り替えられませんでした"
             case .rejected(_, let reason):
                 return "Sonosが再生を受け付けませんでした" + (reason.map { "（\($0)）" } ?? "")
             }
@@ -132,6 +134,23 @@ actor SonosLocalAPI {
         }
         let reason = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any])?["errorCode"] as? String
         throw LoadError.rejected(status, reason)
+    }
+
+    /// 再生し始めた Spotify のアルバム・プレイリストのシャッフルを切り替える。
+    /// `loadContent` は必ず 1 曲目から始まるので、オンにしたら次の曲（ランダムに選ばれる）へ移る
+    func setShuffle(_ on: Bool, host: String) async throws {
+        guard let groupID = await groupID(host: host) else { throw LoadError.noGroup }
+        var status = 0
+        // 再生し始めた直後は、まだ受け付けないことがある
+        for attempt in 0..<5 {
+            if attempt > 0 { try await Task.sleep(for: .milliseconds(400)) }
+            (status, _) = await post(host: host, path: "groups/\(groupID)/playback/playMode", body: ["playModes": ["shuffle": on]])
+            if status == 200 { break }
+        }
+        guard status == 200 else { throw LoadError.shuffleRejected }
+        guard on else { return }
+        (status, _) = await post(host: host, path: "groups/\(groupID)/playback/skipToNextTrack", body: [:])
+        if status != 200 { throw LoadError.shuffleRejected }
     }
 
     private func post(host: String, path: String, body: [String: Any]) async -> (Int, Data?) {

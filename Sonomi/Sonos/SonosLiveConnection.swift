@@ -16,6 +16,7 @@ final class SonosLiveConnection {
         var state: TransportState
         var positionMillis: Int?
         var itemID: String?
+        var playMode: PlayMode?
     }
 
     struct Track: Equatable, Sendable {
@@ -184,6 +185,13 @@ final class SonosLiveConnection {
                            body: ["favoriteId": favoriteID, "playOnCompletion": true, "action": "REPLACE"])
     }
 
+    /// シャッフルとリピートを変える（Spotify Connect では UPnP のキューではなく、こちらで Spotify に伝える）
+    func setPlayMode(_ mode: PlayMode) async throws {
+        guard isConnected, let groupID else { throw LiveError.notConnected }
+        _ = try await send(namespace: "playback", command: "setPlayModes", target: ("groupId", groupID),
+                           body: ["playModes": mode.localValue])
+    }
+
     @discardableResult
     private func send(namespace: String, command: String, target: (key: String, value: String),
                       body: [String: Any] = [:]) async throws -> ([String: Any], [String: Any]) {
@@ -290,7 +298,8 @@ final class SonosLiveConnection {
     private static func parsePlayback(_ body: [String: Any]) -> PlaybackStatus? {
         guard let state = transportState(body["playbackState"] as? String) else { return nil }
         return PlaybackStatus(state: state, positionMillis: (body["positionMillis"] as? NSNumber)?.intValue,
-                              itemID: body["itemId"] as? String)
+                              itemID: body["itemId"] as? String,
+                              playMode: (body["playModes"] as? [String: Any]).map(PlayMode.init(local:)))
     }
 
     nonisolated static func parseTrack(_ item: Any?) -> Track? {
