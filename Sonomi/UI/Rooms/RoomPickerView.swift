@@ -9,6 +9,7 @@ struct RoomPickerView: View {
     var body: some View {
         NavigationStack {
             List {
+                if store.isUnreachable { UnreachableSection() }
                 if let group = store.selectedGroup {
                     Section {
                         VStack(alignment: .leading, spacing: 10) {
@@ -95,6 +96,36 @@ struct RoomPickerView: View {
             }
         }
         .sonosToast()
+    }
+}
+
+/// スピーカーが応答しなくなったときの案内と、つなぎ直すボタン
+private struct UnreachableSection: View {
+    @Environment(SonosStore.self) private var store
+    @State private var reconnecting = false
+
+    var body: some View {
+        Section {
+            Label("スピーカーが応答しません", systemImage: "exclamationmark.triangle")
+            Button {
+                reconnecting = true
+                Task {
+                    await store.reconnect()
+                    reconnecting = false
+                }
+            } label: {
+                HStack {
+                    Text(reconnecting ? "つないでいます…" : "もう一度つなぐ")
+                    if reconnecting {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            }
+            .disabled(reconnecting)
+        } footer: {
+            Text("\(UIDevice.current.model)がSonosと同じWi-Fiにあるか、スピーカーの電源が入っているかを確かめてください。")
+        }
     }
 }
 

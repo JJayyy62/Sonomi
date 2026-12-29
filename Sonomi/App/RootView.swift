@@ -197,7 +197,7 @@ struct MiniPlayer: View {
                 MarqueeText(store.displayTitle ?? "再生停止中", leadingBleed: 8, trailingBleed: 12)
                     .font(.footnote.weight(.semibold))
                 HStack(spacing: 5) {
-                    if let service = store.currentService {
+                    if let service = store.currentService, !store.isUnreachable {
                         Circle().fill(service.tint).frame(width: 5, height: 5)
                     }
                     MarqueeText(subtitle, leadingBleed: 4, trailingBleed: 12)
@@ -274,6 +274,7 @@ struct MiniPlayer: View {
     private var artworkSize: CGFloat { placement == .inline ? 28 : 34 }
 
     private var subtitle: String {
+        if store.isUnreachable { return "スピーカーが応答しません" }
         let room = store.selectedGroup?.name ?? "スピーカー未接続"
         guard let artist = store.displayArtist, !artist.isEmpty else { return room }
         return artist

@@ -310,6 +310,17 @@ final class SonosStore {
         if selectedGroup == nil { await refreshTopology() }
     }
 
+    /// ルームは分かっているのに、スピーカーが応答しなくなった
+    var isUnreachable: Bool { connection == .unreachable && !groups.isEmpty }
+
+    /// スピーカーを探し直し、つながったら今の状態を読み直す
+    func reconnect() async {
+        discovery.stop()
+        discovery.start()
+        await refreshTopology()
+        await refreshNow()
+    }
+
     func rediscover() {
         discovery.stop()
         discovery.start()

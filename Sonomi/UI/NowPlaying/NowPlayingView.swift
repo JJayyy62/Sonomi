@@ -435,8 +435,9 @@ struct PlayerBottomBar: View {
     private var roomButton: some View {
             Button { showRooms = true } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: (store.selectedGroup?.members.count ?? 1) > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
-                    Text(store.selectedGroup?.name ?? "スピーカー")
+                    Image(systemName: store.isUnreachable ? "exclamationmark.triangle.fill"
+                          : (store.selectedGroup?.members.count ?? 1) > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
+                    Text(store.isUnreachable ? "応答しません" : store.selectedGroup?.name ?? "スピーカー")
                         .font(.footnote.weight(.semibold))
                         .lineLimit(1)
                 }
@@ -447,6 +448,7 @@ struct PlayerBottomBar: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("スピーカー: \(store.selectedGroup?.name ?? "未接続")")
+            .accessibilityValue(store.isUnreachable ? "応答しません" : "")
             .accessibilityHint("スピーカーとグループを選びます")
             .popoverOrSheet(isPresented: $showRooms, detents: [.medium, .large]) { RoomPickerView() }
     }
