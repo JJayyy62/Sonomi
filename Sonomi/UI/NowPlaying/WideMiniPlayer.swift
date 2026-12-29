@@ -92,6 +92,8 @@ struct WideMiniPlayer: View {
                 .contentTransition(.symbolEffect(.replace))
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect()
         }
         .accessibilityLabel(title)
     }

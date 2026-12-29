@@ -445,6 +445,8 @@ struct PlayerBottomBar: View {
                 .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
+                .contentShape(.hoverEffect, Capsule())
+                .hoverEffect()
             }
             .buttonStyle(.plain)
             .accessibilityLabel("スピーカー: \(store.selectedGroup?.name ?? "未接続")")
@@ -626,6 +628,8 @@ struct PlayModeButton: View {
                 .shadow(color: Theme.accent.opacity(isOn ? 0.55 : 0), radius: 9)
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect()
         }
         .buttonStyle(.plain)
         .accessibilityLabel(mode == .shuffle ? "シャッフル" : "リピート")

@@ -69,6 +69,9 @@ struct CapsuleSlider: View {
 struct PressableStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
+            .contentShape(.hoverEffect, RoundedRectangle(cornerRadius: 12, style: .continuous))
+            // iPad でトラックパッドやマウスのポインタを重ねたときの反応
+            .hoverEffect()
             .scaleEffect(configuration.isPressed ? 0.96 : 1)
             .opacity(configuration.isPressed ? 0.85 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
@@ -100,6 +103,8 @@ struct TransportButtonStyle: ButtonStyle {
             .scaleEffect(configuration.isPressed ? 0.86 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.6), value: configuration.isPressed)
             .contentShape(Circle())
+            .contentShape(.hoverEffect, Circle())
+            .hoverEffect()
     }
 }
 
@@ -138,6 +143,8 @@ struct PanelToggleButton: View {
                 }
                 .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
+                .contentShape(.hoverEffect, Circle())
+                .hoverEffect()
         }
         .buttonStyle(.plain)
         .padding(.horizontal, -2)
