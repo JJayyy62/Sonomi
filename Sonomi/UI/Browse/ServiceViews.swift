@@ -321,7 +321,7 @@ struct ServiceConnectCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .sheet(isPresented: $showLink) {
-            LinkPlaySheet(preferred: service).presentationDetents([.medium, .large])
+            LinkPlaySheet(preferred: service).compactDetents([.medium, .large])
         }
     }
 

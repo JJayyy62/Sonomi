@@ -91,7 +91,9 @@ struct PlaybackSettingsPage: View {
             } header: {
                 Text("ロック画面")
             } footer: {
-                Text("ダイナミックアイランドにも表示します。アプリを閉じている間は自動で更新されません。ジャケット画像を押すと、最新の表示になります。")
+                // iPad にはダイナミックアイランドがない
+                Text((UIDevice.current.userInterfaceIdiom == .phone ? "ダイナミックアイランドにも表示します。" : "")
+                     + "アプリを閉じている間は自動で更新されません。ジャケット画像を押すと、最新の表示になります。")
             }
             .onChange(of: lockScreenEnabled) { LockScreenPlayback.shared.settingsChanged() }
         }
@@ -253,7 +255,7 @@ struct ServicesSettingsPage: View {
         .sheetBackground()
         .navigationTitle("音楽サービス")
         .navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showLink) { LinkPlaySheet().presentationDetents([.medium, .large]) }
+        .sheet(isPresented: $showLink) { LinkPlaySheet().compactDetents([.medium, .large]) }
     }
 }
 

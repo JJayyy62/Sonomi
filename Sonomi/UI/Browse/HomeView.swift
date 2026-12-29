@@ -54,6 +54,7 @@ struct HomeView: View {
             if let group = store.selectedGroup {
                 ToolbarItem(placement: .topBarLeading) {
                     RoomToolbarButton(group: group) { showRooms = true }
+                        .popoverOrSheet(isPresented: $showRooms, detents: [.medium, .large]) { RoomPickerView() }
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
@@ -76,9 +77,6 @@ struct HomeView: View {
             spotifyLoaded = true
         }
         .sheet(isPresented: $showSettings) { SettingsView() }
-        .sheet(isPresented: $showRooms) {
-            RoomPickerView().presentationDetents([.medium, .large])
-        }
     }
 
     @ViewBuilder
@@ -198,6 +196,7 @@ struct HomeView: View {
 /// ホームのナビゲーションバーの左に置く、いまのスピーカーのボタン（ガラスの枠はバーが付ける）
 private struct RoomToolbarButton: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     let group: SonosGroup
     let action: () -> Void
 
@@ -206,9 +205,12 @@ private struct RoomToolbarButton: View {
             HStack(spacing: 6) {
                 Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
                     .font(.footnote.weight(.semibold))
-                Text(group.name)
-                    .font(.subheadline.weight(.semibold))
-                    .lineLimit(1)
+                if sizes.roomNameWidth > 0 {
+                    Text(group.name)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .frame(maxWidth: sizes.roomNameWidth)
+                }
                 // 一時停止中も、止まった波形（低くそろえたバー）を出す。停止中や曲がないときは出さない
                 if store.isPlaying || store.transportState == .paused {
                     PlayingBars(isAnimating: store.isPlaying, height: 11)
@@ -446,7 +448,7 @@ struct ConnectView: View {
                 .symbolEffect(.pulse, isActive: store.connection == .searching)
             Text(store.connection == .unreachable ? "スピーカーに接続できません" : "Sonosスピーカーを探しています…")
                 .font(.title3.bold())
-            Text("iPhoneをSonosと同じWi-Fiに接続してください。見つからないときは、設定アプリ > プライバシーとセキュリティ > ローカルネットワーク で、Sonomiを許可してください。")
+            Text("\(UIDevice.current.model)をSonosと同じWi-Fiに接続してください。見つからないときは、設定アプリ > プライバシーとセキュリティ > ローカルネットワーク で、Sonomiを許可してください。")
                 .font(.subheadline)
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)

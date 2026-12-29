@@ -65,16 +65,8 @@ struct NowPlayingView: View {
             let next = await ArtworkPalette.load(from: store.pendingTrack?.artworkURL ?? store.track?.artworkURL)
             withAnimation(.easeInOut(duration: 1)) { palette = next }
         }
-        .sheet(isPresented: $showRooms) {
-            RoomPickerView()
-                .presentationDetents([.medium, .large])
-        }
         .soundSheet(isPresented: $showSound)
         .saveQueuePrompt(isPresented: $showSaveQueue)
-        .sheet(isPresented: $showQuality) {
-            QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
-                .presentationDetents([.medium])
-        }
     }
 
     private var content: some View {
@@ -456,6 +448,7 @@ struct PlayerBottomBar: View {
             .buttonStyle(.plain)
             .accessibilityLabel("スピーカー: \(store.selectedGroup?.name ?? "未接続")")
             .accessibilityHint("スピーカーとグループを選びます")
+            .popoverOrSheet(isPresented: $showRooms, detents: [.medium, .large]) { RoomPickerView() }
     }
 
     /// Apple Music と同じく、シャッフル・リピート中はキューのボタンに記号を重ねる
@@ -604,7 +597,7 @@ private struct SoundSheet: ViewModifier {
                         ToolbarItem(placement: .confirmationAction) { Button("完了") { isPresented = false } }
                     }
             }
-            .presentationDetents([.medium, .large])
+            .compactDetents([.medium, .large])
         }
     }
 }
@@ -706,6 +699,9 @@ struct ProgressScrubber: View {
             Button { showQuality = true } label: { QualityBadge(quality: quality) }
                 .buttonStyle(.plain)
                 .accessibilityHint("音質の詳細を表示します")
+                .popoverOrSheet(isPresented: $showQuality, height: 420, detents: [.medium]) {
+                    QualityInfoSheet(quality: store.quality, deviceName: store.selectedGroup?.name ?? "")
+                }
         } else if store.track?.isLive == true, store.track?.kind == .radio {
             Text("LIVE")
                 .font(.caption2.weight(.heavy))

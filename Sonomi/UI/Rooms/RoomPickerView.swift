@@ -4,6 +4,7 @@ import SwiftUI
 struct RoomPickerView: View {
     @Environment(SonosStore.self) private var store
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.isInPopover) private var isInPopover
 
     var body: some View {
         NavigationStack {
@@ -78,8 +79,10 @@ struct RoomPickerView: View {
             .navigationTitle("スピーカー")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完了") { dismiss() }
+                if !isInPopover {
+                    ToolbarItem(placement: .confirmationAction) {
+                        Button("完了") { dismiss() }
+                    }
                 }
             }
             .task {

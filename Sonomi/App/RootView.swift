@@ -156,6 +156,7 @@ struct RootView: View {
             root()
                 .toolbarTitleDisplayMode(layoutSizes.isWide ? .inlineLarge : .automatic)
                 .navigationDestination(for: AppRoute.self) { AppRouteView(route: $0) }
+                .background(LargeTitleIndent(indent: layoutSizes.pageMargin - LayoutSizes.compact.pageMargin))
         }
         .environment(\.layoutSizes, layoutSizes.page(width: page.width))
         .background {
@@ -270,5 +271,48 @@ struct MiniPlayer: View {
         let room = store.selectedGroup?.name ?? "スピーカー未接続"
         guard let artist = store.displayArtist, !artist.isEmpty else { return room }
         return artist
+    }
+}
+
+/// 大きな見出しの左端を、中身の余白（`LayoutSizes.pageMargin`）にそろえる。
+/// 起動時の `UINavigationBar.appearance()` で決めると、iPad でウインドウの幅を変えても前の字下げが残る
+private struct LargeTitleIndent: UIViewControllerRepresentable {
+    let indent: CGFloat
+
+    func makeUIViewController(context: Context) -> Controller { Controller() }
+
+    func updateUIViewController(_ controller: Controller, context: Context) {
+        controller.indent = indent
+        controller.apply()
+    }
+
+    final class Controller: UIViewController {
+        var indent: CGFloat = 0
+
+        override func viewDidLoad() {
+            super.viewDidLoad()
+            view.isUserInteractionEnabled = false
+            view.backgroundColor = .clear
+        }
+
+        override func viewWillAppear(_ animated: Bool) {
+            super.viewWillAppear(animated)
+            apply()
+        }
+
+        func apply() {
+            guard let bar = navigationController?.navigationBar else { return }
+            let style = NSMutableParagraphStyle()
+            style.firstLineHeadIndent = indent
+            let current = bar.standardAppearance.largeTitleTextAttributes[.paragraphStyle] as? NSParagraphStyle
+            guard (current?.firstLineHeadIndent ?? 0) != indent else { return }
+            let appearance = UINavigationBarAppearance(barAppearance: bar.standardAppearance)
+            appearance.largeTitleTextAttributes = bar.standardAppearance.largeTitleTextAttributes
+            appearance.titleTextAttributes = bar.standardAppearance.titleTextAttributes
+            appearance.largeTitleTextAttributes[.paragraphStyle] = style
+            bar.standardAppearance = appearance
+            bar.compactAppearance = appearance
+            bar.scrollEdgeAppearance = appearance
+        }
     }
 }

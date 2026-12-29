@@ -29,6 +29,11 @@ struct LayoutSizes: Equatable {
     var artistPhoto: CGFloat = 192
     /// iPad の広い画面か。操作ボタンの並びなどを、iPad の Apple Music に合わせる
     var isWide = false
+    /// ホームの左上の部屋のボタンで、名前に使える幅。0 なら記号だけにする。
+    /// 入りきらないボタンは、iPadOS が右上の「…」の中へ移してしまう
+    var roomNameWidth: CGFloat = .infinity
+    /// ウィンドウの幅（iPad の広い画面だけ）
+    private var windowWidth: CGFloat = 0
 
     // 再生画面。iPad の値は、iPad の Apple Music の画面写真（1080×810pt、2026-12-28）と、
     // iPad ユーザガイドの縦向きの写真で測った、画面の幅に対する割合
@@ -100,6 +105,8 @@ struct LayoutSizes: Equatable {
         coverTextSpacing = 1
         smallCoverText = true
         isWide = true
+        windowWidth = size.width
+        fitRoomName(width: size.width)
         playerHasTwoColumns = size.width >= Self.twoColumnWidth && size.width > size.height
         playerMargin = (size.width * (playerHasTwoColumns ? 0.048 : 0.094)).rounded()
         playerColumn = (size.width * 0.376).rounded()
@@ -144,7 +151,21 @@ struct LayoutSizes: Equatable {
         guard isWide, width > 0 else { return self }
         var sizes = self
         sizes.fitCovers(width: width)
+        // サイドバーが開いている間は、バーの中央にタブがない
+        if width < windowWidth - 1 { sizes.roomNameWidth = .infinity }
         return sizes
+    }
+
+    /// 中央のタブの幅と、名前のほかに左側で使う幅（ウィンドウの操作ボタン、すき間、部屋のボタンの記号と余白）。
+    /// iPad（第9世代）のシミュレータで測ったもの（2026-12-29）
+    private static let tabBarWidth: CGFloat = 304
+    private static let roomButtonExtras: CGFloat = 160
+    /// これより狭ければ、名前がほとんど読めないので出さない
+    private static let minimumRoomName: CGFloat = 60
+
+    private mutating func fitRoomName(width: CGFloat) {
+        let room = ((width - Self.tabBarWidth) / 2 - Self.roomButtonExtras).rounded(.down)
+        roomNameWidth = room < Self.minimumRoomName ? 0 : room
     }
 
     /// 1 列の幅の下限。画面写真の列の数（1080pt で 5 列、810pt と、サイドバーの横の 760pt で 4 列）になる値
@@ -184,5 +205,51 @@ struct PageSpan: Equatable {
     init(_ frame: CGRect) {
         leading = frame.minX
         width = frame.width
+    }
+}
+
+// MARK: シートと吹き出し
+
+extension View {
+    /// 押したボタンのそばに吹き出しで出す（iPad の標準の出し方）。
+    /// iPhone や細いウインドウでは、同じ中身が下からのシートになる。
+    /// 切り替えは OS に任せる。吹き出しとシートを別々に付けると、開いたまま幅を変えたあと、どちらも開かなくなる
+    func popoverOrSheet(isPresented: Binding<Bool>, height: CGFloat = 520, detents: Set<PresentationDetent>,
+                        @ViewBuilder content: @escaping () -> some View) -> some View {
+        modifier(PopoverOrSheet(isPresented: isPresented, height: height, detents: detents, popover: content))
+    }
+
+    /// シートの高さ。広い画面では付けない（付けると、中央ではなく画面の下に寄って出る）
+    func compactDetents(_ detents: Set<PresentationDetent>) -> some View { modifier(CompactDetents(detents: detents)) }
+}
+
+private struct PopoverOrSheet<Popover: View>: ViewModifier {
+    @Environment(\.horizontalSizeClass) private var widthClass
+    @Binding var isPresented: Bool
+    let height: CGFloat
+    let detents: Set<PresentationDetent>
+    @ViewBuilder let popover: () -> Popover
+
+    func body(content: Content) -> some View {
+        content.popover(isPresented: $isPresented) {
+            popover()
+                .environment(\.isInPopover, widthClass == .regular)
+                .frame(idealWidth: 390, maxWidth: .infinity, idealHeight: height, maxHeight: .infinity)
+                .presentationDetents(detents)
+        }
+    }
+}
+
+extension EnvironmentValues {
+    /// 吹き出しの中か。外を押せば閉じるので「完了」のボタンを出さない
+    @Entry var isInPopover = false
+}
+
+private struct CompactDetents: ViewModifier {
+    @Environment(\.layoutSizes) private var sizes
+    let detents: Set<PresentationDetent>
+
+    func body(content: Content) -> some View {
+        content.presentationDetents(sizes.isWide ? [.large] : detents)
     }
 }

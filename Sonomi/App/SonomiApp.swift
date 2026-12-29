@@ -42,17 +42,5 @@ struct SonomiApp: App {
         UINavigationBar.appearance().standardAppearance = appearance
         UINavigationBar.appearance().compactAppearance = appearance
         UINavigationBar.appearance().scrollEdgeAppearance = appearance
-
-        // 広い画面では、大きな見出しの左端も中身の余白（`LayoutSizes.pageMargin`）にそろえる
-        let wide = UINavigationBarAppearance(barAppearance: appearance)
-        wide.largeTitleTextAttributes = appearance.largeTitleTextAttributes
-        wide.titleTextAttributes = appearance.titleTextAttributes
-        let indent = NSMutableParagraphStyle()
-        indent.firstLineHeadIndent = LayoutSizes.widePageMargin - LayoutSizes.compact.pageMargin
-        wide.largeTitleTextAttributes[.paragraphStyle] = indent
-        let regular = UINavigationBar.appearance(for: UITraitCollection(horizontalSizeClass: .regular))
-        regular.standardAppearance = wide
-        regular.compactAppearance = wide
-        regular.scrollEdgeAppearance = wide
     }
 }

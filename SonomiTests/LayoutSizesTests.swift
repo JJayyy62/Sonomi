@@ -125,4 +125,16 @@ struct LayoutSizesTests {
         #expect(PageSpan(CGRect(x: 280, y: 32, width: 800, height: 353)) == normal)
         #expect(PageSpan(CGRect(x: 0, y: 32, width: 1080, height: 758)) != normal)
     }
+
+    @Test("部屋のボタンの名前は、中央のタブとぶつからない幅に収める")
+    func roomNameFitsBesideTabs() {
+        // iPad（第9世代）の縦は「Sonos Beam」（約 89pt）が入る
+        #expect(LayoutSizes(size: CGSize(width: 810, height: 1080)).roomNameWidth >= 89)
+        // 少し細くしたウインドウでは縮め、もっと細ければ記号だけにする
+        #expect((60..<89).contains(LayoutSizes(size: CGSize(width: 770, height: 1000)).roomNameWidth))
+        #expect(LayoutSizes(size: CGSize(width: 733, height: 1000)).roomNameWidth == 0)
+        // iPhone と、サイドバーを開いている間は制限しない
+        #expect(LayoutSizes.compact.roomNameWidth == .infinity)
+        #expect(LayoutSizes(size: CGSize(width: 1080, height: 810)).page(width: 760).roomNameWidth == .infinity)
+    }
 }

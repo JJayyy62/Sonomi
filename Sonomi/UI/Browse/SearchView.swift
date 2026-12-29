@@ -68,7 +68,7 @@ struct SearchView: View {
             }
         }
         .sheet(isPresented: $showLink) {
-            LinkPlaySheet(preferred: scope.service).presentationDetents([.medium, .large])
+            LinkPlaySheet(preferred: scope.service).compactDetents([.medium, .large])
         }
         .overlay {
             if searching {
