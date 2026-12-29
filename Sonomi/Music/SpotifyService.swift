@@ -320,6 +320,7 @@ private struct SPAlbum: Decodable {
     let artists: [SPArtist]?
     let images: [SPImage]?
     let release_date: String?
+    let total_tracks: Int?
     let album_type: String?
     let tracks: Page<SPTrack>?
 
@@ -328,8 +329,9 @@ private struct SPAlbum: Decodable {
     var catalog: CatalogCollection {
         CatalogCollection(service: .spotify, kind: .album, serviceID: id, title: name, subtitle: artistName,
                           artworkURL: images?.bestURL,
-                          detail: [album_type == "single" ? "シングル" : nil, release_date.map { String($0.prefix(4)) }]
-                            .compactMap { $0 }.joined(separator: " · ").nilIfEmpty)
+                          detail: [album_type == "single" ? "シングル" : nil, release_date?.releaseYearText]
+                            .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
+                          releaseDate: release_date, trackCount: total_tracks)
     }
 }
 
@@ -348,7 +350,7 @@ private struct SPTrack: Decodable {
                             artist: artists?.map(\.name).joined(separator: ", ") ?? "",
                             album: album?.name, albumID: nil, artworkURL: album?.images?.bestURL,
                             duration: duration_ms.map { Double($0) / 1000 }, number: track_number,
-                            explicit: explicit ?? false)
+                            explicit: explicit ?? false, releaseDate: album?.release_date)
     }
 }
 

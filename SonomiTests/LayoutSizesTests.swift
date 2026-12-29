@@ -15,13 +15,55 @@ struct LayoutSizesTests {
     @Test func wideWindowsUseLargerSizes() {
         for width in [744, 834, 1032, 1376] as [CGFloat] {
             let sizes = LayoutSizes(size: CGSize(width: width, height: 1000))
-            #expect(sizes.tile > LayoutSizes.compact.tile)
             #expect(sizes.featuredTile > sizes.tile)
             #expect(sizes.headerArtwork > LayoutSizes.compact.headerArtwork)
-            #expect(sizes.artistPhoto > LayoutSizes.compact.artistPhoto)
             // 棚には、次のカードがあると分かるよう、いつも 3 枚より多く見える
             #expect(width / (sizes.featuredTile + 16) > 3)
         }
+    }
+
+    /// iPad の Apple Music（画面写真、2026-12-28・29）と同じ、余白・間隔・列の数・カードの大きさになること
+    @Test func coverGridMatchesAppleMusicOnIPad() {
+        /// 1 列の幅
+        func cover(_ sizes: LayoutSizes, _ width: CGFloat) -> CGFloat {
+            (width - sizes.pageMargin * 2 + sizes.coverSpacing) / CGFloat(sizes.coverColumns) - sizes.coverSpacing
+        }
+        let landscape = LayoutSizes(size: CGSize(width: 1080, height: 810))
+        #expect(landscape.coverColumns == 5)
+        #expect(abs(cover(landscape, 1080) - 186.4) < 0.5)
+        // 棚は、次のカードの端が見える大きさ
+        #expect(landscape.tile == 182)
+        #expect(landscape.featuredTile == 232)
+        #expect(landscape.headerArtwork == 300)
+        #expect(landscape.artistPhoto == 192)
+
+        let portrait = LayoutSizes(size: CGSize(width: 810, height: 1080))
+        #expect(portrait.coverColumns == 4)
+        #expect(abs(cover(portrait, 810) - 173.4) < 0.5)
+
+        // サイドバーを開いて、中身が 760pt になったとき。再生画面の大きさはウィンドウのまま
+        let besideSidebar = landscape.page(width: 760)
+        #expect(besideSidebar.coverColumns == 4)
+        #expect(abs(cover(besideSidebar, 760) - 161) < 0.5)
+        #expect(besideSidebar.playerHasTwoColumns)
+
+        #expect(LayoutSizes.compact.page(width: 390) == .compact)
+        #expect(LayoutSizes.compact.pageMargin == 20)
+        #expect(LayoutSizes.compact.coverSpacing == 16)
+    }
+
+    /// アルバムやプレイリストだけの一覧とお気に入りは、広い画面ではジャケットを並べ、ほかは行のまま
+    @Test func onlyCoverListsBecomeGrids() {
+        let playlist = DIDLItem(id: "SQ:1", isContainer: true, upnpClass: "object.container.playlistContainer")
+        let album = DIDLItem(id: "A:ALBUM/x", isContainer: true, upnpClass: "object.container.album.musicAlbum")
+        let artist = DIDLItem(id: "A:ALBUMARTIST/x", isContainer: true, upnpClass: "object.container.person.musicArtist")
+        let track = DIDLItem(id: "S://x", upnpClass: "object.item.audioItem.musicTrack")
+        #expect(BrowseView.showsCovers([playlist, album], in: "SQ:"))
+        #expect(!BrowseView.showsCovers([album, artist], in: "A:ALBUM"))
+        #expect(!BrowseView.showsCovers([album, track], in: "A:ALBUM"))
+        #expect(!BrowseView.showsCovers([], in: "SQ:"))
+        // Sonos のお気に入りは、ホームの棚と同じカードで並べる
+        #expect(BrowseView.showsCovers([track], in: "FV:2"))
     }
 
     /// 再生画面を左右 2 列にするのは、横長で、2 列が入る幅のあるときだけ
@@ -75,5 +117,12 @@ struct LayoutSizesTests {
             #expect(diameter <= 400)
             #expect(diameter <= min(size.width, size.height) * 0.8)
         }
+    }
+
+    /// キーボードが出てページの高さが変わっても、別の値にしない（iPad で検索欄を押すと固まっていた）
+    @Test func keyboardDoesNotChangeThePageSpan() {
+        let normal = PageSpan(CGRect(x: 280, y: 32, width: 800, height: 758))
+        #expect(PageSpan(CGRect(x: 280, y: 32, width: 800, height: 353)) == normal)
+        #expect(PageSpan(CGRect(x: 0, y: 32, width: 1080, height: 758)) != normal)
     }
 }

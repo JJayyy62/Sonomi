@@ -4,6 +4,7 @@ struct HomeView: View {
     @Environment(SonosStore.self) private var store
     @Environment(AppleMusicService.self) private var music
     @Environment(SpotifyService.self) private var spotify
+    @Environment(\.layoutSizes) private var sizes
     @State private var appleShelves: [AppleMusicShelf] = []
     @State private var spotifyShelves: [CatalogShelf] = []
     @State private var appleLibraryShelves: [CatalogShelf] = []
@@ -111,7 +112,7 @@ struct HomeView: View {
         // Apple Music で絞り込んだときだけ、使えない機能を一行で案内する（「すべて」では出さない）
         if filter == .appleMusic, music.isAuthorized, music.apiProblem != nil || music.libraryProblem != nil {
             AppleMusicLimitedNote()
-                .padding(.horizontal, 20)
+                .padding(.horizontal, sizes.pageMargin)
         }
 
         ForEach(spotifyVisible) { shelf in
@@ -123,7 +124,7 @@ struct HomeView: View {
         if let filter {
             if needsCard(filter) {
                 ServiceConnectCard(service: filter)
-                    .padding(.horizontal, 20)
+                    .padding(.horizontal, sizes.pageMargin)
             }
             if isEmpty && !needsCard(filter) && music.apiProblem == nil && music.libraryProblem == nil {
                 ContentUnavailableView("\(filter.displayName)の項目がありません",
@@ -137,7 +138,7 @@ struct HomeView: View {
                     .foregroundStyle(Theme.textSecondary)
                 ForEach(unconnected) { ServiceConnectCard(service: $0) }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sizes.pageMargin)
         } else if !isEmpty, !unconnected.isEmpty {
             NavigationLink(value: AppRoute.connectServices) {
                 HStack(spacing: 12) {
@@ -159,7 +160,7 @@ struct HomeView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(PressableStyle())
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sizes.pageMargin)
         }
     }
 
@@ -220,26 +221,54 @@ private struct RoomToolbarButton: View {
 
 /// 見出しと、横にスクロールする棚
 struct Shelf<Content: View>: View {
+    @Environment(\.layoutSizes) private var sizes
     let title: String
     /// どのサービスの棚か（見出しの下に小さく出す）
     var service: StreamingService?
+    /// 見出しを押すと開く、すべての一覧
+    var route: AppRoute?
     @ViewBuilder let content: Content
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(title)
-                    .font(.title2.bold())
-                    .accessibilityAddTraits(.isHeader)
+                ShelfTitle(title: title, route: route)
                 if let service { ServiceTag(service: service) }
             }
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sizes.pageMargin)
             ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(alignment: .top, spacing: 16) {
+                LazyHStack(alignment: .top, spacing: sizes.coverSpacing) {
                     content
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, sizes.pageMargin)
             }
+        }
+    }
+}
+
+/// 棚の見出し。すべての一覧があるときは「>」を付け、押すと開く
+struct ShelfTitle: View {
+    @Environment(\.layoutSizes) private var sizes
+    let title: String
+    var route: AppRoute?
+
+    var body: some View {
+        let text = Text(title).font(sizes.isWide ? .title3.bold() : .title2.bold())
+        if let route {
+            NavigationLink(value: route) {
+                HStack(spacing: 6) {
+                    text
+                    Image(systemName: "chevron.forward")
+                        .font(.headline)
+                        .foregroundStyle(Theme.playerSecondary)
+                        .accessibilityHidden(true)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityAddTraits(.isHeader)
+        } else {
+            text.accessibilityAddTraits(.isHeader)
         }
     }
 }
@@ -247,12 +276,13 @@ struct Shelf<Content: View>: View {
 /// タイルの下の文字。文字を大きくしているときは 2 行まで見せる
 struct TileText: View {
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutSizes) private var sizes
     let text: String
     var secondary = false
 
     var body: some View {
         Text(text)
-            .font(.subheadline)
+            .font(sizes.smallCoverText ? (secondary ? .caption : .footnote) : .subheadline)
             .foregroundStyle(secondary ? Theme.textSecondary : .white)
             .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
     }
@@ -288,6 +318,8 @@ struct FavoriteTile: View {
     @Environment(SonosStore.self) private var store
     @Environment(\.layoutSizes) private var sizes
     let favorite: DIDLItem
+    /// `CoverGrid` の中で、列の幅いっぱいにするか
+    var fillsColumn = false
 
     var body: some View {
         if let collection = openableCollection {
@@ -310,30 +342,45 @@ struct FavoriteTile: View {
                                  subtitle: "お気に入り", artworkURL: favorite.artworkURL(host: store.artworkHost))
     }
 
+    @ViewBuilder
     private var tile: some View {
-            VStack(alignment: .leading, spacing: 8) {
+        if sizes.isWide, !fillsColumn {
+            FeaturedCard(title: favorite.title, artworkURL: favorite.artworkURL(host: store.artworkHost),
+                         width: sizes.featuredTile) { caption }
+                .overlay(alignment: .topTrailing) { playingMark.padding(16) }
+        } else {
+            VStack(alignment: .leading, spacing: sizes.coverTextTop) {
                 ArtworkView(url: favorite.artworkURL(host: store.artworkHost), cornerRadius: 10, seed: favorite.title)
-                    .frame(width: sizes.featuredTile, height: sizes.featuredTile)
-                    .overlay(alignment: .bottomTrailing) {
-                        if isCurrent && store.isPlaying {
-                            PlayingBars(isAnimating: true, height: 12)
-                                .foregroundStyle(.white)
-                                .frame(width: 28, height: 28)
-                                .background(.black.opacity(0.55), in: Circle())
-                                .padding(8)
-                        }
-                    }
+                    .modifier(CoverSize(side: fillsColumn ? nil : sizes.featuredTile))
+                    .overlay(alignment: .bottomTrailing) { playingMark }
                 TileText(text: favorite.title)
-                if let service = StreamingService.detect(favorite) {
-                    ServiceTag(service: service)
-                } else if let description = favorite.serviceDescription, !description.isEmpty {
-                    Text(description)
-                        .font(.caption)
-                        .foregroundStyle(Theme.textSecondary)
-                        .lineLimit(1)
-                }
+                caption
             }
-            .frame(width: sizes.featuredTile, alignment: .leading)
+            .frame(width: fillsColumn ? nil : sizes.featuredTile, alignment: .leading)
+        }
+    }
+
+    @ViewBuilder
+    private var caption: some View {
+        if let service = StreamingService.detect(favorite) {
+            ServiceTag(service: service)
+        } else if let description = favorite.serviceDescription, !description.isEmpty {
+            Text(description)
+                .font(.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private var playingMark: some View {
+        if isCurrent && store.isPlaying {
+            PlayingBars(isAnimating: true, height: 12)
+                .foregroundStyle(.white)
+                .frame(width: 28, height: 28)
+                .background(.black.opacity(0.55), in: Circle())
+                .padding(8)
+        }
     }
 
     @ViewBuilder
@@ -369,11 +416,13 @@ struct AppleMusicTile: View {
 
     var body: some View {
         NavigationLink(value: route) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: sizes.coverTextTop) {
                 ArtworkView(url: item.artworkURL(400), cornerRadius: 10, seed: item.title)
                     .frame(width: sizes.tile, height: sizes.tile)
-                TileText(text: item.title)
-                TileText(text: item.subtitle, secondary: true)
+                VStack(alignment: .leading, spacing: sizes.coverTextSpacing) {
+                    TileText(text: item.title)
+                    TileText(text: item.subtitle, secondary: true)
+                }
             }
             .frame(width: sizes.tile, alignment: .leading)
         }

@@ -217,6 +217,7 @@ enum ITunesCatalog {
         let trackTimeMillis: Int?
         let trackNumber: Int?
         let releaseDate: String?
+        let trackCount: Int?
         let primaryGenreName: String?
 
         /// 100x100 の画像URLを大きいサイズに差し替える
@@ -230,15 +231,16 @@ enum ITunesCatalog {
                                 artist: artistName ?? "", album: collectionName,
                                 albumID: collectionId.map(String.init), artworkURL: artwork,
                                 duration: trackTimeMillis.map { Double($0) / 1000 }, number: trackNumber,
-                                explicit: trackExplicitness == "explicit")
+                                explicit: trackExplicitness == "explicit", releaseDate: releaseDate.map { String($0.prefix(10)) })
         }
 
         var album: CatalogCollection? {
             guard wrapperType == "collection", let collectionId, let collectionName else { return nil }
             return CatalogCollection(service: .appleMusic, kind: .album, serviceID: String(collectionId),
                                      title: collectionName, subtitle: artistName ?? "", artworkURL: artwork,
-                                     detail: [primaryGenreName, releaseDate.map { String($0.prefix(4)) }]
-                                        .compactMap { $0 }.joined(separator: " · ").nilIfEmpty)
+                                     detail: [primaryGenreName, releaseDate?.releaseYearText]
+                                        .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
+                                     releaseDate: releaseDate.map { String($0.prefix(10)) }, trackCount: trackCount)
         }
 
         var artist: CatalogArtist? {

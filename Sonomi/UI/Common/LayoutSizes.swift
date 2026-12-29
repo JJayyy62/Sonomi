@@ -9,10 +9,24 @@ struct LayoutSizes: Equatable {
     var tile: CGFloat = 160
     /// いちばんよく使う棚（お気に入り）のカード（一辺）
     var featuredTile: CGFloat = 200
+    // 棚と一覧。iPad の値は、iPad の Apple Music の一覧の画面写真（1080×810pt、2026-12-28）で測ったもの
+
+    /// ホームや一覧の左右の余白
+    var pageMargin: CGFloat = 20
+    /// カードとカードの間
+    var coverSpacing: CGFloat = 16
+    /// ジャケットを格子に並べるときの列の数（iPad だけ）
+    var coverColumns = 2
+    /// ジャケットと文字の間と、曲名とアーティスト名の間
+    var coverTextTop: CGFloat = 8
+    var coverTextSpacing: CGFloat = 8
+    /// カードの下の文字を小さめにするか
+    var smallCoverText = false
+
     /// アルバム・プレイリストのページの、上のジャケット（一辺）
-    var headerArtwork: CGFloat = 250
-    /// アーティストのページの写真（直径）
-    var artistPhoto: CGFloat = 200
+    var headerArtwork: CGFloat = 270
+    /// 広い画面の、アーティストのページの写真（直径）。iPhone では画面の幅いっぱいに出す
+    var artistPhoto: CGFloat = 192
     /// iPad の広い画面か。操作ボタンの並びなどを、iPad の Apple Music に合わせる
     var isWide = false
 
@@ -62,6 +76,8 @@ struct LayoutSizes: Equatable {
     var artworkLimit: CGFloat = .infinity
     /// 歌詞・キューを開いたときの、上の小さなジャケット（一辺）
     var compactArtwork: CGFloat = 60
+    /// iPad の広い画面での `pageMargin`
+    static let widePageMargin: CGFloat = 34
     /// ミニプレイヤーの幅の上限（iPad）
     static let miniPlayerWidth: CGFloat = 690
 
@@ -74,18 +90,15 @@ struct LayoutSizes: Equatable {
     /// iPhone の幅での大きさ
     static let compact = LayoutSizes()
 
-    /// 「再生」「シャッフル」のように、横に並べて幅いっぱいに広げるボタンの、幅の上限
-    static let buttonRowMaxWidth: CGFloat = 440
-
     init() {}
 
     /// - Parameter size: ウィンドウの大きさ（分かる前は 0）
     init(size: CGSize) {
         guard size.width >= Self.wideWidth else { return }
-        tile = 190
-        featuredTile = 230
-        headerArtwork = 300
-        artistPhoto = 240
+        pageMargin = Self.widePageMargin
+        coverTextTop = 8
+        coverTextSpacing = 1
+        smallCoverText = true
         isWide = true
         playerHasTwoColumns = size.width >= Self.twoColumnWidth && size.width > size.height
         playerMargin = (size.width * (playerHasTwoColumns ? 0.048 : 0.094)).rounded()
@@ -112,6 +125,41 @@ struct LayoutSizes: Equatable {
         timeSpacing = -2
         artworkLimit = playerHasTwoColumns ? (playerColumn * 0.91).rounded() : .infinity
         compactArtwork = 72
+        fitCovers(width: size.width)
+    }
+
+    /// アーティストのページのアルバムの棚。iPhone の Apple Music の画面写真（2026-12-29）で測ったもの。広い画面ではそのまま
+    var artistShelf: LayoutSizes {
+        guard !isWide else { return self }
+        var sizes = self
+        sizes.tile = 155
+        sizes.coverSpacing = 12
+        sizes.coverTextSpacing = 1
+        sizes.smallCoverText = true
+        return sizes
+    }
+
+    /// サイドバーを除いた、ページの幅に合わせる。再生画面はウィンドウ全体に出るので変わらない
+    func page(width: CGFloat) -> LayoutSizes {
+        guard isWide, width > 0 else { return self }
+        var sizes = self
+        sizes.fitCovers(width: width)
+        return sizes
+    }
+
+    /// 1 列の幅の下限。画面写真の列の数（1080pt で 5 列、810pt と、サイドバーの横の 760pt で 4 列）になる値
+    private static let coverMinimum: CGFloat = 156
+    /// 棚の右端に見せる、次のカードと手前の間隔を合わせた幅
+    private static let shelfPeek: CGFloat = 36
+
+    private mutating func fitCovers(width: CGFloat) {
+        coverSpacing = width >= 1000 ? 20 : 16
+        coverColumns = max(2, Int((width - pageMargin * 2 + coverSpacing) / (Self.coverMinimum + coverSpacing)))
+        let room = width - pageMargin - Self.shelfPeek
+        tile = (room / CGFloat(coverColumns) - coverSpacing).rounded(.down)
+        featuredTile = (room / CGFloat(max(1, coverColumns - 1)) - coverSpacing).rounded(.down)
+        // 画面写真では 300pt。幅が足りないときだけ、題名とボタンの場所を残して縮める
+        headerArtwork = min(300, (width * 0.4).rounded())
     }
 
     /// いまの行の上端を置く高さ（歌詞の欄の上端から）
@@ -123,4 +171,18 @@ struct LayoutSizes: Equatable {
 
 extension EnvironmentValues {
     @Entry var layoutSizes = LayoutSizes.compact
+}
+
+/// サイドバーを除いたページの、横の位置と幅。
+/// 高さは持たない。キーボードが出て高さが変わるたびにルート画面を作り直すと、タブが組み直されて検索欄の入力が外れ、
+/// キーボードが閉じてまた高さが変わる、を繰り返して固まる
+struct PageSpan: Equatable {
+    var leading: CGFloat = 0
+    var width: CGFloat = 0
+
+    init() {}
+    init(_ frame: CGRect) {
+        leading = frame.minX
+        width = frame.width
+    }
 }

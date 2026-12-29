@@ -41,15 +41,34 @@ extension Color {
 
 /// 一覧画面（List）の背景を墨色にそろえる
 struct InkListBackground: ViewModifier {
+    @Environment(\.layoutSizes) private var sizes
+    /// 行を角丸の枠にまとめた一覧（ライブラリの入り口）か
+    var grouped = false
+    /// アルバムなどのページで、色を敷くジャケット
+    var artwork: URL?
+    @State private var tint = Theme.ink
+
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
-            .background(Theme.ink.ignoresSafeArea())
+            .safeAreaPadding(.horizontal, margin)
+            .background(tint.ignoresSafeArea())
+            .task(id: artwork) {
+                guard let artwork else { return }
+                let color = await ArtworkPalette.load(from: artwork).pageColor
+                withAnimation(.easeOut(duration: 0.3)) { tint = color }
+            }
     }
+
+    /// 広い画面で、ホームや一覧の余白にそろえる。一覧の行はもともと 20pt 空いているので、足りない分だけ足す。
+    /// `contentMargins` ではサイドバーの幅に吸収されて左だけ狭くなるので、安全領域に足す
+    private var margin: CGFloat { sizes.pageMargin - LayoutSizes.compact.pageMargin }
 }
 
 extension View {
-    func inkBackground() -> some View { modifier(InkListBackground()) }
+    func inkBackground(grouped: Bool = false, artwork: URL? = nil) -> some View {
+        modifier(InkListBackground(grouped: grouped, artwork: artwork))
+    }
 
     /// シートの中の一覧。地を塗らず、iOS 26 のシート（Liquid Glass）の背景をそのまま見せる
     func sheetBackground() -> some View { scrollContentBackground(.hidden) }

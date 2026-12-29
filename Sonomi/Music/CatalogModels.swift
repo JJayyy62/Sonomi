@@ -9,9 +9,48 @@ struct CatalogCollection: Identifiable, Hashable, Codable, Sendable {
     var subtitle: String
     var artworkURL: URL?
     var detail: String?
+    /// 発売日（`2026-10-08`。サービスによっては年だけのこともある）
+    var releaseDate: String?
+    var trackCount: Int?
 
     var id: String { "\(service.rawValue)-\(kind.rawValue)-\(serviceID)" }
     var content: ServiceContent { ServiceContent(service: service, kind: kind, id: serviceID, title: title) }
+
+    /// シングルか EP か。Apple Music は題名の終わりに、Spotify は説明の頭に付く
+    var isSingleOrEP: Bool {
+        title.hasSuffix(" - Single") || title.hasSuffix(" - EP") || detail?.hasPrefix("シングル") == true
+    }
+
+    /// 新しい順（発売日が分からないものは最後）
+    static func newestFirst(_ a: CatalogCollection, _ b: CatalogCollection) -> Bool {
+        (a.releaseDate ?? "") > (b.releaseDate ?? "")
+    }
+}
+
+extension [CatalogCollection] {
+    /// いちばん新しいアルバム。発売日が分からないものは数えない
+    var latestRelease: CatalogCollection? {
+        filter { $0.releaseDate != nil }.max { ($0.releaseDate ?? "") < ($1.releaseDate ?? "") }
+    }
+}
+
+extension String {
+    /// 発売日「2026-10-08」を「2026年10月8日」に。年や月までしか分からないときは、分かるところまで
+    var releaseDateText: String {
+        zip(split(separator: "-").compactMap { Int($0) }, ["年", "月", "日"]).map { "\($0)\($1)" }.joined()
+    }
+
+    /// 発売日の年だけ（「2026年」）
+    var releaseYearText: String? { String(prefix(4)).releaseDateText.nilIfEmpty }
+}
+
+extension URL {
+    /// Apple の画像サーバーの画像を、指定した大きさの正方形にしたもの。ほかの画像はそのまま
+    func appleArtwork(side: Int) -> URL {
+        guard host()?.hasSuffix("mzstatic.com") == true else { return self }
+        let resized = absoluteString.replacing(/\/\d+x\d+([a-z]*\.[a-z]+)$/) { "/\(side)x\(side)\($0.output.1)" }
+        return URL(string: resized) ?? self
+    }
 }
 
 /// サービスをまたいで使う曲
@@ -27,6 +66,7 @@ struct CatalogTrack: Identifiable, Hashable, Codable, Sendable {
     var number: Int?
     /// Explicit（E マーク）の曲
     var explicit = false
+    var releaseDate: String?
 
     var id: String { "\(service.rawValue)-\(serviceID)" }
     var content: ServiceContent { .song(service, id: serviceID, title: title) }

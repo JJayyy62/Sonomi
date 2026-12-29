@@ -3,6 +3,8 @@ import SwiftUI
 struct RootView: View {
     enum Section: String, CaseIterable, Identifiable {
         case home, library, search
+        /// ライブラリの中身。広い画面で、サイドバーの項目にする
+        case favorites, sonosPlaylists, connect, applePlaylists, appleAlbums, musicLibrary
         var id: String { rawValue }
 
         var title: String {
@@ -10,6 +12,12 @@ struct RootView: View {
             case .home: return "ホーム"
             case .library: return "ライブラリ"
             case .search: return "検索"
+            case .favorites: return "Sonosお気に入り"
+            case .sonosPlaylists: return "Sonosプレイリスト"
+            case .connect: return "Apple Musicと連携"
+            case .applePlaylists: return "プレイリスト"
+            case .appleAlbums: return "アルバム"
+            case .musicLibrary: return "ミュージックライブラリ"
             }
         }
 
@@ -18,16 +26,43 @@ struct RootView: View {
             case .home: return "house.fill"
             case .library: return "square.stack.fill"
             case .search: return "magnifyingglass"
+            case .favorites: return "star"
+            case .sonosPlaylists, .applePlaylists: return "music.note.list"
+            case .connect: return "link"
+            case .appleAlbums: return "square.stack"
+            case .musicLibrary: return "externaldrive"
             }
+        }
+
+        /// ライブラリの項目を開いたときのページ。ライブラリの項目でなければ nil
+        var route: AppRoute? {
+            switch self {
+            case .home, .library, .search: return nil
+            case .favorites: return .browse(title: title, id: "FV:2")
+            case .sonosPlaylists: return .browse(title: title, id: "SQ:")
+            case .connect: return .connectServices
+            case .applePlaylists: return .libraryPlaylists
+            case .appleAlbums: return .libraryAlbums
+            case .musicLibrary: return .musicLibrary
+            }
+        }
+
+        /// ライブラリに出す項目。Apple Music は、つないでいて使えるときだけ
+        static func library(authorized: Bool, apiAvailable: Bool?) -> [Section] {
+            let apple: [Section] = !authorized ? [.connect] : apiAvailable == false ? [] : [.applePlaylists, .appleAlbums]
+            return [.favorites, .sonosPlaylists] + apple + [.musicLibrary]
         }
     }
 
+    @Environment(AppleMusicService.self) private var music
     @Environment(SonosStore.self) private var store
     @State private var navigator = AppNavigator()
     /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
     @State private var nowPlayingPanel: NowPlayingView.Panel = .none
     @Namespace private var playerTransition
     @State private var layoutSizes = LayoutSizes.compact
+    /// サイドバーを除いた、ページの範囲
+    @State private var page = PageSpan()
     #if DEBUG
     @State private var lyricsPreview = LyricsPreviewRequest.fromLaunchArguments
     /// 開発用：起動引数 -SonomiLinkSheet <リンク> で「リンクから再生」をそのリンク入りで開く
@@ -41,20 +76,37 @@ struct RootView: View {
             Tab(Section.home.title, systemImage: Section.home.symbol, value: Section.home) {
                 stack(.home) { HomeView() }
             }
-            Tab(Section.library.title, systemImage: Section.library.symbol, value: Section.library) {
-                stack(.library) { LibraryView() }
+            if !layoutSizes.isWide {
+                Tab(Section.library.title, systemImage: Section.library.symbol, value: Section.library) {
+                    stack(.library) { LibraryView() }
+                }
             }
             // 検索の役割を付けたタブ（システムが検索用の見た目・動きにする）
             Tab(Section.search.title, systemImage: Section.search.symbol, value: Section.search, role: .search) {
                 stack(.search) { SearchView() }
             }
+            // iPad の Apple Music と同じく、ライブラリの中身をサイドバーに並べる
+            if layoutSizes.isWide {
+                TabSection(Section.library.title) {
+                    ForEach(Section.library(authorized: music.isAuthorized, apiAvailable: music.apiAvailable)) { item in
+                        Tab(item.title, systemImage: item.symbol, value: item) {
+                            stack(item) { if let route = item.route { AppRouteView(route: route) } }
+                        }
+                    }
+                }
+            }
         }
+        .tabViewStyle(.sidebarAdaptable)
         .tabBarMinimizeBehavior(.onScrollDown)
-        .modifier(MiniPlayerPlacement(isWide: layoutSizes.isWide, transition: playerTransition,
+        .modifier(MiniPlayerPlacement(isWide: layoutSizes.isWide, leading: page.leading, transition: playerTransition,
                                       open: { navigator.showNowPlaying = true }) {
             WideMiniPlayer(panel: $nowPlayingPanel) { navigator.showNowPlaying = true }
         })
         .sensoryFeedback(.selection, trigger: navigator.section)
+        // 「Apple Musicと連携」の項目は、つなぐと消える
+        .onChange(of: music.isAuthorized) { _, authorized in
+            if authorized, navigator.section == .connect { navigator.section = .applePlaylists }
+        }
         .background(Theme.ink.ignoresSafeArea())
         .fullScreenCover(isPresented: $navigator.showNowPlaying) {
             NowPlayingView(panel: $nowPlayingPanel)
@@ -69,7 +121,10 @@ struct RootView: View {
         // キーボードが出ても縦長・横長の判断が変わらないよう、安全領域を除かない画面全体の大きさで決める
         .background {
             Color.clear
-                .onGeometryChange(for: LayoutSizes.self) { LayoutSizes(size: $0.size) } action: { layoutSizes = $0 }
+                .onGeometryChange(for: LayoutSizes.self) { LayoutSizes(size: $0.size) } action: {
+                    navigator.adapt(isWide: $0.isWide)
+                    layoutSizes = $0
+                }
                 .ignoresSafeArea()
         }
         #if DEBUG
@@ -98,7 +153,15 @@ struct RootView: View {
     /// タブの中身。積む画面は `AppNavigator` が持ち、再生画面からもページを開ける
     private func stack(_ section: Section, @ViewBuilder root: () -> some View) -> some View {
         NavigationStack(path: navigator.path(for: section)) {
-            root().navigationDestination(for: AppRoute.self) { AppRouteView(route: $0) }
+            root()
+                .toolbarTitleDisplayMode(layoutSizes.isWide ? .inlineLarge : .automatic)
+                .navigationDestination(for: AppRoute.self) { AppRouteView(route: $0) }
+        }
+        .environment(\.layoutSizes, layoutSizes.page(width: page.width))
+        .background {
+            Color.clear.onGeometryChange(for: PageSpan.self) { PageSpan($0.frame(in: .global)) } action: { frame in
+                if section == navigator.section { page = frame }
+            }
         }
     }
 }

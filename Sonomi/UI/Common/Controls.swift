@@ -190,27 +190,6 @@ struct ModeChip: View {
     }
 }
 
-/// アルバム画面の「再生」「シャッフル」ボタン。primary はラベンダーのガラスにする
-struct PillButton: View {
-    let title: String
-    let symbol: String
-    var primary = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.headline)
-                .foregroundStyle(primary ? Theme.onAccent : .white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 8)
-                .frame(minHeight: 50)
-                .glassCapsule(primary ? Theme.accent : nil)
-        }
-        .buttonStyle(.plain)
-    }
-}
-
 struct ToastView: View {
     let text: String
 
@@ -268,32 +247,40 @@ struct TrackRow: View {
     var trailing: String?
     /// Explicit（E マーク）を曲名の横に出す
     var explicit = false
+    /// Apple Music のアルバムとアーティストのページの、小さめの文字にする（番号の付く行は、いつもこの大きさ）
+    var dense = false
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.layoutSizes) private var sizes
+
+    private var isDense: Bool { dense || leadingNumber != nil }
 
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: isDense && leadingNumber != nil ? 7 : 12) {
             if let leadingNumber {
                 Text("\(leadingNumber)")
-                    .font(Theme.label(.footnote))
-                    .foregroundStyle(Theme.textTertiary)
+                    .font(isDense ? .subheadline.monospacedDigit() : Theme.label(.footnote))
+                    .foregroundStyle(isDense ? Theme.textSecondary : Theme.textTertiary)
                     .frame(minWidth: 24, alignment: .center)
             } else {
-                ArtworkView(url: artworkURL, cornerRadius: 10, seed: title)
+                ArtworkView(url: artworkURL, cornerRadius: isDense ? 6 : 10, seed: title)
                     .frame(width: 48, height: 48)
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
                     // 文字を大きくしているときは、1 行だと数文字しか見えない
-                    Text(title).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    Text(title).font(isDense ? .subheadline : .body).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
                     if explicit { ExplicitBadge() }
                 }
                 if let subtitle, !subtitle.isEmpty {
-                    Text(subtitle).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(subtitle).font(isDense ? .caption : .subheadline).foregroundStyle(.secondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 8)
-            if let trailing, !typeSize.isAccessibilitySize {
-                Text(trailing).font(Theme.label(.caption)).foregroundStyle(Theme.textTertiary)
+            // Apple Music と同じく、iPhone のアルバムの行には長さを出さない
+            if let trailing, !typeSize.isAccessibilitySize, sizes.isWide || !isDense {
+                Text(trailing)
+                    .font(isDense ? .subheadline.monospacedDigit() : Theme.label(.caption))
+                    .foregroundStyle(isDense ? Theme.textSecondary : Theme.textTertiary)
             }
         }
         .contentShape(Rectangle())

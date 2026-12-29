@@ -3,7 +3,7 @@ import SwiftUI
 
 /// タブの中に積むページ。
 ///
-/// タブの中のリンクは必ず `NavigationLink(value: AppRoute…)` で書く。画面を直接渡すリンクは `NavigationPath` に
+/// タブの中のリンクは必ず `NavigationLink(value: AppRoute…)` で書く。画面を直接渡すリンクは `AppNavigator.paths` に
 /// 記録されず、再生画面からページを積んだときに、その画面が「戻る」で飛ばされてしまう
 enum AppRoute: Hashable {
     /// その曲が入っているアルバム／その曲のアーティスト（再生画面のアーティスト名から開く）
@@ -27,6 +27,9 @@ enum AppRoute: Hashable {
     case connectServices
     /// Sonos に登録したミュージックライブラリ（NAS・共有フォルダ）の入り口
     case musicLibrary
+    /// アーティストのページの見出しから開く、すべてのトップソング・アルバム
+    case topSongs([CatalogTrack])
+    case releases(title: String, [ArtistPage.Release])
 }
 
 extension AppRoute {
@@ -80,6 +83,10 @@ struct AppRouteView: View {
             ConnectServicesView()
         case .musicLibrary:
             MusicLibraryView()
+        case .topSongs(let songs):
+            TopSongsView(songs: songs)
+        case let .releases(title, releases):
+            ReleasesView(title: title, releases: releases)
         }
     }
 }
@@ -88,7 +95,7 @@ struct AppRouteView: View {
 @MainActor @Observable
 final class AppNavigator {
     var section: RootView.Section = .home
-    var paths: [RootView.Section: NavigationPath] = [:]
+    var paths: [RootView.Section: [AppRoute]] = [:]
     var showNowPlaying = false
 
     /// 再生画面を閉じ、今のタブにページを積む（Apple Music と同じ）
@@ -96,11 +103,26 @@ final class AppNavigator {
         // 積む動きは見せず、再生画面が下がったらもうそのページが出ているようにする
         var transaction = Transaction()
         transaction.disablesAnimations = showNowPlaying
-        withTransaction(transaction) { paths[section, default: NavigationPath()].append(route) }
+        withTransaction(transaction) { paths[section, default: []].append(route) }
         showNowPlaying = false
     }
 
-    func path(for section: RootView.Section) -> Binding<NavigationPath> {
-        Binding(get: { self.paths[section] ?? NavigationPath() }, set: { self.paths[section] = $0 })
+    func path(for section: RootView.Section) -> Binding<[AppRoute]> {
+        Binding(get: { self.paths[section] ?? [] }, set: { self.paths[section] = $0 })
+    }
+
+    /// ライブラリの中身は、広い画面ではサイドバーの項目、狭い画面では「ライブラリ」のタブの中のページになる。
+    /// 切り替わっても、見ていたページを開いたままにする
+    func adapt(isWide: Bool) {
+        if isWide, section == .library {
+            var path = paths.removeValue(forKey: .library) ?? []
+            let item = RootView.Section.allCases.first { $0.route != nil && $0.route == path.first }
+            if item != nil { path.removeFirst() }
+            section = item ?? .favorites
+            paths[section] = path
+        } else if !isWide, let route = section.route {
+            paths[.library] = [route] + (paths.removeValue(forKey: section) ?? [])
+            section = .library
+        }
     }
 }

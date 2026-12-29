@@ -92,4 +92,65 @@ struct AppNavigatorTests {
         #expect(navigator.paths[.library]?.count == 1)
         #expect(navigator.paths[.home] == nil)
     }
+
+    /// iPad の広い画面ではライブラリの中身がサイドバーの項目になる。幅が変わっても、見ていたページを開いたままにする
+    @Test func keepsThePageWhenTheWindowWidthChanges() throws {
+        let album = AppRoute.album(of: CatalogSong(service: .appleMusic, id: "1"))
+        let favorites = try #require(RootView.Section.favorites.route)
+        let navigator = AppNavigator()
+        navigator.section = .library
+        navigator.paths[.library] = [favorites, album]
+
+        navigator.adapt(isWide: true)
+        #expect(navigator.section == .favorites)
+        #expect(navigator.paths[.favorites] == [album])
+
+        navigator.adapt(isWide: false)
+        #expect(navigator.section == .library)
+        #expect(navigator.paths[.library] == [favorites, album])
+
+        // サイドバーに無いページは、最初の項目の上に積む
+        navigator.paths[.library] = [album]
+        navigator.adapt(isWide: true)
+        #expect(navigator.section == .favorites)
+        #expect(navigator.paths[.favorites] == [album])
+
+        // ライブラリ以外のタブは、そのまま
+        navigator.section = .home
+        navigator.adapt(isWide: false)
+        #expect(navigator.section == .home)
+    }
+
+    /// サイドバーのライブラリの項目。Apple Music は、つないでいて使えるときだけ
+    @Test func sidebarShowsOnlyUsableLibraries() {
+        typealias Section = RootView.Section
+        #expect(Section.library(authorized: true, apiAvailable: true)
+                == [.favorites, .sonosPlaylists, .applePlaylists, .appleAlbums, .musicLibrary])
+        #expect(Section.library(authorized: true, apiAvailable: false) == [.favorites, .sonosPlaylists, .musicLibrary])
+        #expect(Section.library(authorized: false, apiAvailable: nil) == [.favorites, .sonosPlaylists, .connect, .musicLibrary])
+    }
+
+    /// アーティストの画面の「最新リリース」
+    @Test func latestReleaseIsTheNewestDatedAlbum() {
+        func album(_ id: String, _ date: String?) -> CatalogCollection {
+            CatalogCollection(service: .appleMusic, kind: .album, serviceID: id, title: id, subtitle: "", releaseDate: date)
+        }
+        #expect([album("a", "2020-08-05"), album("b", "2026-10-08"), album("c", nil)].latestRelease?.serviceID == "b")
+        #expect([album("c", nil)].latestRelease == nil)
+    }
+
+    /// アーティストの画面では、アルバムと「シングル＆EP」を分け、新しい順に並べる
+    @Test func separatesSinglesFromAlbums() {
+        func album(_ title: String, _ date: String?, detail: String? = nil) -> CatalogCollection {
+            CatalogCollection(service: .appleMusic, kind: .album, serviceID: title, title: title, subtitle: "",
+                              detail: detail, releaseDate: date)
+        }
+        #expect(!album("沈香学", nil).isSingleOrEP)
+        #expect(album("あかねさす頃 - Single", nil).isSingleOrEP)
+        #expect(album("朗らかな皮膚とて不服 - EP", nil).isSingleOrEP)
+        // Spotify は題名ではなく種類で分かる
+        #expect(album("Hello", nil, detail: "シングル · 2024年").isSingleOrEP)
+        #expect([album("a", "2021-02-10"), album("b", nil), album("c", "2026-03-01")]
+            .sorted(by: CatalogCollection.newestFirst).map(\.title) == ["c", "a", "b"])
+    }
 }

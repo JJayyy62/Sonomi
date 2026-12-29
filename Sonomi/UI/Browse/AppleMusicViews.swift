@@ -19,7 +19,7 @@ struct AppleMusicAlbumView: View {
                     title: album.title,
                     subtitle: album.artistName,
                     artist: .artist(ofAlbum: album.id.rawValue, by: album.artistName, service: .appleMusic),
-                    detail: [album.genreNames.first, album.releaseDate.map { String(Calendar.current.component(.year, from: $0)) }]
+                    detail: [album.genreNames.first, album.releaseDate.map { "\(Calendar.current.component(.year, from: $0))年" }]
                         .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
                     badges: badges,
                     play: { store.playAppleMusic(content, shuffle: false) },
@@ -39,7 +39,8 @@ struct AppleMusicAlbumView: View {
                                  trailing: track.duration.map(TimeFormat.display))
                     }
                     .buttonStyle(.plain)
-                    .contextMenu { songMenu(id: track.id.rawValue, title: track.title) }
+                    .rowMenu { songMenu(id: track.id.rawValue, title: track.title) }
+                    .trackListRow(numbered: true)
                 }
             } footer: {
                 if !tracks.isEmpty {
@@ -51,7 +52,7 @@ struct AppleMusicAlbumView: View {
             }
         }
         .listStyle(.plain)
-        .inkBackground()
+        .inkBackground(artwork: album.artwork?.url(width: 600, height: 600))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -123,10 +124,10 @@ struct AppleMusicPlaylistView: View {
                     } label: {
                         TrackRow(title: track.title, subtitle: track.artistName,
                                  artworkURL: track.artwork?.url(width: 120, height: 120),
-                                 trailing: track.duration.map(TimeFormat.display))
+                                 trailing: track.duration.map(TimeFormat.display), dense: true)
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
+                    .rowMenu {
                         Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") {
                             store.enqueueAppleMusic(.song(id: track.id.rawValue, title: track.title), mode: .next)
                         }
@@ -136,11 +137,12 @@ struct AppleMusicPlaylistView: View {
                         AlbumMenuItem(track: .appleMusic(id: track.id.rawValue, title: track.title, artist: track.artistName,
                                                          album: track.albumTitle, duration: track.duration))
                     }
+                    .trackListRow(numbered: false)
                 }
             }
         }
         .listStyle(.plain)
-        .inkBackground()
+        .inkBackground(artwork: playlist.artwork?.url(width: 600, height: 600))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             if let detailed = try? await playlist.with([.tracks]), let loaded = detailed.tracks {
@@ -151,48 +153,14 @@ struct AppleMusicPlaylistView: View {
 }
 
 struct AppleMusicArtistView: View {
-    @Environment(SonosStore.self) private var store
-    @Environment(\.layoutSizes) private var sizes
     let artist: Artist
 
     @State private var topSongs: [Song] = []
     @State private var albums: [Album] = []
 
     var body: some View {
-        List {
-            Section {
-                VStack(spacing: 12) {
-                    ArtworkView(url: artist.artwork?.url(width: 500, height: 500), cornerRadius: sizes.artistPhoto / 2, placeholderSymbol: "music.mic", seed: artist.name)
-                        .frame(width: sizes.artistPhoto, height: sizes.artistPhoto)
-                    Text(artist.name).font(.largeTitle.bold()).multilineTextAlignment(.center)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-
-            if !topSongs.isEmpty {
-                Section("トップソング") {
-                    ForEach(topSongs.prefix(10)) { song in
-                        SongRow(song: song)
-                    }
-                }
-            }
-            if !albums.isEmpty {
-                Section("アルバム") {
-                    ForEach(albums) { album in
-                        NavigationLink(value: AppRoute.appleAlbum(album)) {
-                            TrackRow(title: album.title,
-                                     subtitle: album.releaseDate.map { String(Calendar.current.component(.year, from: $0)) },
-                                     artworkURL: album.artwork?.url(width: 120, height: 120))
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.plain)
-        .inkBackground()
-        .navigationBarTitleDisplayMode(.inline)
+        ArtistPage(artist: CatalogArtist(artist), songs: topSongs.map { CatalogTrack($0) },
+                   albums: albums.map { .init(album: CatalogCollection($0), route: .appleAlbum($0)) })
         .task {
             if let detailed = try? await artist.with([.topSongs, .albums]) {
                 topSongs = detailed.topSongs.map { Array($0) } ?? []

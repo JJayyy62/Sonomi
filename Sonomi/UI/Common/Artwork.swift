@@ -469,6 +469,11 @@ struct GeneratedCover: View {
         }
     }
 
+    /// カバーに合わせてカードに敷く色
+    static func color(for seed: String) -> Color {
+        Color(hue: Double(stableHash(seed) % 360) / 360, saturation: 0.5, brightness: 0.3)
+    }
+
     private static func initial(of seed: String?) -> String? {
         guard let first = seed?.trimmingCharacters(in: .whitespaces).first else { return nil }
         return String(first).uppercased()
@@ -534,6 +539,14 @@ struct ArtworkPalette: Equatable {
             }
         }
         return ArtworkPalette(colors: colors)
+    }
+
+    /// ページやカードに敷く 1 色。9 色の平均を、白い文字と控えめな文字が読める暗さにしたもの
+    var pageColor: Color {
+        let all = colors.map { Self.components(of: $0) }
+        let mean = (0..<3).map { channel in all.map { $0[channel] }.reduce(0, +) / Double(max(1, all.count)) }
+        let scale = min(1, 0.32 / max(mean.max() ?? 1, 0.01))
+        return Color(red: mean[0] * scale, green: mean[1] * scale, blue: mean[2] * scale)
     }
 
     /// 再生画面の背景にかける黒の濃さ（歌詞を表示していないとき）。

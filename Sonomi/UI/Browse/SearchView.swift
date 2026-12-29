@@ -15,6 +15,7 @@ struct SearchView: View {
     @Environment(AppleMusicService.self) private var music
     @Environment(SpotifyService.self) private var spotify
     @Environment(AppNavigator.self) private var navigator
+    @Environment(\.layoutSizes) private var sizes
     @State private var query = ""
     @State private var history = SearchHistory()
     @AppStorage("searchScope") private var scope: Scope = .appleMusic
@@ -39,7 +40,8 @@ struct SearchView: View {
     var body: some View {
         List {
             ChipBar(items: Scope.allCases.map { .init(value: $0, title: $0.title, tint: $0.tint) }, selection: $scope)
-                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 8, trailing: 0))
+                // 一覧の余白（`InkListBackground`）の分を戻し、チップを画面の端まで流せるようにする
+                .listRowInsets(EdgeInsets(top: 4, leading: 20 - sizes.pageMargin, bottom: 8, trailing: 20 - sizes.pageMargin))
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
@@ -206,6 +208,8 @@ struct SearchView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("最近検索した項目をすべて消去")
             }
+            // 広い画面では、見出しの右端も行とそろえる
+            .listRowInsets(.horizontal, sizes.isWide ? 20 : nil)
         }
     }
 
@@ -450,23 +454,27 @@ struct SongRow: View {
     }
 }
 
-private extension CatalogTrack {
+extension CatalogTrack {
     init(_ song: Song) {
         self = .appleMusic(id: song.id.rawValue, title: song.title, artist: song.artistName,
                            album: song.albumTitle, duration: song.duration)
-        artworkURL = song.artwork?.url(width: 120, height: 120)
+        artworkURL = song.artwork?.url(width: 200, height: 200)
         explicit = song.contentRating == .explicit
+        releaseDate = song.releaseDate?.formatted(.iso8601.year().month().day())
     }
 }
 
-private extension CatalogCollection {
+extension CatalogCollection {
     init(_ album: Album) {
         self.init(service: .appleMusic, kind: .album, serviceID: album.id.rawValue, title: album.title,
-                  subtitle: album.artistName, artworkURL: album.artwork?.url(width: 500, height: 500))
+                  subtitle: album.artistName, artworkURL: album.artwork?.url(width: 500, height: 500),
+                  detail: album.releaseDate.map { "\(Calendar.current.component(.year, from: $0))年" },
+                  releaseDate: album.releaseDate.map { $0.formatted(.iso8601.year().month().day()) },
+                  trackCount: album.trackCount)
     }
 }
 
-private extension CatalogArtist {
+extension CatalogArtist {
     init(_ artist: Artist) {
         self.init(service: .appleMusic, serviceID: artist.id.rawValue, name: artist.name,
                   artworkURL: artist.artwork?.url(width: 500, height: 500))

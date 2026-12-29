@@ -48,6 +48,7 @@ struct ChipBar<Value: Hashable>: View {
         var id: Value { value }
     }
 
+    @Environment(\.layoutSizes) private var sizes
     let items: [Item]
     @Binding var selection: Value
 
@@ -84,7 +85,7 @@ struct ChipBar<Value: Hashable>: View {
             }
             // 選択は AppStorage に保存され、withAnimation では動かないので、値の変化を見て枠の幅と色を動かす
             .animation(.smooth(duration: 0.4), value: selection)
-            .padding(.horizontal, 20)
+            .padding(.horizontal, sizes.pageMargin)
         }
         .sensoryFeedback(.selection, trigger: selection)
     }
@@ -105,16 +106,20 @@ extension ChipBar where Value == StreamingService? {
 struct CatalogTile: View {
     @Environment(\.layoutSizes) private var sizes
     let collection: CatalogCollection
+    /// `CoverGrid` の中で、列の幅いっぱいにするか
+    var fillsColumn = false
 
     var body: some View {
         NavigationLink(value: AppRoute.collection(collection)) {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: sizes.coverTextTop) {
                 ArtworkView(url: collection.artworkURL, cornerRadius: 10, seed: collection.title)
-                    .frame(width: sizes.tile, height: sizes.tile)
-                TileText(text: collection.title)
-                TileText(text: collection.subtitle, secondary: true)
+                    .modifier(CoverSize(side: fillsColumn ? nil : sizes.tile))
+                VStack(alignment: .leading, spacing: sizes.coverTextSpacing) {
+                    TileText(text: collection.title)
+                    TileText(text: collection.subtitle, secondary: true)
+                }
             }
-            .frame(width: sizes.tile, alignment: .leading)
+            .frame(width: fillsColumn ? nil : sizes.tile, alignment: .leading)
         }
         .buttonStyle(PressableStyle())
     }
@@ -211,14 +216,15 @@ struct CatalogCollectionView: View {
                                  subtitle: collection.kind == .album && track.artist == collection.subtitle ? nil : track.artist,
                                  artworkURL: collection.kind == .album ? nil : track.artworkURL,
                                  leadingNumber: collection.kind == .album ? (track.number ?? index + 1) : nil,
-                                 trailing: track.duration.map(TimeFormat.display))
+                                 trailing: track.duration.map(TimeFormat.display), dense: true)
                     }
                     .buttonStyle(.plain)
-                    .contextMenu {
+                    .rowMenu {
                         EnqueueMenu(content: track.content)
                         // アルバムの画面では、もうそのアルバムを開いている
                         if collection.kind != .album { AlbumMenuItem(track: track) }
                     }
+                    .trackListRow(numbered: collection.kind == .album)
                 }
             } footer: {
                 if !tracks.isEmpty {
@@ -230,7 +236,7 @@ struct CatalogCollectionView: View {
             }
         }
         .listStyle(.plain)
-        .inkBackground()
+        .inkBackground(artwork: collection.artworkURL)
         .navigationBarTitleDisplayMode(.inline)
         .overlay {
             if loading && tracks.isEmpty { ProgressView() }
@@ -273,43 +279,14 @@ struct ArtistPhoto: View {
 }
 
 struct CatalogArtistView: View {
-    @Environment(\.layoutSizes) private var sizes
     let artist: CatalogArtist
 
     @State private var topTracks: [CatalogTrack] = []
     @State private var albums: [CatalogCollection] = []
 
     var body: some View {
-        List {
-            Section {
-                VStack(spacing: 12) {
-                    ArtistPhoto(artist: artist, size: sizes.artistPhoto)
-                    Text(artist.name).font(.system(.title, weight: .heavy))
-                    ServiceTag(service: artist.service)
-                }
-                .frame(maxWidth: .infinity)
-            }
-            .listRowSeparator(.hidden)
-            .listRowBackground(Color.clear)
-
-            if !topTracks.isEmpty {
-                Section("人気の曲") {
-                    ForEach(topTracks.prefix(10)) { track in CatalogTrackButton(track: track) }
-                }
-            }
-            if !albums.isEmpty {
-                Section("アルバム") {
-                    ForEach(albums) { album in
-                        NavigationLink(value: AppRoute.collection(album)) {
-                            TrackRow(title: album.title, subtitle: album.detail, artworkURL: album.artworkURL)
-                        }
-                    }
-                }
-            }
-        }
-        .listStyle(.plain)
-        .inkBackground()
-        .navigationBarTitleDisplayMode(.inline)
+        ArtistPage(artist: artist, songs: topTracks,
+                   albums: albums.map { .init(album: $0, route: .collection($0)) })
         .task {
             async let top = artist.service.adapter.topTracks(of: artist)
             albums = (try? await artist.service.adapter.albums(of: artist)) ?? []
@@ -584,6 +561,7 @@ struct LinkPlaySheet: View {
 
 /// ライブラリのプレイリスト／アルバムの一覧
 struct CatalogListView: View {
+    @Environment(\.layoutSizes) private var sizes
     let title: String
     let load: @MainActor () async -> [CatalogCollection]
     var problem: () -> String? = { nil }
@@ -592,16 +570,19 @@ struct CatalogListView: View {
     @State private var loading = true
 
     var body: some View {
-        List {
-            ForEach(items) { item in
-                NavigationLink(value: AppRoute.collection(item)) {
-                    TrackRow(title: item.title, subtitle: item.subtitle, artworkURL: item.artworkURL)
+        // Group だと、行と格子が切り替わったときに下の .task がもう一度走る
+        ZStack {
+            if sizes.isWide {
+                CoverGrid {
+                    ForEach(items) { item in
+                        CatalogTile(collection: item, fillsColumn: true)
+                            .contextMenu { EnqueueMenu(content: item.content) }
+                    }
                 }
-                .contextMenu { EnqueueMenu(content: item.content) }
+            } else {
+                list
             }
         }
-        .listStyle(.plain)
-        .inkBackground()
         .navigationTitle(title)
         .overlay {
             if loading {
@@ -616,5 +597,18 @@ struct CatalogListView: View {
             loading = false
         }
         .refreshable { items = await load() }
+    }
+
+    private var list: some View {
+        List {
+            ForEach(items) { item in
+                NavigationLink(value: AppRoute.collection(item)) {
+                    TrackRow(title: item.title, subtitle: item.subtitle, artworkURL: item.artworkURL)
+                }
+                .contextMenu { EnqueueMenu(content: item.content) }
+            }
+        }
+        .listStyle(.plain)
+        .inkBackground()
     }
 }

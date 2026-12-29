@@ -32,7 +32,7 @@ struct WideMiniPlayer: View {
         .contentShape(Capsule())
         .onTapGesture(perform: open)
         .glass(in: Capsule(), interactive: false)
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 40)
         .padding(.bottom, 8)
         .soundSheet(isPresented: $showSound)
         .saveQueuePrompt(isPresented: $showSaveQueue)
@@ -108,16 +108,27 @@ struct WideMiniPlayer: View {
 /// ミニプレイヤーの置き場所。iPhone ではタブの上の欄、iPad の広い画面では画面の下の中央に浮かべる
 struct MiniPlayerPlacement<Wide: View>: ViewModifier {
     let isWide: Bool
+    /// サイドバーの幅。Apple Music と同じく、残りのページの中央に置く
+    let leading: CGFloat
     let transition: Namespace.ID
     let open: () -> Void
     @ViewBuilder let wide: () -> Wide
+
+    /// 画面のキーボードが出ているか。そのままだとキーボードの上に乗って、検索結果を隠してしまう
+    @State private var keyboardIsUp = false
 
     func body(content: Content) -> some View {
         if #available(iOS 26.1, *) {
             content
                 .tabViewBottomAccessory(isEnabled: !isWide) { compact }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    if isWide { wide().matchedTransitionSource(id: "miniPlayer", in: transition) }
+                    if isWide, !keyboardIsUp { wide().padding(.leading, leading).matchedTransitionSource(id: "miniPlayer", in: transition) }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+                    guard let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+                          let screen = (note.object as? UIScreen)?.bounds else { return }
+                    // 外付けキーボードのときに下に出る細い帯は、キーボードに数えない
+                    keyboardIsUp = screen.intersection(frame).height > 150
                 }
         } else {
             // 26.0 では欄を出し入れできないので、iPad でもタブの欄に置く

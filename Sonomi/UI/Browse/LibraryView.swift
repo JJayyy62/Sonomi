@@ -32,13 +32,15 @@ struct LibraryView: View {
                 Text("Sonosに登録した、NASや共有フォルダの音楽です。")
             }
         }
-        .inkBackground()
+        .inkBackground(grouped: true)
         .navigationTitle("ライブラリ")
     }
 }
 
 /// Sonos に登録したミュージックライブラリ（NAS・共有フォルダ）の入り口
 struct MusicLibraryView: View {
+    @Environment(\.layoutSizes) private var sizes
+
     var body: some View {
         List {
             link("アーティスト", symbol: "music.mic", id: "A:ALBUMARTIST")
@@ -47,9 +49,9 @@ struct MusicLibraryView: View {
             link("ジャンル", symbol: "guitars", id: "A:GENRE")
             link("読み込んだプレイリスト", symbol: "list.bullet.rectangle", id: "A:PLAYLISTS")
         }
-        .inkBackground()
+        .inkBackground(grouped: true)
         .navigationTitle("ミュージックライブラリ")
-        .navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleDisplayMode(sizes.isWide ? .inlineLarge : .inline)
     }
 
     private func link(_ title: String, symbol: String, id: String) -> some View {
@@ -84,6 +86,7 @@ private struct LibraryLink: View {
 /// Sonos の ContentDirectory を汎用的にブラウズする画面
 struct BrowseView: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     let title: String
     let objectID: String
     var container: DIDLItem?
@@ -93,14 +96,58 @@ struct BrowseView: View {
     @State private var failed = false
 
     private var tracks: [DIDLItem] { items.filter { !$0.isContainer } }
+    private var albumArtwork: URL? {
+        container?.artworkURL(host: store.artworkHost) ?? tracks.first?.artworkURL(host: store.artworkHost)
+    }
     private var showsAlbumHeader: Bool { container?.isAlbumLike == true && !tracks.isEmpty }
 
     var body: some View {
+        // Group だと、行と格子が切り替わったときに下の .task がもう一度走る
+        ZStack {
+            if sizes.isWide, Self.showsCovers(items, in: objectID) { grid } else { list }
+        }
+        .navigationTitle(showsAlbumHeader ? "" : title)
+        .toolbarTitleDisplayMode(showsAlbumHeader ? .inline : sizes.isWide ? .inlineLarge : .large)
+        .overlay {
+            if loading {
+                ProgressView()
+            } else if failed {
+                ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle")
+            } else if items.isEmpty {
+                ContentUnavailableView("項目がありません", systemImage: "music.note.list")
+            }
+        }
+        .task { await load() }
+        .refreshable { await load() }
+        .onChange(of: store.sonosPlaylistsRevision) { _, _ in
+            if objectID == "SQ:" { Task { await load() } }
+        }
+    }
+
+    /// 広い画面で、行ではなくジャケットを並べて見せる一覧か（お気に入りと、アルバムやプレイリストだけの一覧）
+    static func showsCovers(_ items: [DIDLItem], in objectID: String) -> Bool {
+        guard !items.isEmpty else { return false }
+        return objectID == "FV:2" || items.allSatisfy { $0.isBrowsable && $0.isAlbumLike }
+    }
+
+    private var grid: some View {
+        CoverGrid {
+            ForEach(items) { item in
+                if item.isFavorite {
+                    FavoriteTile(favorite: item, fillsColumn: true)
+                } else {
+                    BrowseTile(item: item).contextMenu { menu(for: item) }
+                }
+            }
+        }
+    }
+
+    private var list: some View {
         List {
             if showsAlbumHeader, let container {
                 Section {
                     AlbumHeader(
-                        artworkURL: container.artworkURL(host: store.artworkHost) ?? tracks.first?.artworkURL(host: store.artworkHost),
+                        artworkURL: albumArtwork,
                         title: container.title,
                         subtitle: container.artist ?? tracks.first?.artist,
                         detail: "\(tracks.count)曲",
@@ -132,7 +179,8 @@ struct BrowseView: View {
                                 trailing: item.durationSeconds.map(TimeFormat.display))
                         }
                         .buttonStyle(.plain)
-                        .contextMenu { menu(for: item) }
+                        .rowMenu(showsButton: sizes.isWide || showsAlbumHeader) { menu(for: item) }
+                        .modifier(AlbumRowIfNeeded(isAlbum: showsAlbumHeader))
                         .swipeActions(edge: .leading) {
                             Button { store.enqueue(item, mode: .next) } label: {
                                 Label("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward")
@@ -150,23 +198,7 @@ struct BrowseView: View {
             }
         }
         .listStyle(.plain)
-        .inkBackground()
-        .navigationTitle(showsAlbumHeader ? "" : title)
-        .navigationBarTitleDisplayMode(showsAlbumHeader ? .inline : .large)
-        .overlay {
-            if loading {
-                ProgressView()
-            } else if failed {
-                ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle")
-            } else if items.isEmpty {
-                ContentUnavailableView("項目がありません", systemImage: "music.note.list")
-            }
-        }
-        .task { await load() }
-        .refreshable { await load() }
-        .onChange(of: store.sonosPlaylistsRevision) { _, _ in
-            if objectID == "SQ:" { Task { await load() } }
-        }
+        .inkBackground(artwork: showsAlbumHeader ? albumArtwork : nil)
     }
 
     @ViewBuilder
@@ -200,6 +232,15 @@ struct BrowseView: View {
     }
 }
 
+/// 上にジャケットのある一覧の曲だけ、アルバムの曲の行にする
+private struct AlbumRowIfNeeded: ViewModifier {
+    let isAlbum: Bool
+
+    func body(content: Content) -> some View {
+        if isAlbum { content.trackListRow(numbered: true) } else { content }
+    }
+}
+
 /// アルバム／プレイリストのヘッダー
 struct AlbumHeader: View {
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -216,64 +257,121 @@ struct AlbumHeader: View {
     let shuffle: () -> Void
 
     var body: some View {
-        VStack(spacing: 10) {
-            ArtworkView(url: artworkURL, cornerRadius: 24, seed: title)
+        if sizes.isWide, !typeSize.isAccessibilitySize { wide } else { stacked }
+    }
+
+    /// iPad の広い画面。iPad の Apple Music と同じく、左にジャケット、右に題名とボタンを置き、ボタンの下端をジャケットにそろえる
+    private var wide: some View {
+        HStack(spacing: 34) {
+            ArtworkView(url: artworkURL, cornerRadius: 10, seed: title)
                 .frame(width: sizes.headerArtwork, height: sizes.headerArtwork)
-                .shadow(color: .black.opacity(0.5), radius: 22, y: 12)
-                .padding(.top, 8)
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+            VStack(alignment: .leading, spacing: 0) {
+                Spacer(minLength: 0)
+                Text(title)
+                    .font(.title2.bold())
+                    .lineLimit(3)
+                    .accessibilityAddTraits(.isHeader)
+                if let subtitle {
+                    if let artist, let navigator {
+                        Button { navigator.open(artist) } label: {
+                            Text(subtitle).font(.title3).lineLimit(2).contentShape(Rectangle())
+                        }
+                        .buttonStyle(PressableStyle())
+                        .accessibilityHint("アーティストへ移動します")
+                    } else {
+                        Text(subtitle).font(.title3).lineLimit(2)
+                    }
+                }
+                info
+                .padding(.top, 4)
+                Spacer(minLength: 0)
+                buttons
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(height: sizes.headerArtwork)
+        .padding(.bottom, 34)
+    }
+
+    /// iPhone。Apple Music（画面写真、2026-12-29）と同じく、ジャケットの下の中央に題名とボタンを置く
+    private var stacked: some View {
+        VStack(spacing: 2) {
+            ArtworkView(url: artworkURL, cornerRadius: 10, seed: title)
+                .frame(width: sizes.headerArtwork, height: sizes.headerArtwork)
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+                .padding(.bottom, 20)
             Text(title)
-                .font(.system(.title2, weight: .heavy))
-                .multilineTextAlignment(.center)
+                .font(.title2.bold())
+                .accessibilityAddTraits(.isHeader)
             if let subtitle {
-                let name = Text(subtitle)
-                    .font(.title3)
-                    .foregroundStyle(.white.opacity(0.8))
-                    .multilineTextAlignment(.center)
+                let name = Text(subtitle).font(.title3)
                 if let artist, let navigator {
                     // リスト全体の行が押せるようにならないよう、リンクではなくボタンにする
                     Button { navigator.open(artist) } label: {
-                        // 押せることが、色ではなく記号でも分かるようにする
-                        HStack(spacing: 5) {
-                            name
-                            Image(systemName: "chevron.forward")
-                                .font(.footnote.weight(.semibold))
-                                .foregroundStyle(Theme.textSecondary)
-                                .accessibilityHidden(true)
-                        }
-                        .frame(minHeight: 44)
-                        .contentShape(Rectangle())
+                        name.frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle())
-                    .padding(.vertical, -8)
+                    .padding(.vertical, -9)
                     .accessibilityHint("アーティストへ移動します")
                 } else {
                     name
                 }
             }
-            if let detail {
-                Text(detail).font(.footnote).foregroundStyle(Theme.textSecondary)
+            // 1 行に収まらないときは、音質を下の行に送る
+            ViewThatFits(in: .horizontal) {
+                info
+                VStack(spacing: 2) { infoItems }.modifier(InfoStyle())
             }
-            if !badges.isEmpty {
-                HStack(spacing: 8) {
-                    ForEach(badges, id: \.self) { badge in
-                        Label(Self.label(for: badge), systemImage: badge.symbol)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            // 文字が大きいときは横に並べると切れるので、縦に並べる
-            let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 14))
-            layout {
-                PillButton(title: "再生", symbol: "play.fill", primary: true, action: play)
-                PillButton(title: "シャッフル", symbol: "shuffle", action: shuffle)
-            }
-            // 広い画面で、ボタンが端から端まで伸びないようにする（iPhone の幅では、ここまで広がらない）
-            .frame(maxWidth: LayoutSizes.buttonRowMaxWidth)
-            .padding(.top, 6)
+            buttons.padding(.top, 14)
         }
+        .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)
-        .padding(.bottom, 8)
+        .padding(.top, 8)
+        .padding(.bottom, 24)
+    }
+
+    private var info: some View {
+        HStack(spacing: 6) { infoItems }.modifier(InfoStyle())
+    }
+
+    @ViewBuilder
+    private var infoItems: some View {
+        if let detail { Text(detail) }
+        ForEach(badges, id: \.self) { Label(Self.label(for: $0), systemImage: $0.symbol) }
+    }
+
+    private struct InfoStyle: ViewModifier {
+        func body(content: Content) -> some View {
+            content
+                .labelStyle(.titleAndIcon)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(Theme.textSecondary)
+        }
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 14) {
+            Button(action: shuffle) {
+                Image(systemName: "shuffle")
+                    .font(.system(size: 20, weight: .semibold))
+                    .frame(width: 48, height: 48)
+                    .glass(in: Circle())
+            }
+            .accessibilityLabel("シャッフル")
+            Button(action: play) {
+                HStack(spacing: 7) {
+                    Image(systemName: "play.fill").accessibilityHidden(true)
+                    Text("再生")
+                }
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(Theme.onAccent)
+                .padding(.horizontal, 16)
+                .frame(minWidth: 160, minHeight: 48)
+                .glassCapsule(Theme.accent)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     static func label(for badge: AudioQuality.Badge) -> String {
