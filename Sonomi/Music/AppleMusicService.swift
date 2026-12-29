@@ -2,15 +2,6 @@ import Foundation
 import MusicKit
 import Observation
 
-struct AppleMusicSearchResults {
-    var songs: [Song] = []
-    var albums: [Album] = []
-    var playlists: [Playlist] = []
-    var artists: [Artist] = []
-
-    var isEmpty: Bool { songs.isEmpty && albums.isEmpty && playlists.isEmpty && artists.isEmpty }
-}
-
 enum AppleMusicItem: Identifiable, Hashable {
     case album(Album)
     case playlist(Playlist)
@@ -94,9 +85,11 @@ final class AppleMusicService {
         }
     }
 
-    func search(_ term: String) async throws -> AppleMusicSearchResults {
+    func search(_ term: String) async throws -> SearchHits {
         var request = MusicCatalogSearchRequest(term: term, types: [Song.self, Album.self, Playlist.self, Artist.self])
-        request.limit = 20
+        // Apple Music の 1 回の上限
+        request.limit = 25
+        request.includeTopResults = true
         let response: MusicCatalogSearchResponse
         do {
             response = try await request.response()
@@ -105,11 +98,20 @@ final class AppleMusicService {
             noteAPIFailure(error)
             throw error
         }
-        return AppleMusicSearchResults(
-            songs: Array(response.songs),
-            albums: Array(response.albums),
-            playlists: Array(response.playlists),
-            artists: Array(response.artists))
+        return SearchHits(songs: response.songs.map { SearchHit($0) },
+                          artists: response.artists.map { SearchHit($0) },
+                          albums: response.albums.map { SearchHit($0) },
+                          playlists: response.playlists.map { SearchHit($0) },
+                          top: response.topResults.compactMap { result in
+                              switch result {
+                              case .song(let song): SearchHit(song)
+                              case .artist(let artist): SearchHit(artist)
+                              case .album(let album): SearchHit(album)
+                              case .playlist(let playlist): SearchHit(playlist)
+                              default: nil
+                              }
+                          },
+                          term: term)
     }
 
     enum CatalogType: String { case songs, albums }
@@ -295,5 +297,18 @@ final class AppleMusicService {
     private static func artworkURL(_ value: Any?) -> URL? {
         guard let artwork = value as? [String: Any], let template = artwork["url"] as? String else { return nil }
         return URL(string: template.replacingOccurrences(of: "{w}", with: "400").replacingOccurrences(of: "{h}", with: "400"))
+    }
+}
+
+private extension SearchHit {
+    init(_ song: Song) { self.init(item: .song(CatalogTrack(song))) }
+    init(_ artist: Artist) { self.init(item: .artist(CatalogArtist(artist), .appleArtist(artist))) }
+    init(_ album: Album) { self.init(item: .album(CatalogCollection(album), .appleAlbum(album))) }
+
+    init(_ playlist: Playlist) {
+        let collection = CatalogCollection(service: .appleMusic, kind: .playlist, serviceID: playlist.id.rawValue,
+                                           title: playlist.name, subtitle: playlist.curatorName ?? "",
+                                           artworkURL: playlist.artwork?.url(width: 200, height: 200))
+        self.init(item: .playlist(collection, .applePlaylist(playlist)))
     }
 }

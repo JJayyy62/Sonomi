@@ -15,9 +15,9 @@ enum ITunesCatalog {
     }
 
     static func search(_ term: String) async throws -> CatalogSearchResults {
-        async let songs = request("search", ["term": term, "entity": "song", "limit": "25"])
-        async let albums = request("search", ["term": term, "entity": "album", "limit": "20"])
-        async let artists = request("search", ["term": term, "entity": "musicArtist", "limit": "10"])
+        async let songs = request("search", ["term": term, "entity": "song", "limit": "50"])
+        async let albums = request("search", ["term": term, "entity": "album", "limit": "50"])
+        async let artists = request("search", ["term": term, "entity": "musicArtist", "limit": "25"])
         let songItems = try await songs
         let albumItems = try await albums
         let artistItems = try await artists
@@ -63,7 +63,7 @@ enum ITunesCatalog {
         collect(items)
         let missing = needsName.map(\.serviceID).filter { namesByArtist[$0] == nil }
         if !missing.isEmpty,
-           let songs = try? await request("lookup", ["id": missing.prefix(10).joined(separator: ","),
+           let songs = try? await request("lookup", ["id": missing.prefix(25).joined(separator: ","),
                                                      "entity": "song", "limit": "5"]) {
             collect(songs.filter { $0.wrapperType == "track" })
         }

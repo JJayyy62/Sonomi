@@ -16,22 +16,15 @@ struct SearchView: View {
     @Environment(SpotifyService.self) private var spotify
     @Environment(AppNavigator.self) private var navigator
     @Environment(\.layoutSizes) private var sizes
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var query = ""
     @State private var history = SearchHistory()
     @AppStorage("searchScope") private var scope: Scope = .appleMusic
-    @State private var results = AppleMusicSearchResults()
-    @State private var spotifyResults = CatalogSearchResults()
-    /// MusicKit が使えないときの Apple Music 検索結果（公開検索API）
-    @State private var appleFallbackResults = CatalogSearchResults()
+    @State private var hits = SearchHits()
+    /// 結果をどの種類に絞るか
+    @State private var filter: SearchHits.Kind = .top
     @State private var searchError: String?
     @State private var showLink = false
-    @State private var libraryResults: [LibrarySection] = []
-
-    struct LibrarySection: Identifiable {
-        let title: String
-        let items: [DIDLItem]
-        var id: String { title }
-    }
     @State private var searching = false
     /// 最後まで探し終えた検索（入力の途中で「見つかりません」を出さないため）
     @State private var finishedSearch: String?
@@ -45,10 +38,19 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
-            switch scope {
-            case .appleMusic: appleMusicResults
-            case .spotify: spotifyResultList
-            case .library: libraryResultList
+            if scope == .spotify, !spotify.isConnected {
+                ServiceConnectCard(service: .spotify)
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+            } else if !term.isEmpty {
+                FilterBar(kinds: SearchHits.Kind.filters(for: scope.service), selection: $filter)
+                    .listRowInsets(EdgeInsets(top: 0, leading: 20 - sizes.pageMargin, bottom: 6, trailing: 20 - sizes.pageMargin))
+                    .listRowSeparator(.hidden, edges: .top)
+                    .alignmentGuide(.listRowSeparatorLeading) { _ in sizes.pageMargin }
+                    .alignmentGuide(.listRowSeparatorTrailing) { $0.width }
+                    .listRowBackground(Color.clear)
+                searchErrorRow
+                ForEach(hits.list(filter)) { hitRow($0) }
             }
 
             if showsHistory { historyList }
@@ -73,19 +75,31 @@ struct SearchView: View {
                 ProgressView()
             } else if showsStart {
                 startView
-            } else if finishedSearch == searchKey, hasNoResults {
-                ContentUnavailableView.search(text: query.trimmingCharacters(in: .whitespaces))
+            } else if finishedSearch == searchKey, searchError == nil, hits.list(filter).isEmpty, scope != .spotify || spotify.isConnected {
+                if filter == .playlists, hits.lacksPlaylists {
+                    ContentUnavailableView("プレイリストは検索できません", systemImage: "music.note.list",
+                                           description: Text("理由は 設定 > 音楽サービス > Apple Music で確認できます。"))
+                } else if filter == .top || hits.isEmpty {
+                    ContentUnavailableView.search(text: term)
+                } else {
+                    ContentUnavailableView("\(filter.title)は見つかりませんでした", systemImage: "magnifyingglass",
+                                           description: Text("「\(term)」のほかの検索結果はあります。"))
+                }
             }
+        }
+        // 前の検索対象の結果を、別の検索対象のものとして見せない
+        .onChange(of: scope) {
+            hits = SearchHits()
+            filter = .top
+            searchError = nil
         }
         .task(id: searchKey) {
             let key = searchKey
-            let term = query.trimmingCharacters(in: .whitespaces)
+            let term = term
             guard !term.isEmpty else {
-                results = AppleMusicSearchResults()
-                spotifyResults = CatalogSearchResults()
-                appleFallbackResults = CatalogSearchResults()
+                hits = SearchHits()
+                filter = .top
                 searchError = nil
-                libraryResults = []
                 return
             }
             try? await Task.sleep(for: .milliseconds(350))
@@ -95,46 +109,35 @@ struct SearchView: View {
                 searching = false
                 if !Task.isCancelled { finishedSearch = key }
             }
-            switch scope {
-            case .appleMusic:
-                searchError = nil
-                if !music.usesFallbackSearch {
-                    do {
-                        let found = try await music.search(term)
-                        if !Task.isCancelled {
-                            results = found
-                            appleFallbackResults = CatalogSearchResults()
-                        }
-                        return
-                    } catch {
-                        // 開発者トークンが取れないなどで MusicKit が使えない → 公開検索APIで探す
-                    }
-                }
-                do {
-                    let found = try await ITunesCatalog.search(term)
-                    if !Task.isCancelled {
-                        results = AppleMusicSearchResults()
-                        appleFallbackResults = found
-                    }
-                } catch {
-                    if !Task.isCancelled { searchError = "Apple Musicを検索できませんでした（\(error.localizedDescription)）" }
-                }
-            case .spotify:
-                guard spotify.isConnected else { return }
-                searchError = nil
-                do {
-                    let found = try await spotify.search(term)
-                    if !Task.isCancelled { spotifyResults = found }
-                } catch {
-                    // 通信の失敗を「見つかりません」と取り違えないよう、画面にも出す
-                    if !Task.isCancelled {
-                        spotifyResults = CatalogSearchResults()
-                        searchError = "Spotifyを検索できませんでした（\(error.localizedDescription)）"
-                    }
-                }
-            case .library:
-                await searchLibrary(term)
+            searchError = nil
+            do {
+                guard let found = try await search(term), !Task.isCancelled else { return }
+                hits = found
+            } catch {
+                // 通信の失敗を「見つかりません」と取り違えないよう、画面に出す
+                guard !Task.isCancelled else { return }
+                hits = SearchHits()
+                searchError = "\(scope.title)を検索できませんでした（\(error.localizedDescription)）"
             }
+        }
+    }
+
+    private var term: String { query.trimmingCharacters(in: .whitespaces) }
+
+    private func search(_ term: String) async throws -> SearchHits? {
+        switch scope {
+        case .appleMusic:
+            // 開発者トークンが取れないなどで MusicKit が使えなければ、公開検索 API で探す
+            if !music.usesFallbackSearch, let found = try? await music.search(term) { return found }
+            guard !Task.isCancelled else { return nil }
+            var found = SearchHits(try await ITunesCatalog.search(term), term: term)
+            found.lacksPlaylists = true
+            return found
+        case .spotify:
+            guard spotify.isConnected else { return nil }
+            return SearchHits(try await spotify.search(term), term: term)
+        case .library:
+            return await searchLibrary(term)
         }
     }
 
@@ -142,14 +145,14 @@ struct SearchView: View {
 
     /// 検索欄が空のときに出す。Spotify につないでいないときは、つなぐカードだけを出す
     private var showsHistory: Bool {
-        query.trimmingCharacters(in: .whitespaces).isEmpty
+        term.isEmpty
             && !history.items.isEmpty
             && (scope != .spotify || spotify.isConnected)
     }
 
     /// 検索欄も履歴も空のとき
     private var showsStart: Bool {
-        query.trimmingCharacters(in: .whitespaces).isEmpty
+        term.isEmpty
             && history.items.isEmpty
             && (scope != .spotify || spotify.isConnected)
     }
@@ -169,16 +172,6 @@ struct SearchView: View {
                 .buttonStyle(.glass)
                 .controlSize(.large)
             }
-        }
-    }
-
-    private var hasNoResults: Bool {
-        switch scope {
-        case .appleMusic:
-            return searchError == nil && appleFallbackResults.isEmpty && results.songs.isEmpty && results.albums.isEmpty
-                && results.playlists.isEmpty && results.artists.isEmpty
-        case .spotify: return spotify.isConnected && searchError == nil && spotifyResults.isEmpty
-        case .library: return libraryResults.isEmpty
         }
     }
 
@@ -225,12 +218,12 @@ struct SearchView: View {
     }
 
     /// 開いたことを履歴に残すリンク。`NavigationLink` はタップを知らせてくれないので、同じ見た目のボタンにする
-    private func openButton(_ route: AppRoute, remember item: SearchHistory.Item,
+    private func openButton(_ route: AppRoute, remember item: SearchHistory.Item?,
                             @ViewBuilder label: () -> some View) -> some View {
         Button {
             // 開く途中でもう一度押されても、2 枚積まない
             guard navigator.paths[.search]?.isEmpty ?? true else { return }
-            history.add(item)
+            if let item { history.add(item) }
             navigator.open(route)
         } label: {
             HStack(spacing: 12) {
@@ -253,45 +246,83 @@ struct SearchView: View {
         }
     }
 
-    // MARK: Spotify
+    // MARK: Results
 
     @ViewBuilder
-    private var spotifyResultList: some View {
-        if !spotify.isConnected {
-            ServiceConnectCard(service: .spotify)
-                .listRowSeparator(.hidden)
-                .listRowBackground(Color.clear)
-        } else {
-            searchErrorRow
-            catalogResultList(spotifyResults)
-        }
-    }
-
-    /// Spotify と Apple Music（公開検索API）の共通の結果表示
-    @ViewBuilder
-    private func catalogResultList(_ found: CatalogSearchResults) -> some View {
-        if !found.tracks.isEmpty {
-            Section("曲") {
-                ForEach(found.tracks) { track in songButton(track) }
-            }
-        }
-        if !found.albums.isEmpty {
-            Section("アルバム") {
-                ForEach(found.albums) { album in collectionLink(album) }
-            }
-        }
-        if !found.playlists.isEmpty {
-            Section("プレイリスト") {
-                ForEach(found.playlists) { playlist in collectionLink(playlist) }
-            }
-        }
-        if !found.artists.isEmpty {
-            Section("アーティスト") {
-                ForEach(found.artists) { artist in
-                    artistButton(artist)
+    private func hitRow(_ hit: SearchHit) -> some View {
+        Group {
+            switch hit.item {
+            case .song(let track):
+                let remember = { history.add(.song(track)) }
+                Button {
+                    remember()
+                    store.play(track.content)
+                } label: {
+                    hitLabel(hit, subtitle: [track.artist, filter == .top ? nil : track.album], artworkURL: track.artworkURL,
+                             explicit: track.explicit)
+                }
+                .buttonStyle(.plain)
+                .rowMenu {
+                    EnqueueMenu(content: track.content, onPlay: remember)
+                    AlbumMenuItem(track: track)
+                }
+            case .artist(let artist, let route):
+                openButton(route, remember: .artist(artist)) { hitLabel(hit, subtitle: [], artist: artist) }
+            case .album(let album, let route):
+                openButton(route, remember: .album(album)) {
+                    hitLabel(hit, subtitle: [album.subtitle], artworkURL: album.artworkURL)
+                }
+                .contextMenu { EnqueueMenu(content: album.content) { history.add(.album(album)) } }
+            case .playlist(let playlist, let route):
+                openButton(route, remember: nil) {
+                    hitLabel(hit, subtitle: [playlist.subtitle], artworkURL: playlist.artworkURL)
+                }
+                .contextMenu { EnqueueMenu(content: playlist.content) }
+            case .library(let item, let kind):
+                let artworkURL = item.artworkURL(host: store.artworkHost)
+                if item.isBrowsable {
+                    openButton(.browse(title: item.title, id: item.id, container: item), remember: .library(item)) {
+                        hitLabel(hit, subtitle: [kind == .artists ? nil : item.artist], artworkURL: artworkURL)
+                    }
+                } else {
+                    Button { playLibrary(item) } label: {
+                        hitLabel(hit, subtitle: [item.artist, filter == .top ? nil : item.album], artworkURL: artworkURL)
+                    }
+                    .buttonStyle(.plain)
+                    .rowMenu { libraryMenu(item) }
                 }
             }
         }
+        .frame(minHeight: 76)
+        .listRowInsets(EdgeInsets(top: 0, leading: 20, bottom: 0, trailing: 20))
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 68 }
+        // Apple Music と同じく、区切り線は画面の右端まで引く
+        .alignmentGuide(.listRowSeparatorTrailing) { $0.width + sizes.pageMargin }
+    }
+
+    /// Apple Music と同じく、「上位の検索結果」では種類を頭に付ける（「曲 · アーティスト名」）
+    private func hitLabel(_ hit: SearchHit, subtitle: [String?], artworkURL: URL? = nil, artist: CatalogArtist? = nil,
+                          explicit: Bool = false) -> some View {
+        let parts = (filter == .top || subtitle.isEmpty ? [hit.kind.title] : []) + subtitle.compactMap { $0?.nilIfEmpty }
+        return HStack(spacing: 12) {
+            if let artist {
+                ArtistPhoto(artist: artist, size: 56)
+            } else {
+                ArtworkView(url: artworkURL, cornerRadius: hit.kind == .artists ? 28 : 6, seed: hit.title)
+                    .frame(width: 56, height: 56)
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 5) {
+                    Text(hit.title).font(.subheadline).lineLimit(typeSize.isAccessibilitySize ? 3 : 1)
+                    if explicit { ExplicitBadge() }
+                }
+                if !parts.isEmpty {
+                    Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .contentShape(Rectangle())
     }
 
     @ViewBuilder
@@ -306,8 +337,6 @@ struct SearchView: View {
         }
     }
 
-    // MARK: Apple Music
-
     @ViewBuilder
     private var searchErrorRow: some View {
         if let searchError {
@@ -319,70 +348,7 @@ struct SearchView: View {
         }
     }
 
-    @ViewBuilder
-    private var appleMusicResults: some View {
-        searchErrorRow
-        if music.usesFallbackSearch || !appleFallbackResults.isEmpty {
-            if !query.isEmpty, !appleFallbackResults.isEmpty {
-                Text("プレイリストは検索できません。理由は 設定 > 音楽サービス > Apple Music で確認できます。")
-                    .font(.caption)
-                    .foregroundStyle(Theme.textTertiary)
-                    .listRowSeparator(.hidden)
-                    .listRowBackground(Color.clear)
-            }
-            catalogResultList(appleFallbackResults)
-        } else {
-            if !results.songs.isEmpty {
-                Section("曲") {
-                    ForEach(results.songs) { song in
-                        SongRow(song: song) { history.add(.song(CatalogTrack(song))) }
-                    }
-                }
-            }
-            if !results.albums.isEmpty {
-                Section("アルバム") {
-                    ForEach(results.albums) { album in
-                        openButton(.appleAlbum(album), remember: .album(CatalogCollection(album))) {
-                            TrackRow(title: album.title, subtitle: album.artistName,
-                                     artworkURL: album.artwork?.url(width: 120, height: 120))
-                        }
-                    }
-                }
-            }
-            if !results.playlists.isEmpty {
-                Section("プレイリスト") {
-                    ForEach(results.playlists) { playlist in
-                        NavigationLink(value: AppRoute.applePlaylist(playlist)) {
-                            TrackRow(title: playlist.name, subtitle: playlist.curatorName,
-                                     artworkURL: playlist.artwork?.url(width: 120, height: 120))
-                        }
-                    }
-                }
-            }
-            if !results.artists.isEmpty {
-                Section("アーティスト") {
-                    ForEach(results.artists) { artist in
-                        openButton(.appleArtist(artist), remember: .artist(CatalogArtist(artist))) {
-                            ArtworkView(url: artist.artwork?.url(width: 120, height: 120), cornerRadius: 24, placeholderSymbol: "music.mic", seed: artist.name)
-                                .frame(width: 48, height: 48)
-                            Text(artist.name)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
     // MARK: Library
-
-    @ViewBuilder
-    private var libraryResultList: some View {
-        ForEach(libraryResults) { section in
-            Section(section.title) {
-                ForEach(section.items) { item in libraryRow(item) }
-            }
-        }
-    }
 
     @ViewBuilder
     private func libraryRow(_ item: DIDLItem) -> some View {
@@ -391,66 +357,71 @@ struct SearchView: View {
                 TrackRow(title: item.title, subtitle: item.artist, artworkURL: item.artworkURL(host: store.artworkHost))
             }
         } else {
-            Button {
-                history.add(.library(item))
-                store.play(item)
-            } label: {
+            Button { playLibrary(item) } label: {
                 TrackRow(title: item.title, subtitle: [item.artist, item.album].compactMap { $0 }.joined(separator: " · "),
                          artworkURL: item.artworkURL(host: store.artworkHost))
             }
             .buttonStyle(.plain)
-            .contextMenu {
-                Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
-                Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
-                AlbumMenuItem(track: CatalogTrack(item))
-            }
+            .contextMenu { libraryMenu(item) }
         }
     }
 
-    private func searchLibrary(_ term: String) async {
+    private func playLibrary(_ item: DIDLItem) {
+        history.add(.library(item))
+        store.play(item)
+    }
+
+    @ViewBuilder
+    private func libraryMenu(_ item: DIDLItem) -> some View {
+        Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
+        Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
+        AlbumMenuItem(track: CatalogTrack(item))
+    }
+
+    private func searchLibrary(_ term: String) async -> SearchHits {
         let encoded = term.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? term
-        // 3 つの問い合わせは関係しないので同時に送り（1 つずつ待つと 3 回分待つ）、並びはこれまでどおりにする
+        // 3 つの問い合わせは関係しないので同時に送る（1 つずつ待つと 3 回分待つ）
         async let artists = try? store.browse("A:ALBUMARTIST:\(encoded)", count: 30)
         async let albums = try? store.browse("A:ALBUM:\(encoded)", count: 30)
         async let tracks = try? store.browse("A:TRACKS:\(encoded)", count: 30)
-        let found = [("アーティスト", await artists), ("アルバム", await albums), ("曲", await tracks)]
-        var sections: [LibrarySection] = []
-        for (title, result) in found {
-            if let result, !result.items.isEmpty {
-                sections.append(LibrarySection(title: title, items: result.items))
-            }
+        func hits(_ items: [DIDLItem]?, _ kind: SearchHits.Kind) -> [SearchHit] {
+            (items ?? []).map { SearchHit(item: .library($0, kind)) }
         }
-        guard !Task.isCancelled else { return }
-        libraryResults = sections
+        return SearchHits(songs: hits(await tracks?.items, .songs), artists: hits(await artists?.items, .artists),
+                          albums: hits(await albums?.items, .albums), term: term)
     }
 }
 
-struct SongRow: View {
-    @Environment(SonosStore.self) private var store
-    let song: Song
-    /// タップして再生したときに呼ぶ（検索の履歴に残すため）
-    var onPlay: () -> Void = {}
+/// 検索結果の絞り込み。Apple Music と同じく、選んだものだけ色の付いた枠にする
+private struct FilterBar: View {
+    @Environment(\.layoutSizes) private var sizes
+    let kinds: [SearchHits.Kind]
+    @Binding var selection: SearchHits.Kind
 
     var body: some View {
-        Button {
-            onPlay()
-            store.playAppleMusic(.song(id: song.id.rawValue, title: song.title))
-        } label: {
-            TrackRow(title: song.title,
-                     subtitle: [song.artistName, song.albumTitle].compactMap { $0 }.joined(separator: " · "),
-                     artworkURL: song.artwork?.url(width: 120, height: 120))
-        }
-        .buttonStyle(.plain)
-        .contextMenu {
-            Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") {
-                store.enqueueAppleMusic(.song(id: song.id.rawValue, title: song.title), mode: .next)
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 1) {
+                ForEach(kinds) { kind in
+                    let selected = kind == selection
+                    Button { selection = kind } label: {
+                        Text(kind.title)
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(selected ? Theme.onAccent : .white)
+                            .padding(.horizontal, 13)
+                            .frame(minHeight: 36)
+                            .background(selected ? Theme.accent : .clear, in: Capsule())
+                            // 見た目は 36pt のまま、押せる範囲を 44pt に広げる
+                            .padding(.vertical, 4)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(selected ? .isSelected : [])
+                }
             }
-            Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") {
-                store.enqueueAppleMusic(.song(id: song.id.rawValue, title: song.title), mode: .end)
-            }
-            AlbumMenuItem(track: .appleMusic(id: song.id.rawValue, title: song.title, artist: song.artistName,
-                                             album: song.albumTitle, duration: song.duration))
+            .animation(.smooth(duration: 0.25), value: selection)
+            .padding(.horizontal, sizes.pageMargin)
         }
+        .sensoryFeedback(.selection, trigger: selection)
     }
 }
 
