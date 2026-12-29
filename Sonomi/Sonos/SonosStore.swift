@@ -951,6 +951,7 @@ final class SonosStore {
             do {
                 try await operation(client)
             } catch {
+                SonosFailureLog.record("speaker command", error: error)
                 self.stateLockUntil = .distantPast
                 self.modeLockUntil = .distantPast
                 self.seekLockUntil = .distantPast

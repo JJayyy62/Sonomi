@@ -82,14 +82,22 @@ extension SOAPClient {
     /// position: 0 なら末尾、asNext: true なら現在の曲の次
     @discardableResult
     func addURIToQueue(_ uri: String, metadata: String, position: Int, asNext: Bool) async throws -> Int {
-        let r = try await call(.avTransport, "AddURIToQueue", [
-            Self.instance,
-            ("EnqueuedURI", uri),
-            ("EnqueuedURIMetaData", metadata),
-            ("DesiredFirstTrackNumberEnqueued", String(position)),
-            ("EnqueueAsNext", asNext ? "1" : "0"),
-        ])
-        return Int(r["FirstTrackNumberEnqueued"] ?? "") ?? 0
+        let start = ContinuousClock.now
+        do {
+            let r = try await call(.avTransport, "AddURIToQueue", [
+                Self.instance,
+                ("EnqueuedURI", uri),
+                ("EnqueuedURIMetaData", metadata),
+                ("DesiredFirstTrackNumberEnqueued", String(position)),
+                ("EnqueueAsNext", asNext ? "1" : "0"),
+            ])
+            return Int(r["FirstTrackNumberEnqueued"] ?? "") ?? 0
+        } catch {
+            // 別の形の URI で成功すると、この失敗は画面に出ないので、1 回ごとに残す
+            let kind = uri.split(separator: ":", maxSplits: 1).first.map(String.init) ?? ""
+            SonosFailureLog.record("add to queue (\(kind))", error: error, since: start)
+            throw error
+        }
     }
 
     func removeAllTracksFromQueue() async throws {
