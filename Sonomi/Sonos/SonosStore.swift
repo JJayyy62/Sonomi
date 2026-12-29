@@ -1,3 +1,4 @@
+import Accessibility
 import Foundation
 import Observation
 import SwiftUI
@@ -120,6 +121,7 @@ final class SonosStore {
     /// Sonos に登録されていると分かったサービス（アカウント一覧・お気に入り・キューから推定）
     private(set) var linkedServices: Set<StreamingService> = []
     private(set) var toast: String?
+    @ObservationIgnored private var toastTask: Task<Void, Never>?
     /// Sonos プレイリストを保存するたびに増える（開いている一覧を読み直すため）
     private(set) var sonosPlaylistsRevision = 0
     let lyrics = LyricsStore()
@@ -1681,9 +1683,12 @@ final class SonosStore {
 
     func show(message: String) {
         toast = message
-        Task {
+        AccessibilityNotification.Announcement(message).post()
+        // 同じ知らせが続いたとき、前の知らせの時間切れで消さない
+        toastTask?.cancel()
+        toastTask = Task {
             try? await Task.sleep(for: .seconds(2.5))
-            if self.toast == message { self.toast = nil }
+            if !Task.isCancelled { self.toast = nil }
         }
     }
 }

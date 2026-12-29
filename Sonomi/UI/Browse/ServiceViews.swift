@@ -277,6 +277,8 @@ struct ArtistPhoto: View {
         ArtworkView(url: url ?? artist.artworkURL, cornerRadius: size / 2, placeholderSymbol: "music.mic", seed: artist.name)
             .frame(width: size, height: size)
             .task(id: artist.id) { url = await ArtistPhotos.shared.url(for: artist) }
+            // 名前はいつもそばに文字で出ている
+            .accessibilityHidden(true)
     }
 }
 

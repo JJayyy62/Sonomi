@@ -16,6 +16,7 @@ struct RoomPickerView: View {
                             HStack {
                                 Image(systemName: group.members.count > 1 ? "hifispeaker.2.fill" : "hifispeaker.fill")
                                     .foregroundStyle(Color.appAccent)
+                                    .accessibilityHidden(true)
                                 VStack(alignment: .leading, spacing: 2) {
                                     Text(group.name).font(.headline)
                                     GroupPlaybackLine(playback: store.groupPlayback[group.coordinator.uuid])
