@@ -856,7 +856,8 @@ final class LyricsStore {
     private struct TranslationJob {
         let sheet: LyricSheet
         let language: String
-        let engine: LyricsTranslationEngine
+        /// API キーが無ければ nil（ほかの端末が共有した訳だけを使う）
+        let engine: LyricsTranslationEngine?
         let cacheKey: String
     }
 
@@ -875,18 +876,22 @@ final class LyricsStore {
     @ObservationIgnored private var flights: [String: TranslationFlight] = [:]
 
     /// その曲の翻訳を頼む。同じ依頼をもう送っていれば、それを返す
-    private func flight(for job: TranslationJob, patience: Duration) -> TranslationFlight {
+    /// - Parameter redoing: 訳し直しか。ほかの端末でも、前の訳と入れ替わるようにする
+    private func flight(for job: TranslationJob, engine: LyricsTranslationEngine, redoing: Bool = false,
+                        patience: Duration) -> TranslationFlight {
         if let existing = flights[job.cacheKey] { return existing }
         let (results, continuation) = AsyncThrowingStream.makeStream(of: LyricsTranslationEngine.Translation.self)
         // 曲を変えても止まらないよう、どの画面の処理にも属さない Task で受け取る
         let task = Task { [weak self] in
+            let revision = redoing ? await LyricsDiskCache.shared.nextTranslationRevision(job.cacheKey) : 0
             do {
-                for try await translation in job.engine.translations(of: job.sheet, to: job.language, patience: patience) {
-                    await LyricsDiskCache.shared.saveTranslation(job.cacheKey, translation)
+                for try await translation in engine.translations(of: job.sheet, to: job.language, patience: patience) {
+                    let chosen = await LyricsDiskCache.shared.saveTranslation(job.cacheKey, translation, revision: revision)
                     #if DEBUG
                     print("[Translation] saved \(job.sheet.title): \(translation.model) best=\(translation.isBest)")
                     #endif
-                    continuation.yield(translation)
+                    // ほかの端末が先に訳していれば、その訳を出す
+                    continuation.yield(chosen)
                 }
                 continuation.finish()
             } catch {
@@ -914,7 +919,8 @@ final class LyricsStore {
     /// 訳す必要があれば、その依頼を作る。
     /// 翻訳がオフのとき、歌詞にもともと翻訳が付いている曲、歌詞が翻訳先の言語で書かれている曲は nil
     private static func translationJob(for lines: [LyricLine], title: String, artist: String) -> TranslationJob? {
-        guard let engine = TranslationSettings.engine,
+        let engine = TranslationSettings.engine
+        guard engine != nil || (TranslationSettings.isEnabled && TranslationSharing.isOn),
               !lines.contains(where: { !($0.translation ?? "").isEmpty }) else { return nil }
         let language = TranslationSettings.targetLanguage
         let sheet = LyricSheet(title: title, artist: artist, lyrics: lines)
@@ -932,6 +938,11 @@ final class LyricsStore {
         translationTask = Task { [weak self] in
             if useSaved, let saved = await LyricsDiskCache.shared.loadTranslation(job.cacheKey) {
                 self?.apply(saved, to: lines, language: job.language, for: key)
+                await self?.followShared(job, showing: saved, lines: lines, for: key)
+                return
+            }
+            guard let engine = job.engine else {
+                await self?.followShared(job, showing: nil, lines: lines, for: key)
                 return
             }
             self?.setTranslating(for: key)
@@ -942,10 +953,12 @@ final class LyricsStore {
                     guard let self else { return }
                     // 先読みで頼んでいた・前に再生したときに頼んだ依頼がまだ続いていれば、その訳を待つ。
                     // 曲を変えても依頼は止めない（あとから届く良い訳も保存する。`flight(for:patience:)`）
-                    let flight = self.flight(for: job, patience: Self.translationPatience)
+                    let flight = self.flight(for: job, engine: engine, redoing: !useSaved,
+                                             patience: Self.translationPatience)
                     let translation = try await flight.first.value
                     // あとから届く、より良い訳は保存だけして、次に再生したときに使う（読んでいる途中で訳が変わらないように）
                     self.apply(translation, to: lines, language: job.language, for: key)
+                    await self.followShared(job, showing: translation, lines: lines, for: key)
                     return
                 } catch {
                     guard let self, !Task.isCancelled, !(error is CancellationError),
@@ -956,6 +969,25 @@ final class LyricsStore {
                         return
                     }
                 }
+            }
+        }
+    }
+
+    /// 表示したあと、共有フォルダを見に行くまでの間。iCloud が届けるまで、ふつう数秒から数十秒かかる
+    private static let sharedChecks: [Duration] = [.seconds(5), .seconds(10), .seconds(15), .seconds(30), .seconds(60)]
+
+    /// 2 台で同じ曲を開いて別々に訳したときや、ほかの端末で訳し直したときに、同じ訳にそろえる。
+    /// 共有していなければ、読んでいる途中で訳を変えない
+    private func followShared(_ job: TranslationJob, showing shown: LyricsTranslationEngine.Translation?,
+                              lines: [LyricLine], for key: String) async {
+        guard TranslationSharing.isOn else { return }
+        var shown = shown
+        for delay in Self.sharedChecks {
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, currentKey == key else { return }
+            if let latest = await LyricsDiskCache.shared.loadTranslation(job.cacheKey), latest != shown {
+                apply(latest, to: lines, language: job.language, for: key)
+                shown = latest
             }
         }
     }
@@ -997,10 +1029,10 @@ final class LyricsStore {
     private func pretranslate(_ state: State, key: String, title: String, artist: String) {
         guard case .synced(let lines) = state,
               let job = Self.translationJob(for: Self.keepingTargetTranslations(lines), title: title, artist: artist),
-              flights[job.cacheKey] == nil else { return }
+              let engine = job.engine, flights[job.cacheKey] == nil else { return }
         Task { [weak self] in
             guard await LyricsDiskCache.shared.loadTranslation(job.cacheKey) == nil else { return }
-            _ = self?.flight(for: job, patience: Self.pretranslationPatience)
+            _ = self?.flight(for: job, engine: engine, patience: Self.pretranslationPatience)
         }
     }
 

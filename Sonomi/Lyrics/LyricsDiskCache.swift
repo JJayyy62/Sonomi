@@ -9,12 +9,10 @@ import Foundation
 ///   予備のモデルで訳したものは 3 日
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 actor LyricsDiskCache {
-    static let shared = LyricsDiskCache()
+    static let shared = LyricsDiskCache(sharedTranslations: { TranslationSharing.folder })
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
-    /// 予備のモデルで訳した翻訳など、もっと良くできる見込みのあるもの
-    private static let provisionalTranslationLifetime: TimeInterval = 3 * 24 * 60 * 60
     /// 保存の鍵を版ごとに分けた日時（2026-12-25 00:00 JST）。それより前に保存した歌詞は、もう読まれない
     private static let keyedByVersionSince = Date(timeIntervalSince1970: 1_798_124_400)
 
@@ -31,11 +29,15 @@ actor LyricsDiskCache {
     }
 
     private let directory: URL
+    /// ほかの端末と翻訳を共有するフォルダ。選んでいなければ nil
+    private let sharedTranslations: @Sendable () -> SharedTranslationFolder?
 
     /// `directory`：保存する場所（テストで別の場所を使うため）
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
-        .appendingPathComponent("Lyrics", isDirectory: true)) {
+        .appendingPathComponent("Lyrics", isDirectory: true),
+         sharedTranslations: @escaping @Sendable () -> SharedTranslationFolder? = { nil }) {
         self.directory = directory
+        self.sharedTranslations = sharedTranslations
     }
 
     private func fileURL(for key: String) -> URL {
@@ -99,31 +101,74 @@ actor LyricsDiskCache {
 
     // MARK: 翻訳
 
-    private struct TranslationEntry: Codable {
-        var translation: LyricsTranslationEngine.Translation
-        var savedAt: Date
+    /// 保存してある翻訳。なければ、または期限切れなら nil。
+    /// 共有フォルダを選んであれば、ほかの端末の訳も見て、どの端末でも同じ訳を選ぶ。
+    /// 鍵（`LyricsTranslationEngine.cacheKey`）に頼み方の指紋が入っているので、以前の方式の訳は見つからない
+    func loadTranslation(_ key: String) async -> LyricsTranslationEngine.Translation? {
+        await settledTranslation(key)?.translation
     }
 
-    /// 保存してある翻訳。なければ、または期限切れなら nil。
-    /// 鍵（`LyricsTranslationEngine.cacheKey`）に頼み方の指紋が入っているので、以前の方式の訳は見つからない
-    func loadTranslation(_ key: String) -> LyricsTranslationEngine.Translation? {
-        let url = translationURL(for: key)
+    /// 訳を保存し、共有する。
+    /// - Parameter revision: 訳し直しのときは `nextTranslationRevision` の値
+    /// - Returns: 使う訳。ほかの端末が先に訳していれば、そちらの訳
+    @discardableResult
+    func saveTranslation(_ key: String, _ translation: LyricsTranslationEngine.Translation,
+                         revision: Int = 0) async -> LyricsTranslationEngine.Translation {
+        sweepTranslations()
+        let new = SavedTranslation(translation: translation, savedAt: Date(), revision: revision)
+        let id = Self.translationID(key)
+        if let winner = SavedTranslation.winner(localTranslation(id), new) { write(winner, id: id) }
+        return await settledTranslation(key)?.translation ?? translation
+    }
+
+    /// 「翻訳をやり直す」で作る訳に付ける番号。いまある訳のどれよりも優先されるようにする
+    func nextTranslationRevision(_ key: String) async -> Int {
+        (await settledTranslation(key)?.revision ?? 0) + 1
+    }
+
+    /// この端末に保存してある訳を、すべて共有フォルダに入れる（共有を始めたとき）
+    func shareSavedTranslations() async {
+        guard let folder = sharedTranslations() else { return }
+        let urls = (try? FileManager.default.contentsOfDirectory(at: translationsDirectory, includingPropertiesForKeys: nil)) ?? []
+        let saved = urls.compactMap { url -> (String, SavedTranslation)? in
+            let id = url.deletingPathExtension().lastPathComponent
+            return localTranslation(id).map { (id, $0) }
+        }
+        _ = await folder.within(120) { folder -> Bool? in
+            folder.removeExpired()
+            for (id, entry) in saved { folder.publish(entry, id: id) }
+            return true
+        }
+    }
+
+    /// この端末の訳とほかの端末の訳から使うものを決め、この端末の保存と共有フォルダの両方に反映する
+    private func settledTranslation(_ key: String) async -> SavedTranslation? {
+        let id = Self.translationID(key)
+        guard let folder = sharedTranslations() else { return localTranslation(id) }
+        // もう訳があれば、通信が悪いときに待たせない。なければ、訳し直さずに済むよう少し長く待つ
+        let shared = await folder.within(localTranslation(id) == nil ? 5 : 1) { $0.load(id) }
+        // 待っている間に保存されたものも含めて選ぶ
+        let local = localTranslation(id)
+        let winner = SavedTranslation.winner(local, shared)
+        if let winner, winner != local { write(winner, id: id) }
+        if let winner, winner != shared { _ = await folder.within(2) { $0.publish(winner, id: id); return true } }
+        return winner
+    }
+
+    private func localTranslation(_ id: String) -> SavedTranslation? {
+        let url = translationURL(id)
         guard let data = try? Data(contentsOf: url),
-              let entry = try? JSONDecoder().decode(TranslationEntry.self, from: data) else { return nil }
-        // 予備のモデルで訳したもの、訳せない行があったものは、早めに訳し直す
-        let lifetime = entry.translation.isBest ? Self.foundLifetime : Self.provisionalTranslationLifetime
-        guard Date().timeIntervalSince(entry.savedAt) < lifetime else {
+              let entry = try? JSONDecoder().decode(SavedTranslation.self, from: data) else { return nil }
+        guard !entry.isExpired else {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
-        return entry.translation
+        return entry
     }
 
-    func saveTranslation(_ key: String, _ translation: LyricsTranslationEngine.Translation) {
-        guard let data = try? JSONEncoder().encode(TranslationEntry(translation: translation, savedAt: Date()))
-        else { return }
-        sweepTranslations()
-        let url = translationURL(for: key)
+    private func write(_ entry: SavedTranslation, id: String) {
+        guard let data = try? JSONEncoder().encode(entry) else { return }
+        let url = translationURL(id)
         try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try? data.write(to: url, options: .atomic)
     }
@@ -150,9 +195,13 @@ actor LyricsDiskCache {
         directory.appendingPathComponent("TranslationsByLine", isDirectory: true)
     }
 
-    private func translationURL(for key: String) -> URL {
-        let hash = SHA256.hash(data: Data(key.utf8)).hexString
-        return translationsDirectory.appendingPathComponent(hash).appendingPathExtension("json")
+    /// 保存するファイルの名前。どの端末でも同じになる
+    private static func translationID(_ key: String) -> String {
+        SHA256.hash(data: Data(key.utf8)).hexString
+    }
+
+    private func translationURL(_ id: String) -> URL {
+        translationsDirectory.appendingPathComponent(id).appendingPathExtension("json")
     }
 
     func remove(_ key: String) {

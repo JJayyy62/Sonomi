@@ -109,6 +109,10 @@ struct LyricsSettingsPage: View {
     @AppStorage(TranslationSettings.languageKey) private var translationLanguage = ""
     @State private var geminiKeyDraft = TranslationSettings.apiKey ?? ""
     @State private var hasGeminiKey = TranslationSettings.apiKey != nil
+    @AppStorage(TranslationSharing.nameKey) private var sharedFolderName = ""
+    @State private var choosingFolder = false
+    /// 選んだフォルダについての注意。トーストは設定画面の裏に隠れるので、欄の中に出す
+    @State private var folderWarning: String?
 
     var body: some View {
         Form {
@@ -173,10 +177,45 @@ struct LyricsSettingsPage: View {
                      ? "Google の Gemini で訳し、各行の下に表示します。曲名・アーティスト名と歌詞の本文が Google に送られます。"
                      : "翻訳には、Google AI Studio の API キー（無料）が必要です。キーは端末のキーチェーンに保存されます。翻訳すると、曲名・アーティスト名と歌詞の本文が Google に送られます。")
             }
+
+            Section {
+                if !sharedFolderName.isEmpty {
+                    LabeledContent("共有フォルダ", value: sharedFolderName)
+                }
+                if let folderWarning {
+                    Label(folderWarning, systemImage: "exclamationmark.triangle").font(.footnote)
+                }
+                Button(sharedFolderName.isEmpty ? "フォルダを選ぶ" : "フォルダを変更") { choosingFolder = true }
+                if !sharedFolderName.isEmpty {
+                    Button("共有をやめる", role: .destructive) {
+                        TranslationSharing.stop()
+                        folderWarning = nil
+                        store.lyrics.refreshTranslation()
+                    }
+                }
+            } header: {
+                Text("ほかの端末と翻訳を共有")
+            } footer: {
+                Text("どの端末でも同じ訳を表示します。それぞれの端末で、iCloud Drive の同じフォルダを選んでください。先に作った訳を使い、「翻訳をやり直す」で作った訳はほかの端末でも入れ替わります。")
+            }
+            .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder], onCompletion: shareTranslations)
         }
         .sheetBackground()
         .navigationTitle("歌詞と翻訳")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func shareTranslations(in result: Result<URL, any Error>) {
+        do {
+            let isInICloud = try TranslationSharing.choose(try result.get())
+            folderWarning = isInICloud ? nil : "iCloud Drive の外のフォルダのようです。ほかの端末と共有されない場合があります。"
+            Task {
+                await LyricsDiskCache.shared.shareSavedTranslations()
+                store.lyrics.refreshTranslation()
+            }
+        } catch {
+            folderWarning = "フォルダを開けませんでした（\(error.localizedDescription)）"
+        }
     }
 
     private func saveGeminiKey() {
@@ -264,7 +303,7 @@ struct AboutSettingsPage: View {
                 }
             }
         } message: {
-            Text("保存した歌詞・翻訳・アートワーク・曲名の日本語表記はすべて消え、次に表示するときにインターネットから取り直します。")
+            Text("保存した歌詞・翻訳・アートワーク・曲名の日本語表記はすべて消え、次に表示するときにインターネットから取り直します。共有フォルダの翻訳は消えません。")
         }
     }
 
