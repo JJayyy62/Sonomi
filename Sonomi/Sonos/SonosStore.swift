@@ -811,11 +811,13 @@ final class SonosStore {
         if let group = selectedGroup { hosts.append(group.coordinator.host) }
         hosts += groups.flatMap { $0.members.map(\.host) }
         hosts += knownHosts
-        for host in hosts.uniqued() {
-            if let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty {
-                applyTopology(found)
-                return
-            }
+        let answer = await firstAnswer(from: hosts.uniqued(), stagger: .milliseconds(400)) { host -> [SonosGroup]? in
+            guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty else { return nil }
+            return found
+        }
+        if let answer {
+            applyTopology(answer.value)
+            return
         }
         if groups.isEmpty { connection = .searching }
     }
