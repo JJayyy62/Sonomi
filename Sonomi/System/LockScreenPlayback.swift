@@ -16,7 +16,7 @@ final class LockScreenPlayback {
 
     nonisolated static let liveActivityKey = "lockScreenNowPlaying"
     /// ロック画面・ダイナミックアイランドの音量ボタンを 1 回押したときの変化
-    private static let volumeStep = 2
+    static let volumeStep = 2
 
     /// 一時停止（または Sonos につながらなく）なってからこの時間がたったら、表示を消す
     /// （裏にいる間は消せないので、この時刻を過ぎたら表示を薄くする）
@@ -263,7 +263,8 @@ final class LockScreenPlayback {
         }
     }
 
-    private func changeVolume(by delta: Int) async {
+    /// 音量を今の値から変える（ロック画面のボタンと、キーボードのショートカット）
+    func changeVolume(by delta: Int) async {
         let store = SonosStore.shared
         guard let group = store.selectedGroup else { return }
         // 続けて押している間は、手元の値から続けて変え、グループ内の音量の釣り合いも記録し直さない。

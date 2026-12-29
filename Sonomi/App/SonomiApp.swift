@@ -5,10 +5,12 @@ struct SonomiApp: App {
     @State private var store = SonosStore.shared
     @State private var music = AppleMusicService.shared
     @State private var spotify = SpotifyService.shared
+    @State private var navigator = AppNavigator()
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
         Self.styleNavigationBar()
+        AppCommands.removeUnusedMenus()
         LyricsService.removeLegacySourceSettings()
         // ロック画面のボタンでアプリが裏で起動されたときにも受け取れるよう、起動してすぐ用意する
         LockScreenPlayback.shared.start()
@@ -16,13 +18,14 @@ struct SonomiApp: App {
 
     var body: some Scene {
         WindowGroup {
-            RootView()
+            RootView(navigator: navigator)
                 .environment(store)
                 .environment(music)
                 .environment(spotify)
                 .tint(Theme.accent)
                 .preferredColorScheme(.dark)
         }
+        .commands { AppCommands(store: store, navigator: navigator) }
         .onChange(of: scenePhase) { _, phase in
             // 裏に回ったときに Sonos への問い合わせを止めるか、ロック画面のために続けるかは LockScreenPlayback が決める
             LockScreenPlayback.shared.scenePhaseChanged(phase)

@@ -97,6 +97,52 @@ final class AppNavigator {
     var section: RootView.Section = .home
     var paths: [RootView.Section: [AppRoute]] = [:]
     var showNowPlaying = false
+    /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
+    var panel: NowPlayingView.Panel = .none
+    var showSettings = false
+    /// 検索の画面が出たら、検索欄に入力できるようにする
+    var wantsSearchFocus = false
+
+    /// メニューやショートカットで開く画面
+    enum Command: Equatable { case player, panel(NowPlayingView.Panel), search, settings }
+
+    /// ほかのシートが出ている間は、その下で画面を切り替えない
+    func perform(_ command: Command) {
+        guard !coveredBySheet else { return }
+        apply(command)
+    }
+
+    func apply(_ command: Command) {
+        switch command {
+        case .player:
+            showNowPlaying.toggle()
+        case .panel(let target):
+            // もう開いている欄なら閉じる（再生画面のボタンと同じ）
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.86)) {
+                panel = showNowPlaying && panel == target ? .none : target
+            }
+            showNowPlaying = true
+        case .search:
+            showNowPlaying = false
+            paths[.search] = []
+            section = .search
+            wantsSearchFocus = true
+        case .settings:
+            showSettings = true
+        }
+    }
+
+    /// 再生画面のほかに、シートや確認の表示が出ているか
+    private var coveredBySheet: Bool {
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        var count = 0
+        var shown = window?.rootViewController?.presentedViewController
+        while let controller = shown {
+            count += 1
+            shown = controller.presentedViewController
+        }
+        return count > (showNowPlaying ? 1 : 0)
+    }
 
     /// 再生画面を閉じ、今のタブにページを積む（Apple Music と同じ）
     func open(_ route: AppRoute) {

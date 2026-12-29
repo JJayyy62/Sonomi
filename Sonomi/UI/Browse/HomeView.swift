@@ -8,7 +8,7 @@ struct HomeView: View {
     @State private var appleShelves: [AppleMusicShelf] = []
     @State private var spotifyShelves: [CatalogShelf] = []
     @State private var appleLibraryShelves: [CatalogShelf] = []
-    @State private var showSettings = false
+    @Environment(AppNavigator.self) private var navigator
     @State private var showRooms = false
     /// お気に入りとサービスの棚を一度読み終えたか（読み込み中に「何もない」ときの案内を出さないため）
     @State private var favoritesLoaded = false
@@ -58,7 +58,7 @@ struct HomeView: View {
                 }
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button("設定", systemImage: "gearshape") { showSettings = true }
+                Button("設定", systemImage: "gearshape") { navigator.showSettings = true }
                     .tint(.white)
             }
         }
@@ -76,7 +76,6 @@ struct HomeView: View {
             spotifyShelves = await spotify.homeShelves()
             spotifyLoaded = true
         }
-        .sheet(isPresented: $showSettings) { SettingsView() }
     }
 
     @ViewBuilder

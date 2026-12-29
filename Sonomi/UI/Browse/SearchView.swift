@@ -17,6 +17,7 @@ struct SearchView: View {
     @Environment(AppNavigator.self) private var navigator
     @Environment(\.layoutSizes) private var sizes
     @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var searchFocused: Bool
     @State private var query = ""
     @State private var history = SearchHistory()
     @AppStorage("searchScope") private var scope: Scope = .appleMusic
@@ -61,6 +62,15 @@ struct SearchView: View {
         .navigationTitle("検索")
         // 検索欄はいつも見えるよう、見出しの下に固定する
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: Self.prompt(for: scope))
+        .searchFocused($searchFocused)
+        .task(id: navigator.wantsSearchFocus) {
+            guard navigator.wantsSearchFocus else { return }
+            // タブが切り替わって検索欄が出るまで待つ。出る前に指定しても効かない
+            try? await Task.sleep(for: .milliseconds(400))
+            guard !Task.isCancelled else { return }
+            searchFocused = true
+            navigator.wantsSearchFocus = false
+        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button("リンクから再生", systemImage: "link") { showLink = true }

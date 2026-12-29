@@ -56,9 +56,7 @@ struct RootView: View {
 
     @Environment(AppleMusicService.self) private var music
     @Environment(SonosStore.self) private var store
-    @State private var navigator = AppNavigator()
-    /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
-    @State private var nowPlayingPanel: NowPlayingView.Panel = .none
+    @Bindable var navigator: AppNavigator
     @Namespace private var playerTransition
     @State private var layoutSizes = LayoutSizes.compact
     /// サイドバーを除いた、ページの範囲
@@ -100,7 +98,7 @@ struct RootView: View {
         .tabBarMinimizeBehavior(.onScrollDown)
         .modifier(MiniPlayerPlacement(isWide: layoutSizes.isWide, leading: page.leading, transition: playerTransition,
                                       open: { navigator.showNowPlaying = true }) {
-            WideMiniPlayer(panel: $nowPlayingPanel) { navigator.showNowPlaying = true }
+            WideMiniPlayer(panel: $navigator.panel) { navigator.showNowPlaying = true }
         })
         .sensoryFeedback(.selection, trigger: navigator.section)
         // 「Apple Musicと連携」の項目は、つなぐと消える
@@ -109,12 +107,14 @@ struct RootView: View {
         }
         .background(Theme.ink.ignoresSafeArea())
         .fullScreenCover(isPresented: $navigator.showNowPlaying) {
-            NowPlayingView(panel: $nowPlayingPanel)
+            NowPlayingView(panel: $navigator.panel)
                 .navigationTransition(.zoom(sourceID: "miniPlayer", in: playerTransition))
                 // 下へスワイプして閉じている間、下げた画面の上に元の画面が見えるよう、覆いの背景は透明にする
                 // （再生画面は自分の背景で全体を塗っている）
                 .presentationBackground(.clear)
+                .sheet(isPresented: settingsSheet(overPlayer: true)) { SettingsView() }
         }
+        .sheet(isPresented: settingsSheet(overPlayer: false)) { SettingsView() }
         // 覆い（再生画面）にも、タブの中の画面にも渡す
         .environment(navigator)
         .environment(\.layoutSizes, layoutSizes)
@@ -148,6 +148,12 @@ struct RootView: View {
             #endif
             store.start()
         }
+    }
+
+    /// 設定のシート。再生画面が出ている間は、その上に出す
+    private func settingsSheet(overPlayer: Bool) -> Binding<Bool> {
+        Binding(get: { navigator.showSettings && navigator.showNowPlaying == overPlayer },
+                set: { navigator.showSettings = $0 })
     }
 
     /// タブの中身。積む画面は `AppNavigator` が持ち、再生画面からもページを開ける
