@@ -187,6 +187,10 @@ struct CatalogCollectionView: View {
     let collection: CatalogCollection
 
     @State private var tracks: [CatalogTrack] = []
+    /// 調べたジャケット（鍵は曲の位置。ライブラリの曲には ID がないため）
+    @State private var artworks: [Int: URL] = [:]
+    /// 表紙を読めないプレイリストの、代わりの表紙（4 枚なら並べる）
+    @State private var fallbackCovers: [URL] = []
     @State private var phase = LoadPhase.loading
     /// 「もう一度試す」を押すたびに増える
     @State private var attempt = 0
@@ -196,6 +200,7 @@ struct CatalogCollectionView: View {
             Section {
                 AlbumHeader(
                     artworkURL: collection.artworkURL,
+                    fallbackCovers: fallbackCovers,
                     title: collection.title,
                     subtitle: collection.subtitle,
                     artist: collection.kind == .album
@@ -215,7 +220,7 @@ struct CatalogCollectionView: View {
                     } label: {
                         TrackRow(title: track.title,
                                  subtitle: collection.kind == .album && track.artist == collection.subtitle ? nil : track.artist,
-                                 artworkURL: collection.kind == .album ? nil : track.artworkURL,
+                                 artworkURL: collection.kind == .album ? nil : artworks[index],
                                  leadingNumber: collection.kind == .album ? (track.number ?? index + 1) : nil,
                                  trailing: track.duration.map(TimeFormat.display), dense: true)
                     }
@@ -226,6 +231,10 @@ struct CatalogCollectionView: View {
                         if collection.kind != .album { AlbumMenuItem(track: track) }
                     }
                     .trackListRow(numbered: collection.kind == .album)
+                    .task(id: track) {
+                        guard collection.kind != .album, artworks[index] == nil else { return }
+                        artworks[index] = await TrackArtwork.url(for: track)
+                    }
                 }
                 if phase != .loaded || tracks.isEmpty {
                     TrackListStatus(phase: phase, isEmpty: tracks.isEmpty) { attempt += 1 }
@@ -236,7 +245,7 @@ struct CatalogCollectionView: View {
             }
         }
         .listStyle(.plain)
-        .inkBackground(artwork: collection.artworkURL)
+        .inkBackground(artwork: fallbackCovers.first ?? collection.artworkURL)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -259,6 +268,12 @@ struct CatalogCollectionView: View {
             } catch {
                 phase.fail(error)
             }
+        }
+        .task(id: tracks) {
+            guard collection.kind == .playlist, !tracks.isEmpty, fallbackCovers.isEmpty else { return }
+            let covers = await TrackArtwork.fallbackCovers(for: collection, tracks: tracks)
+            guard !Task.isCancelled else { return }
+            fallbackCovers = covers
         }
     }
 }

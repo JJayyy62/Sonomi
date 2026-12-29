@@ -214,11 +214,11 @@ final class AppleMusicService {
         }
     }
 
-    /// 端末のミュージックライブラリにあるプレイリストの曲（開発者トークンがなくても読める）。
+    /// 端末のミュージックライブラリにあるプレイリスト（開発者トークンがなくても読める）。
     /// Sonos のお気に入りのプレイリスト（ID が p. で始まる）を開くときに使う。
     /// ID で見つからなければ名前で探す（端末のライブラリでの ID が Apple Music の ID と違うことがあるため）
-    func deviceLibraryPlaylistTracks(id: String, name: String) async throws -> [CatalogTrack] {
-        guard isAuthorized else { return [] }
+    private func deviceLibraryPlaylist(id: String, name: String) async throws -> Playlist? {
+        guard isAuthorized else { return nil }
         var byID = MusicLibraryRequest<Playlist>()
         byID.filter(matching: \.id, equalTo: MusicItemID(id))
         var playlist = try? await byID.response().items.first
@@ -227,14 +227,23 @@ final class AppleMusicService {
             byName.filter(matching: \.name, equalTo: name)
             playlist = try await byName.response().items.first
         }
-        guard let playlist else { return [] }
+        return playlist
+    }
+
+    /// 端末のミュージックライブラリにあるプレイリストの表紙（自分で設定した画像も含む）。`musickit://` の URL のことがある
+    func deviceLibraryPlaylistArtwork(id: String, name: String) async -> URL? {
+        (try? await deviceLibraryPlaylist(id: id, name: name))?.artwork?.url(width: 600, height: 600)
+    }
+
+    func deviceLibraryPlaylistTracks(id: String, name: String) async throws -> [CatalogTrack] {
+        guard let playlist = try await deviceLibraryPlaylist(id: id, name: name) else { return [] }
         let detailed = try await playlist.with([.tracks])
         return (detailed.tracks ?? []).map { track in
-            // 端末のライブラリの画像は musickit:// の URL で、画像として読めないので使わない
-            let artwork = track.artwork?.url(width: 300, height: 300).flatMap { $0.scheme?.hasPrefix("http") == true ? $0 : nil }
-            return CatalogTrack(service: .appleMusic, serviceID: "", title: track.title, artist: track.artistName,
-                                album: track.albumTitle, albumID: nil, artworkURL: artwork,
-                                duration: track.duration, number: nil)
+            // 端末のライブラリの画像は musickit:// の URL で、読めないこともある（`TrackArtwork` で確かめて使う）
+            CatalogTrack(service: .appleMusic, serviceID: "", title: track.title, artist: track.artistName,
+                         album: track.albumTitle, albumID: nil,
+                         artworkURL: track.artwork?.url(width: 600, height: 600),
+                         duration: track.duration, number: nil)
         }
     }
 

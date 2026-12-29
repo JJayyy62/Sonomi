@@ -67,11 +67,36 @@ struct BrowseTile: View {
     }
 }
 
+/// アルバム／プレイリストの表紙。`fallbacks`（`TrackArtwork.fallbackCovers`）があれば代わりに出し、4 枚なら 2×2 に並べる
+struct CoverArtwork: View {
+    let url: URL?
+    var fallbacks: [URL] = []
+    let cornerRadius: CGFloat
+    let seed: String
+
+    var body: some View {
+        if fallbacks.count == 4 {
+            Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                ForEach([0, 2], id: \.self) { row in
+                    GridRow {
+                        ArtworkView(url: fallbacks[row], cornerRadius: 0, seed: seed)
+                        ArtworkView(url: fallbacks[row + 1], cornerRadius: 0, seed: seed)
+                    }
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+        } else {
+            ArtworkView(url: fallbacks.first ?? url, cornerRadius: cornerRadius, seed: seed)
+        }
+    }
+}
+
 /// iPad のホームの、いちばん上の棚のカード。iPad の Apple Music の「あなたへのピックアップ」と同じく、
 /// ジャケットの色を敷いた縦長のカードに、ジャケットと文字を収める
 struct FeaturedCard<Caption: View>: View {
     let title: String
     let artworkURL: URL?
+    var fallbackCovers: [URL] = []
     let width: CGFloat
     @ViewBuilder let caption: Caption
 
@@ -79,7 +104,7 @@ struct FeaturedCard<Caption: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            ArtworkView(url: artworkURL, cornerRadius: 6, seed: title)
+            CoverArtwork(url: artworkURL, fallbacks: fallbackCovers, cornerRadius: 6, seed: title)
                 .frame(width: width - 32, height: width - 32)
             Spacer(minLength: 8)
             caption
@@ -95,8 +120,8 @@ struct FeaturedCard<Caption: View>: View {
         .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.15), lineWidth: 0.5))
         .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-        .task(id: artworkURL) { 
-            let palette = await ArtworkPalette.load(from: artworkURL)
+        .task(id: fallbackCovers.first ?? artworkURL) {
+            let palette = await ArtworkPalette.load(from: fallbackCovers.first ?? artworkURL)
             // 画像を出せないときは、名前から作ったカバーと同じ色にする
             color = palette == .fallback ? GeneratedCover.color(for: title) : palette.pageColor
         }

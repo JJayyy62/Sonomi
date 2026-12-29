@@ -323,12 +323,20 @@ struct FavoriteTile: View {
     let favorite: DIDLItem
     /// `CoverGrid` の中で、列の幅いっぱいにするか
     var fillsColumn = false
+    /// 表紙を読めないプレイリストの、代わりの表紙
+    @State private var fallbackCovers: [URL] = []
 
     var body: some View {
         if let collection = openableCollection {
             NavigationLink(value: AppRoute.collection(collection)) { tile }
                 .buttonStyle(PressableStyle())
                 .contextMenu { menu }
+                .task(id: collection) {
+                    guard collection.kind == .playlist else { return }
+                    let covers = await TrackArtwork.fallbackCovers(for: collection)
+                    guard !Task.isCancelled else { return }
+                    fallbackCovers = covers
+                }
         } else {
             Button { store.playFavorite(favorite) } label: { tile }
                 .buttonStyle(PressableStyle())
@@ -349,11 +357,12 @@ struct FavoriteTile: View {
     private var tile: some View {
         if sizes.isWide, !fillsColumn {
             FeaturedCard(title: favorite.title, artworkURL: favorite.artworkURL(host: store.artworkHost),
-                         width: sizes.featuredTile) { caption }
+                         fallbackCovers: fallbackCovers, width: sizes.featuredTile) { caption }
                 .overlay(alignment: .topTrailing) { playingMark.padding(16) }
         } else {
             VStack(alignment: .leading, spacing: sizes.coverTextTop) {
-                ArtworkView(url: favorite.artworkURL(host: store.artworkHost), cornerRadius: 10, seed: favorite.title)
+                CoverArtwork(url: favorite.artworkURL(host: store.artworkHost), fallbacks: fallbackCovers,
+                             cornerRadius: 10, seed: favorite.title)
                     .modifier(CoverSize(side: fillsColumn ? nil : sizes.featuredTile))
                     .overlay(alignment: .bottomTrailing) { playingMark }
                 TileText(text: favorite.title)

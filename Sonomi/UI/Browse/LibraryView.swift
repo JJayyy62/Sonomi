@@ -250,6 +250,8 @@ struct AlbumHeader: View {
     @Environment(\.layoutSizes) private var sizes
     @Environment(AppNavigator.self) private var navigator: AppNavigator?
     let artworkURL: URL?
+    /// `artworkURL` を読めないときに、代わりに使う画像（`CoverArtwork`）
+    var fallbackCovers: [URL] = []
     let title: String
     let subtitle: String?
     /// アーティスト名（`subtitle`）を押すと開くページ。nil なら押せない
@@ -263,10 +265,14 @@ struct AlbumHeader: View {
         if sizes.isWide, !typeSize.isAccessibilitySize { wide } else { stacked }
     }
 
+    private var cover: some View {
+        CoverArtwork(url: artworkURL, fallbacks: fallbackCovers, cornerRadius: 10, seed: title)
+    }
+
     /// iPad の広い画面。iPad の Apple Music と同じく、左にジャケット、右に題名とボタンを置き、ボタンの下端をジャケットにそろえる
     private var wide: some View {
         HStack(spacing: 34) {
-            ArtworkView(url: artworkURL, cornerRadius: 10, seed: title)
+            cover
                 .frame(width: sizes.headerArtwork, height: sizes.headerArtwork)
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
             VStack(alignment: .leading, spacing: 0) {
@@ -300,7 +306,7 @@ struct AlbumHeader: View {
     /// iPhone。Apple Music（画面写真、2026-12-29）と同じく、ジャケットの下の中央に題名とボタンを置く
     private var stacked: some View {
         VStack(spacing: 2) {
-            ArtworkView(url: artworkURL, cornerRadius: 10, seed: title)
+            cover
                 .frame(width: sizes.headerArtwork, height: sizes.headerArtwork)
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
                 .padding(.bottom, 20)
