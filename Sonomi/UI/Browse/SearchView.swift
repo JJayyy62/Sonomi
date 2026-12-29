@@ -24,7 +24,9 @@ struct SearchView: View {
     @State private var hits = SearchHits()
     /// 結果をどの種類に絞るか
     @State private var filter: SearchHits.Kind = .top
-    @State private var searchError: String?
+    @State private var searchError: LoadFailure?
+    /// 「もう一度試す」を押すたびに増える
+    @State private var attempt = 0
     @State private var showLink = false
     @State private var searching = false
     /// 最後まで探し終えた検索（入力の途中で「見つかりません」を出さないため）
@@ -102,32 +104,34 @@ struct SearchView: View {
             hits = SearchHits()
             filter = .top
             searchError = nil
+            finishedSearch = nil
         }
-        .task(id: searchKey) {
+        .task(id: "\(searchKey)|\(attempt)") {
             let key = searchKey
             let term = term
             guard !term.isEmpty else {
                 hits = SearchHits()
                 filter = .top
                 searchError = nil
+                finishedSearch = nil
                 return
             }
+            // 結果から開いたページから戻ったときにも呼ばれる。同じ検索の結果があれば、そのまま見せる
+            guard finishedSearch != key || searchError != nil else { return }
             try? await Task.sleep(for: .milliseconds(350))
             guard !Task.isCancelled else { return }
             searching = true
-            defer {
-                searching = false
-                if !Task.isCancelled { finishedSearch = key }
-            }
+            defer { searching = false }
             searchError = nil
             do {
                 guard let found = try await search(term), !Task.isCancelled else { return }
                 hits = found
+                finishedSearch = key
             } catch {
                 // 通信の失敗を「見つかりません」と取り違えないよう、画面に出す
                 guard !Task.isCancelled else { return }
                 hits = SearchHits()
-                searchError = "\(scope.title)を検索できませんでした（\(error.localizedDescription)）"
+                searchError = LoadFailure(error)
             }
         }
     }
@@ -350,9 +354,8 @@ struct SearchView: View {
     @ViewBuilder
     private var searchErrorRow: some View {
         if let searchError {
-            Label(searchError, systemImage: "exclamationmark.triangle")
-                .font(.subheadline)
-                .foregroundStyle(Theme.textSecondary)
+            LoadFailedView(title: "\(scope.title)を検索できませんでした", message: searchError.message) { attempt += 1 }
+                .frame(maxWidth: .infinity)
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
         }

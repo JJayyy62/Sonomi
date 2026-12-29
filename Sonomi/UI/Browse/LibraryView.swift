@@ -112,7 +112,10 @@ struct BrowseView: View {
             if loading {
                 ProgressView()
             } else if failed {
-                ContentUnavailableView("読み込めませんでした", systemImage: "exclamationmark.triangle")
+                // 読み込む先は Sonos のスピーカーなので、インターネットではなくスピーカーとの接続を案内する
+                LoadFailedView(title: "読み込めませんでした", message: "スピーカーが同じWi-Fiにあるか確かめてください。") {
+                    Task { await load() }
+                }
             } else if items.isEmpty {
                 ContentUnavailableView("項目がありません", systemImage: "music.note.list")
             }

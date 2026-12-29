@@ -597,6 +597,7 @@ private struct SoundSheet: ViewModifier {
                         ToolbarItem(placement: .confirmationAction) { Button("完了") { isPresented = false } }
                     }
             }
+            .sonosToast()
             .compactDetents([.medium, .large])
         }
     }

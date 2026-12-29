@@ -187,8 +187,9 @@ struct CatalogCollectionView: View {
     let collection: CatalogCollection
 
     @State private var tracks: [CatalogTrack] = []
-    @State private var loading = true
-    @State private var failed = false
+    @State private var phase = LoadPhase.loading
+    /// 「もう一度試す」を押すたびに増える
+    @State private var attempt = 0
 
     var body: some View {
         List {
@@ -226,6 +227,9 @@ struct CatalogCollectionView: View {
                     }
                     .trackListRow(numbered: collection.kind == .album)
                 }
+                if phase != .loaded || tracks.isEmpty {
+                    TrackListStatus(phase: phase, isEmpty: tracks.isEmpty) { attempt += 1 }
+                }
             } footer: {
                 if !tracks.isEmpty {
                     Text("\(tracks.count)曲、\(TimeFormat.display(tracks.compactMap(\.duration).reduce(0, +)))")
@@ -238,11 +242,6 @@ struct CatalogCollectionView: View {
         .listStyle(.plain)
         .inkBackground(artwork: collection.artworkURL)
         .navigationBarTitleDisplayMode(.inline)
-        .overlay {
-            if loading && tracks.isEmpty { ProgressView() }
-            else if failed { ContentUnavailableView("曲の一覧を読み込めませんでした", systemImage: "exclamationmark.triangle",
-                                                    description: Text("上の「再生」からはそのまま再生できます。")) }
-        }
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -254,13 +253,16 @@ struct CatalogCollectionView: View {
                 .tint(.white)
             }
         }
-        .task {
+        .task(id: attempt) {
+            // 上に積んだ画面から戻ったときにも呼ばれるので、読み込み終わっていれば何もしない
+            guard phase != .loaded else { return }
+            phase = .loading
             do {
                 tracks = try await collection.service.adapter.tracks(of: collection)
+                phase = .loaded
             } catch {
-                failed = true
+                phase.fail(error)
             }
-            loading = false
         }
     }
 }
@@ -283,14 +285,21 @@ struct CatalogArtistView: View {
 
     @State private var topTracks: [CatalogTrack] = []
     @State private var albums: [CatalogCollection] = []
+    @State private var phase = LoadPhase.loading
+    @State private var attempt = 0
 
     var body: some View {
         ArtistPage(artist: artist, songs: topTracks,
-                   albums: albums.map { .init(album: $0, route: .collection($0)) })
-        .task {
+                   albums: albums.map { .init(album: $0, route: .collection($0)) },
+                   phase: phase, retry: { attempt += 1 })
+        .task(id: attempt) {
+            guard phase != .loaded else { return }
+            phase = .loading
             async let top = artist.service.adapter.topTracks(of: artist)
-            albums = (try? await artist.service.adapter.albums(of: artist)) ?? []
+            var failure: Error?
+            do { albums = try await artist.service.adapter.albums(of: artist) } catch { failure = error }
             topTracks = await top
+            if let failure { phase.fail(failure) } else { phase = .loaded }
         }
     }
 }
@@ -403,7 +412,7 @@ struct SpotifyLoginButton: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            NavigationStack { ServiceSettingsView(service: .spotify) }
+            NavigationStack { ServiceSettingsView(service: .spotify) }.sonosToast()
         }
     }
 }
@@ -521,6 +530,7 @@ struct LinkPlaySheet: View {
             }
             .task(id: parsed.map { "\($0.service.rawValue)|\($0.kind.rawValue)|\($0.id)" }) { await loadPreview() }
         }
+        .sonosToast()
     }
 
     private var hint: String {
@@ -568,6 +578,7 @@ struct CatalogListView: View {
 
     @State private var items: [CatalogCollection] = []
     @State private var loading = true
+    @State private var attempt = 0
 
     var body: some View {
         // Group だと、行と格子が切り替わったときに下の .task がもう一度走る
@@ -587,12 +598,17 @@ struct CatalogListView: View {
         .overlay {
             if loading {
                 ProgressView()
+            } else if items.isEmpty, let problem = problem() {
+                LoadFailedView(title: "読み込めませんでした", message: problem) {
+                    loading = true
+                    attempt += 1
+                }
             } else if items.isEmpty {
                 ContentUnavailableView("項目がありません", systemImage: "music.note.list",
-                                       description: Text(problem() ?? "Apple Musicのライブラリに項目がないか、まだ同期されていません。"))
+                                       description: Text("Apple Musicのライブラリに項目がないか、まだ同期されていません。"))
             }
         }
-        .task {
+        .task(id: attempt) {
             items = await load()
             loading = false
         }

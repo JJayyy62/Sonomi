@@ -7,6 +7,8 @@ struct AppleMusicAlbumView: View {
     let album: Album
 
     @State private var tracks: [Track] = []
+    @State private var phase = LoadPhase.loading
+    @State private var attempt = 0
     @State private var badges: [AudioQuality.Badge] = []
 
     private var content: AppleMusicSonos.Content { .album(id: album.id.rawValue, title: album.title) }
@@ -42,6 +44,9 @@ struct AppleMusicAlbumView: View {
                     .rowMenu { songMenu(id: track.id.rawValue, title: track.title) }
                     .trackListRow(numbered: true)
                 }
+                if phase != .loaded || tracks.isEmpty {
+                    TrackListStatus(phase: phase, isEmpty: tracks.isEmpty) { attempt += 1 }
+                }
             } footer: {
                 if !tracks.isEmpty {
                     Text("\(tracks.count)曲、\(TimeFormat.display(tracks.compactMap(\.duration).reduce(0, +)))")
@@ -65,11 +70,17 @@ struct AppleMusicAlbumView: View {
                 .tint(.white)
             }
         }
-        .task {
+        .task(id: attempt) {
+            // 上に積んだ画面から戻ったときにも呼ばれるので、読み込み終わっていれば何もしない
+            guard phase != .loaded else { return }
+            phase = .loading
             // 音質の問い合わせは曲の一覧と関係しないので、一覧を待つ間に送っておく（表示する順はこれまでどおり）
             async let traitsRequest = music.audioTraits(type: .albums, id: album.id.rawValue)
-            if let detailed = try? await album.with([.tracks]), let loaded = detailed.tracks {
-                tracks = Array(loaded)
+            do {
+                tracks = try await album.with([.tracks]).tracks.map { Array($0) } ?? []
+                phase = .loaded
+            } catch {
+                phase.fail(error)
             }
             let traits = Set(await traitsRequest)
             var found: [AudioQuality.Badge] = []
@@ -93,6 +104,8 @@ struct AppleMusicPlaylistView: View {
     let playlist: Playlist
 
     @State private var tracks: [Track] = []
+    @State private var phase = LoadPhase.loading
+    @State private var attempt = 0
 
     private var content: AppleMusicSonos.Content { .playlist(id: playlist.id.rawValue, title: playlist.name) }
     private var playable: Bool { AppleMusicSonos.isCatalogPlaylistID(playlist.id.rawValue) }
@@ -139,14 +152,22 @@ struct AppleMusicPlaylistView: View {
                     }
                     .trackListRow(numbered: false)
                 }
+                if phase != .loaded || tracks.isEmpty {
+                    TrackListStatus(phase: phase, isEmpty: tracks.isEmpty) { attempt += 1 }
+                }
             }
         }
         .listStyle(.plain)
         .inkBackground(artwork: playlist.artwork?.url(width: 600, height: 600))
         .navigationBarTitleDisplayMode(.inline)
-        .task {
-            if let detailed = try? await playlist.with([.tracks]), let loaded = detailed.tracks {
-                tracks = Array(loaded)
+        .task(id: attempt) {
+            guard phase != .loaded else { return }
+            phase = .loading
+            do {
+                tracks = try await playlist.with([.tracks]).tracks.map { Array($0) } ?? []
+                phase = .loaded
+            } catch {
+                phase.fail(error)
             }
         }
     }
@@ -157,14 +178,23 @@ struct AppleMusicArtistView: View {
 
     @State private var topSongs: [Song] = []
     @State private var albums: [Album] = []
+    @State private var phase = LoadPhase.loading
+    @State private var attempt = 0
 
     var body: some View {
         ArtistPage(artist: CatalogArtist(artist), songs: topSongs.map { CatalogTrack($0) },
-                   albums: albums.map { .init(album: CatalogCollection($0), route: .appleAlbum($0)) })
-        .task {
-            if let detailed = try? await artist.with([.topSongs, .albums]) {
+                   albums: albums.map { .init(album: CatalogCollection($0), route: .appleAlbum($0)) },
+                   phase: phase, retry: { attempt += 1 })
+        .task(id: attempt) {
+            guard phase != .loaded else { return }
+            phase = .loading
+            do {
+                let detailed = try await artist.with([.topSongs, .albums])
                 topSongs = detailed.topSongs.map { Array($0) } ?? []
                 albums = detailed.albums.map { Array($0) } ?? []
+                phase = .loaded
+            } catch {
+                phase.fail(error)
             }
         }
     }

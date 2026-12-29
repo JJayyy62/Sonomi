@@ -94,6 +94,7 @@ struct RoomPickerView: View {
                 }
             }
         }
+        .sonosToast()
     }
 }
 

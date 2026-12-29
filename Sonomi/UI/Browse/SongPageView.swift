@@ -10,7 +10,7 @@ struct SongPageView: View {
     /// `.album(of:)`・`.albumMatching`・`.artist(of:)`・`.albumArtist` のどれか
     let route: AppRoute
     @State private var page: Page?
-    @State private var failed = false
+    @State private var failure: LoadFailure?
     /// 「もう一度試す」を押すたびに増える
     @State private var attempt = 0
 
@@ -28,12 +28,8 @@ struct SongPageView: View {
 
     private var placeholder: some View {
         ZStack {
-            if failed {
-                ContentUnavailableView {
-                    Label(failureTitle, systemImage: "exclamationmark.triangle")
-                } actions: {
-                    Button("もう一度試す") { attempt += 1 }
-                }
+            if let failure {
+                LoadFailedView(title: failureTitle, message: failure.message) { attempt += 1 }
             } else {
                 ProgressView()
             }
@@ -52,7 +48,7 @@ struct SongPageView: View {
     private func load() async {
         // 上に積んだ画面から戻ったときにも呼ばれるので、調べ終わっていれば何もしない
         guard page == nil else { return }
-        failed = false
+        failure = nil
         do {
             switch route {
             case .album(let song): page = .album(try await song.service.adapter.album(ofSong: song.id))
@@ -60,10 +56,10 @@ struct SongPageView: View {
             case .artist(let song): page = .artist(try await song.service.adapter.artist(ofSong: song.id))
             case let .albumArtist(service, albumID):
                 page = .artist(try await service.adapter.artist(ofAlbum: albumID))
-            default: failed = true
+            default: failure = .other(nil)
             }
         } catch {
-            if !Task.isCancelled { failed = true }
+            if !Task.isCancelled { failure = LoadFailure(error) }
         }
     }
 }

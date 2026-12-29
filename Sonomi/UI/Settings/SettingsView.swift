@@ -27,6 +27,7 @@ struct SettingsView: View {
                 }
             }
         }
+        .sonosToast()
     }
 
     private func row(_ title: String, symbol: String, value: String? = nil,

@@ -205,22 +205,42 @@ struct ToastView: View {
     }
 }
 
+/// 短い知らせ（トースト）を出せる画面。シートの裏に隠れないよう、いちばん手前の画面にだけ出す
+@MainActor @Observable
+final class ToastHosts {
+    static let shared = ToastHosts()
+    private var stack: [UUID] = []
+
+    func appear(_ id: UUID) {
+        stack.removeAll { $0 == id }
+        stack.append(id)
+    }
+
+    func disappear(_ id: UUID) { stack.removeAll { $0 == id } }
+
+    func isFront(_ id: UUID) -> Bool { stack.last == id }
+}
+
 struct ToastOverlay: ViewModifier {
     @Environment(SonosStore.self) private var store
+    @State private var id = UUID()
 
     func body(content: Content) -> some View {
         content.overlay(alignment: .top) {
-            if let toast = store.toast {
+            if let toast = store.toast, ToastHosts.shared.isFront(id) {
                 ToastView(text: toast)
                     .transition(.move(edge: .top).combined(with: .opacity))
                     .allowsHitTesting(false)
             }
         }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: store.toast)
+        .onAppear { ToastHosts.shared.appear(id) }
+        .onDisappear { ToastHosts.shared.disappear(id) }
     }
 }
 
 extension View {
+    /// 短い知らせを出せるようにする。操作の結果を知らせるシートにも付ける
     func sonosToast() -> some View { modifier(ToastOverlay()) }
 }
 

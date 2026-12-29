@@ -15,6 +15,8 @@ struct ArtistPage: View {
     let artist: CatalogArtist
     let songs: [CatalogTrack]
     let albums: [Release]
+    let phase: LoadPhase
+    let retry: () -> Void
 
     @State private var palette = ArtworkPalette.fallback
     @State private var photo: URL?
@@ -33,6 +35,7 @@ struct ArtistPage: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 32) {
                 if sizes.isWide { wideTop } else { compactTop }
+                status
                 shelf("アルバム", releases(where: { !$0.isSingleOrEP }))
                 shelf("シングル＆EP", releases(where: \.isSingleOrEP))
             }
@@ -50,6 +53,25 @@ struct ArtistPage: View {
         .task(id: artist.id) {
             photo = await ArtistPhotos.shared.url(for: artist)
             palette = await ArtworkPalette.load(from: photo)
+        }
+    }
+
+    /// 名前の下に出す、曲とアルバムの読み込み中・失敗・空の表示。先に曲だけ分かっていれば、曲は残す
+    @ViewBuilder
+    private var status: some View {
+        switch phase {
+        case .loading:
+            ProgressView().frame(maxWidth: .infinity).padding(.vertical, 32)
+        case .failed(let failure):
+            LoadFailedView(title: songs.isEmpty ? "曲とアルバムを読み込めませんでした" : "アルバムを読み込めませんでした",
+                           message: failure.message, retry: retry)
+        case .loaded:
+            if songs.isEmpty, albums.isEmpty {
+                Text("曲とアルバムがありません")
+                    .foregroundStyle(Theme.playerSecondary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 32)
+            }
         }
     }
 
