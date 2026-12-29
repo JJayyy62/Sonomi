@@ -48,6 +48,8 @@ struct HomeView: View {
         .background(Theme.ink.ignoresSafeArea())
         // Apple Music と同じく大きな「ホーム」の見出し。スピーカーと設定のボタンはバーのガラスに載せる
         .navigationTitle("ホーム")
+        // 広い画面でもほかのページのような `.inlineLarge` にしない。見出しがバーの左端を使い、左上の部屋のボタンが右へ押し出されるため
+        .toolbarTitleDisplayMode(.large)
         .toolbar {
             if let group = store.selectedGroup {
                 ToolbarItem(placement: .topBarLeading) {
