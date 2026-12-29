@@ -225,8 +225,8 @@ final class LockScreenPlayback {
             await store.refreshNow()
             let shown = Date().timeIntervalSince(started)
             if shown < 0.8 { try? await Task.sleep(for: .seconds(0.8 - shown)) }
-        case .togglePlayPause:
-            await store.togglePlayPause()?.value
+        case .togglePlayPause, .play, .pause:
+            if command.changesPlayback(isPlaying: store.isPlaying) { await store.togglePlayPause()?.value }
             if !isForeground { await store.refreshNow() }
         case .next, .previous:
             let before = store.displayTitle

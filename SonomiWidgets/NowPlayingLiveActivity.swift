@@ -8,6 +8,8 @@ import WidgetKit
 struct SonomiWidgetsBundle: WidgetBundle {
     var body: some Widget {
         NowPlayingLiveActivity()
+        PlayPauseControl()
+        NextTrackControl()
     }
 }
 

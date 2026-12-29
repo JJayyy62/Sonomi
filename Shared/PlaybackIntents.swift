@@ -1,15 +1,27 @@
 import AppIntents
 import Foundation
 
-/// ロック画面・ダイナミックアイランドのボタンから送る操作
+/// ロック画面・ダイナミックアイランド・コントロールセンターのボタンと、ショートカットから送る操作
 enum PlaybackCommand: Sendable {
     case togglePlayPause, next, previous
+    /// 今の状態にかかわらず再生する・止める（ショートカット用）
+    case play, pause
     /// 操作するルーム（グループ）を次のルームに切り替える
     case nextRoom
     /// 音量を 1 段下げる・上げる
     case volumeDown, volumeUp
     /// 今の曲を Sonos から読み直して、表示を新しくする（アプリが裏で止まっている間に曲が変わったとき用）
     case refresh
+
+    /// 再生と停止を切り替える必要があるか。もうその状態なら何もしない
+    func changesPlayback(isPlaying: Bool) -> Bool {
+        switch self {
+        case .togglePlayPause: true
+        case .play: !isPlaying
+        case .pause: isPlaying
+        default: false
+        }
+    }
 }
 
 /// ボタンの操作を受け取る先。
