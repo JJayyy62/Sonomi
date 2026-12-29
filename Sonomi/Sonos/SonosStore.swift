@@ -124,6 +124,8 @@ final class SonosStore {
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     /// Sonos プレイリストを保存するたびに増える（開いている一覧を読み直すため）
     private(set) var sonosPlaylistsRevision = 0
+    /// 「次に再生」「最後に追加」が成功するたびに増える（感触を返すため）
+    private(set) var queueAdditions = 0
     let lyrics = LyricsStore()
 
     private var positionSeconds: Double = 0
@@ -1338,20 +1340,29 @@ final class SonosStore {
     func enqueue(candidates: [(uri: String, metadata: String)], mode: EnqueueMode) {
         let nextPosition = isPlayingQueue && currentTrackNumber > 0 ? currentTrackNumber + 1 : 0
         run { client in
-            var lastError: Error?
-            for candidate in candidates {
-                do {
-                    try await client.addURIToQueue(candidate.uri, metadata: candidate.metadata,
-                                                   position: mode == .next ? nextPosition : 0, asNext: mode == .next)
-                    self.show(message: mode == .next ? "次に再生に追加しました" : "キューの最後に追加しました")
-                    await self.refreshQueue()
-                    return
-                } catch {
-                    lastError = error
-                }
+            try await self.addToQueue(candidates, mode: mode) { uri, metadata in
+                try await client.addURIToQueue(uri, metadata: metadata,
+                                               position: mode == .next ? nextPosition : 0, asNext: mode == .next)
             }
-            if let lastError { throw lastError }
+            await self.refreshQueue()
         }
+    }
+
+    /// 候補を先頭から順に試し、追加できたら知らせる。どれも断られたら、最後の理由を投げる
+    func addToQueue(_ candidates: [(uri: String, metadata: String)], mode: EnqueueMode,
+                    add: (_ uri: String, _ metadata: String) async throws -> Void) async throws {
+        var lastError: Error?
+        for candidate in candidates {
+            do {
+                try await add(candidate.uri, candidate.metadata)
+                queueAdditions += 1
+                show(message: mode == .next ? "次に再生に追加しました" : "キューの最後に追加しました")
+                return
+            } catch {
+                lastError = error
+            }
+        }
+        if let lastError { throw lastError }
     }
 
     private func setTransportAndPlay(uri: String, metadata: String) {
