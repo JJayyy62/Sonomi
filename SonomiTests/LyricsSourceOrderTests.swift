@@ -35,6 +35,48 @@ struct LyricsSourceOrderTests {
         }
     }
 
+    private func lines(words: Bool) -> [LyricLine] {
+        text.enumerated().map { index, line in
+            let start = Double(index + 1) * 5
+            return LyricLine(id: index, time: start, text: line,
+                             words: words ? [LyricWord(start: start, end: start + 1, text: line)] : [])
+        }
+    }
+
+    /// LyricsDB → lrc.red → LiriQo の順
+    @Test func lyricsDBComesFirstThenLrcRedThenLiriQo() {
+        func source(db: [LyricLine]?, red: [LyricLine]?) -> LyricsSource? {
+            LiriQoClient.select(lyricsDB: db, lrcRed: red, tracks: [track(LiriQoClient.appleMusic)], duration: 200)?.1
+        }
+        #expect(source(db: lines(words: true), red: lines(words: true)) == .lyricsDB)
+        #expect(source(db: lines(words: false), red: lines(words: false)) == .lyricsDB)
+        #expect(source(db: nil, red: lines(words: true)) == .lrcRed)
+        #expect(source(db: nil, red: nil) == .liriqoAppleMusic)
+    }
+
+    /// 行単位の歌詞より、単語単位の歌詞を使う
+    @Test func wordSyncedLrcRedBeatsLineSyncedLyricsDB() {
+        #expect(LiriQoClient.select(lyricsDB: lines(words: false), lrcRed: lines(words: true), tracks: [],
+                                    duration: 200)?.1 == .lrcRed)
+    }
+
+    /// 時刻なしの歌詞は、ほかの取得元の時刻付きの歌詞より後
+    @Test func untimedLyricsDBComesFirstAmongUntimedLyrics() {
+        func source(_ tracks: [LiriQoClient.Track]) -> LyricsSource? {
+            LiriQoClient.select(lyricsDBPlain: text, lrcRed: nil, lrcRedPlain: text, tracks: tracks, duration: 200)?.1
+        }
+        #expect(source([]) == .lyricsDB)
+        #expect(source([track(LiriQoClient.kugou)]) == .liriqoKuGou)
+    }
+
+    /// 単語単位の歌詞が LyricsDB か lrc.red にあれば、10 秒以上かかる LiriQo には問い合わせない
+    @Test func liriqoIsAskedOnlyWithoutWordSyncedLyrics() {
+        #expect(!LyricsService.needsLiriQo(lyricsDB: .synced(lines(words: true)), lrcRed: .notFound))
+        #expect(!LyricsService.needsLiriQo(lyricsDB: .failed, lrcRed: .synced(lines(words: true))))
+        #expect(LyricsService.needsLiriQo(lyricsDB: .synced(lines(words: false)), lrcRed: .notFound))
+        #expect(LyricsService.needsLiriQo(lyricsDB: .notFound, lrcRed: .plain(text)))
+    }
+
     @Test func timedLyricFindIsTreatedAsYouTubeMusic() {
         let lyricFind = track(LiriQoClient.youtubeMusic, upstream: "LyricFind")
         #expect(source([lyricFind, track(LiriQoClient.lrclib)]) == .liriqoLRCLIB)
@@ -58,6 +100,8 @@ struct LyricsSourceOrderTests {
         #expect(LyricsSource.liriqoKuGou.displayName == "LiriQo")
         #expect(LyricsSource.liriqoYouTubeMusic.displayName == "LiriQo")
         #expect(LyricsSource.lrcRed.displayName == "lrc.red")
+        #expect(LyricsSource.lyricsDB.displayName == "LyricsDB")
+        #expect(LyricsSource.lyricsDB.link?.host() == "lyricsdb.kollod.dev")
     }
 
     @Test func lyricsSavedBeforeTheOrderChangedAreLookedUpAgain() async throws {

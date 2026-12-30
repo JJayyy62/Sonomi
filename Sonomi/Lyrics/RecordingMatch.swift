@@ -31,22 +31,25 @@ struct PlayingRecording: Sendable {
     var albums: [String]
     /// 長さ。分からなければ nil（ラジオなど）
     var length: TrackLength?
+    /// Apple Music のカタログの曲 ID。同じ録音のものと分かっているときだけ入れる
+    var catalogID: String?
 
     /// 決定的な版の印。言語によって片方にしか付いていないことがあるので、すべての表記の分を合わせる
     /// （「リライト (2016 Version)」の英語表記は「Rewrite (2016 Rerecorded)」）
     var hardMarkers: Set<Int> { names.reduce(into: []) { $0.formUnion(RecordingMatch.hardMarkers(of: $1.title)) } }
 
-    /// - `match`：カタログで見つかった曲。`isExactSong` は、曲 ID で引いたもの（同じ曲だと確実）か
+    /// - `match`：カタログで見つかった曲。`catalogSongID`（再生中の曲の ID）があれば、それで引いたもの（同じ曲だと確実）
     /// - `others`：別の表記。曲名だけで探したものなので、別の版の表記（「(2011 Remastered)」など）が付いていることがある
     init(title: String, artist: String, album: String, duration: Double,
-         match: TrackNameLocalizer.CatalogMatch? = nil, isExactSong: Bool = false, others: [TrackNameVariant] = []) {
+         match: TrackNameLocalizer.CatalogMatch? = nil, catalogSongID: String? = nil, others: [TrackNameVariant] = []) {
         let primary = TrackNameVariant(title: title, artist: artist)
         names = [primary]
         albums = album.isEmpty ? [] : [album]
         length = duration > 0 ? .reported(duration) : nil
+        catalogID = catalogSongID
 
         // 曲名で探した曲は、アルバムも長さも合うときだけ、同じ録音とみなす
-        let isSame = isExactSong || match.map { match in
+        let isSame = catalogSongID != nil || match.map { match in
             guard let known = length, let found = match.duration, let name = match.album else { return false }
             return RecordingMatch.isSameAlbum(name, album) && known.gap(to: .exact(found)) <= 0.05
         } == true
@@ -54,6 +57,7 @@ struct PlayingRecording: Sendable {
             names.append(TrackNameVariant(title: match.title, artist: match.artist))
             if let name = match.album { albums.append(name) }
             if let seconds = match.duration { length = .exact(seconds) }
+            catalogID = catalogID ?? match.songURL.flatMap(AppleMusicAdapter().songID(inCatalogPage:))
         }
         for other in others {
             var other = other
@@ -68,10 +72,11 @@ struct PlayingRecording: Sendable {
         albums = albums.filter { seenAlbums.insert($0).inserted }
     }
 
-    init(names: [TrackNameVariant], albums: [String], length: TrackLength?) {
+    init(names: [TrackNameVariant], albums: [String], length: TrackLength?, catalogID: String? = nil) {
         self.names = names
         self.albums = albums
         self.length = length
+        self.catalogID = catalogID
     }
 }
 

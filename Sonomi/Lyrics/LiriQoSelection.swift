@@ -18,15 +18,15 @@ extension LiriQoClient {
     ///     取得元どうしの時刻が合うだけでは決めない（「リライト」は、KuGou と NetEase がそろって別の版の時刻を返す）
     ///
     /// 文章だけにした候補も、同じ名前の別の曲かもしれないので、ほかの取得元（歌詞を出さない NetEase なども含む）の歌詞と
-    /// 重ならなければ使わない。KuGou は、LRCLIB と lrc.red に歌詞が無ければ単独でも使う（`LiriQoProvider.isReliableAlone`）
+    /// 重ならなければ使わない。KuGou は、LRCLIB・LyricsDB・lrc.red に歌詞が無ければ単独でも使う（`LiriQoProvider.isReliableAlone`）
     ///
     /// `otherLengths`：再生中の曲の、ほかの録音の長さ（`RecordingMatch.otherLengths`）。分からなければ nil
-    static func verified(_ tracks: [Track], isrcs: Set<String>, lrclib: LrclibClient.Findings, redText: [String]?,
+    static func verified(_ tracks: [Track], isrcs: Set<String>, lrclib: LrclibClient.Findings, directTexts: [[String]],
                          playing: PlayingRecording, otherLengths: [TrackLength]? = nil) -> [Track] {
         let title = playing.names.first?.title ?? ""
         let known = tracks.filter { allowedProviders.contains($0.provider) }
             .map { cleaned($0, title: title) }
-        var references = lrclib.texts + (redText.map { [$0] } ?? [])
+        var references = lrclib.texts + directTexts
         // Apple Music の曲名とアーティスト名は、本物が返ってくる
         func isNamedLikePlaying(_ track: Track) -> Bool {
             guard let name = track.title, let artist = track.artist else { return false }
@@ -89,13 +89,13 @@ extension LiriQoClient {
 
     // MARK: 選ぶ
 
-    /// lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
+    /// LyricsDB・lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
     ///
-    /// 1. lrc.red と Apple Music：音節・単語単位の歌詞がある方を使う。
-    ///    どちらにもある、またはどちらも行単位のときは lrc.red（2026-12-12）
-    /// 2. どちらにも時刻付きの歌詞が無ければ、Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
+    /// 1. LyricsDB → lrc.red → Apple Music の順に、音節・単語単位の歌詞があるものを使う。
+    ///    どれも行単位なら、同じ順で行単位の歌詞（2026-12-30）
+    /// 2. どれにも時刻付きの歌詞が無ければ、Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
-    /// 3. 時刻付きの歌詞がどこにも無ければ、lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou →
+    /// 3. 時刻付きの歌詞がどこにも無ければ、LyricsDB → lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou →
     ///    LRCLIB → YouTube Music の時刻なしの歌詞
     ///
     /// 候補は、先に `verified` で再生中の録音のものかを確かめておく（確かめられない候補には時刻が無い）。
@@ -103,11 +103,19 @@ extension LiriQoClient {
     /// ほかの歌詞とほとんど重ならない（別の曲に当たった）候補は使わない。
     /// （LiriQo は候補の長さを、実際の長さではなく問い合わせた長さで返すことがあるので、長さだけでは別の版を見分けられない）
     /// 何も無ければ nil
-    static func select(lrcRed: [LyricLine]?, lrcRedPlain: [String]? = nil, tracks: [Track], duration: Double,
-                       title: String = "", isrc: String? = nil) -> (LyricsStore.State, LyricsSource)? {
-        let lrcRed = lrcRed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil }
-        let lrcRedPlain = lrcRedPlain.flatMap { $0.isEmpty ? nil : $0 }
-        let redText = lrcRed.map { $0.filter { !$0.isInterlude }.map(\.text) } ?? lrcRedPlain
+    static func select(lyricsDB: [LyricLine]? = nil, lyricsDBPlain: [String]? = nil,
+                       lrcRed: [LyricLine]?, lrcRedPlain: [String]? = nil, tracks: [Track], duration: Double,
+                       title: String = "") -> (LyricsStore.State, LyricsSource)? {
+        /// ISRC などで録音を確かめて取った歌詞（優先する順）
+        let direct: [(source: LyricsSource, timed: [LyricLine]?, plain: [String]?)] = [
+            (.lyricsDB, lyricsDB, lyricsDBPlain), (.lrcRed, lrcRed, lrcRedPlain),
+        ].map { source, timed, plain in
+            (source, timed.flatMap { lines in lines.contains { !$0.isInterlude } ? lines : nil },
+             plain.flatMap { $0.isEmpty ? nil : $0 })
+        }
+        let directTexts = direct.compactMap { found in
+            found.timed.map { $0.filter { !$0.isInterlude }.map(\.text) } ?? found.plain
+        }
         let usable = tracks.map { cleaned($0, title: title) }.filter { track in
             guard allowedProviders.contains(track.provider) else { return false }
             if !title.isEmpty, LyricsQuery.isDifferentVersion(track.title, of: title) { return false }
@@ -115,15 +123,15 @@ extension LiriQoClient {
             return abs(d - duration) <= 10
         }
         func isTimed(_ track: Track) -> Bool { track.syncLevel != "plain" && !(track.timed ?? []).isEmpty }
-        func sameSong(_ track: Track) -> Bool { isSameSong(track, as: usable, references: redText.map { [$0] } ?? []) }
+        func sameSong(_ track: Track) -> Bool { isSameSong(track, as: usable, references: directTexts) }
 
-        // 1. lrc.red と Apple Music
+        // 1. LyricsDB と lrc.red と Apple Music
         let apple = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }
-        if let lrcRed, let apple {
-            if hasWords(apple) && !lrcRed.contains(where: \.isWordSynced) { return (state(from: apple), source(of: apple)) }
-            return (.synced(lrcRed), .lrcRed)
+        for found in direct {
+            if let timed = found.timed, timed.contains(where: \.isWordSynced) { return (.synced(timed), found.source) }
         }
-        if let lrcRed { return (.synced(lrcRed), .lrcRed) }
+        if let apple, hasWords(apple) { return (state(from: apple), source(of: apple)) }
+        for found in direct { if let timed = found.timed { return (.synced(timed), found.source) } }
         if let apple { return (state(from: apple), source(of: apple)) }
 
         // 2. ほかの取得元の時刻付きの歌詞
@@ -134,8 +142,8 @@ extension LiriQoClient {
             }
         }
 
-        // 3. 時刻なしの歌詞：lrc.red、Apple Music、LyricFind、それからほかの取得元
-        if let lrcRedPlain { return (.plain(lrcRedPlain), .lrcRed) }
+        // 3. 時刻なしの歌詞：LyricsDB、lrc.red、Apple Music、LyricFind、それからほかの取得元
+        for found in direct { if let plain = found.plain { return (.plain(plain), found.source) } }
         let untimedOrder: [(Track) -> Bool] = [{ $0.provider == appleMusic }, isLyricFind]
             + others.map { provider in { $0.provider == provider } }
         for matches in untimedOrder {
@@ -178,7 +186,7 @@ extension LiriQoClient {
         return track
     }
 
-    /// 候補が、ほかの候補（と lrc.red の歌詞）と同じ曲の歌詞か。
+    /// 候補が、ほかの候補（と LyricsDB・lrc.red の歌詞）と同じ曲の歌詞か。
     /// LiriQo は別の曲に当たることがある（例：Lemon で Apple Music の候補が中国語のカバー「Lemon·柠檬气息」）。
     /// どれとも歌詞がほとんど重ならなければ別の曲とみなす。比べる相手が無ければ同じ曲とみなす
     static func isSameSong(_ track: Track, as candidates: [Track], references: [[String]] = []) -> Bool {

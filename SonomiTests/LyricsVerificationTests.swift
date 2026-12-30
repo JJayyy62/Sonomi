@@ -23,7 +23,7 @@ struct LyricsVerificationTests {
     private func pick(_ tracks: [LiriQoClient.Track], isrcs: Set<String> = [], timed: [LyricLine]? = nil,
                       texts: [[String]] = [], otherLengths: [TrackLength]? = nil) -> (LyricsStore.State, LyricsSource)? {
         let findings = LrclibClient.Findings(timed: timed, texts: texts)
-        let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: findings, redText: nil, playing: playing,
+        let usable = LiriQoClient.verified(tracks, isrcs: isrcs, lrclib: findings, directTexts: [], playing: playing,
                                            otherLengths: otherLengths)
         return LiriQoClient.select(lrcRed: nil, tracks: usable, duration: 232, title: "鳴り止まない")
     }

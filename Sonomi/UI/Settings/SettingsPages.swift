@@ -140,7 +140,7 @@ struct LyricsSettingsPage: View {
             } header: {
                 Text("歌詞")
             } footer: {
-                Text("歌詞が音より遅れるときは、プラスにしてください。歌詞は lrc.red と LiriQo で探します。")
+                Text("歌詞が音より遅れるときは、プラスにしてください。歌詞は LyricsDB・lrc.red・LiriQo で探します。")
             }
 
             Section {
