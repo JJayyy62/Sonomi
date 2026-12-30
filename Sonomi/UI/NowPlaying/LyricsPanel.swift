@@ -414,11 +414,11 @@ struct LyricLineView: View, Equatable {
                         lyricView(words: line.words, plain: line.text, clock: clock?.main,
                                   size: 32 * sizes.lyricScale, weight: .bold)
                     }
-                    // バックコーラスは塗り方は本編と同じで、文字を小さく、色の濃さを本編の半分にする
+                    // バックコーラスは塗り方は本編と同じで、文字を小さく、色の濃さを本編の 60% にする
                     if !line.backgroundText.isEmpty {
                         lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
                                   size: 21 * sizes.lyricScale, weight: .semibold)
-                            .opacity(0.5)
+                            .opacity(0.6)
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
                     if let translation = line.translation, !translation.isEmpty {
