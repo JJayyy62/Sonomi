@@ -177,9 +177,10 @@ struct LyricsScroller: View {
     private var anchorIndex: Int? { focus.anchor }
 
     /// 強調している行のカラオケの時計（`KaraokeRenderer.clock`）。行の強調が終わる時刻までに、塗りと浮き上がりを終わらせる。
-    /// 強調が終わるのは、ふつうは次の行へ移る時刻。次の行と重なって歌う行は、歌い終える時刻（`LyricLine.heldUntil`）。
-    /// バックコーラスは次の行に食い込んで長く続くことがあるので、本編の歌詞とは別の時計にする
-    /// （同じ時計だと、バックコーラスに合わせて本編の塗りまで大きく先走るため）
+    /// 強調が終わるのは、ふつうは次の行へ移る時刻。次の行と重なって歌う行や、バックコーラスが残っている行は、
+    /// 歌い終える時刻（`LyricLine.heldUntil`）。
+    /// バックコーラスは本編より後まで続くので、本編の歌詞とは別の時計にする
+    /// （同じ時計だと、バックコーラスに合わせて本編の塗りまで先走るため）
     private func karaokeClock(for index: Int) -> KaraokeRenderer.LineClock? {
         guard focus.active.contains(index), lines.indices.contains(index) else { return nil }
         let line = lines[index]
@@ -410,12 +411,12 @@ struct LyricLineView: View, Equatable {
             } else {
                 VStack(alignment: alignment, spacing: 6) {
                     if !line.text.isEmpty {
-                        lyricView(words: line.words, plain: line.text, clock: clock?.main, baseOpacity: 1,
+                        lyricView(words: line.words, plain: line.text, clock: clock?.main,
                                   size: 32 * sizes.lyricScale, weight: .bold)
                     }
+                    // バックコーラスは文字が小さいだけで、塗り方と明るさは本編と同じ
                     if !line.backgroundText.isEmpty {
                         lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
-                                  baseOpacity: 0.75,
                                   size: 21 * sizes.lyricScale, weight: .semibold)
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
@@ -444,11 +445,11 @@ struct LyricLineView: View, Equatable {
     /// （KaraokeRenderer で描く）。それ以外の行は普通の文字で出す
     @ViewBuilder
     private func lyricView(words: [LyricWord], plain: String, clock: KaraokeRenderer.Clock?,
-                           baseOpacity: Double, size: CGFloat, weight: Font.Weight) -> some View {
+                           size: CGFloat, weight: Font.Weight) -> some View {
         let font = Font.system(size: size, weight: weight)
         if words.isEmpty {
             // 単語の時刻が無い行。歌っている間だけ明るくする（同じ文字のまま、明るさをなめらかに変える）
-            Text(plain).font(font).foregroundStyle(tint.opacity((isActive ? 1 : dimmed) * baseOpacity))
+            Text(plain).font(font).foregroundStyle(tint.opacity(isActive ? 1 : dimmed))
         } else {
             // カラオケの文字と普通の文字を、いつも重ねて置き、見え具合だけを入れ替える。
             // 文字の部品ごと入れ替えると、クロスフェードにすれば行が大きくなる途中で小さい文字と大きい文字が
@@ -464,12 +465,12 @@ struct LyricLineView: View, Equatable {
                 // 歌っていない行も、歌っている行と同じラベンダーで薄く出す。カラオケの文字と同じ描き方
                 // （同じ時計・同じ浮き上がり）で 1 色に描き、2 枚がずれて重なって見えないようにする
                 text
-                    .foregroundStyle(tint.opacity(dimmed * baseOpacity))
+                    .foregroundStyle(tint.opacity(dimmed))
                     .textRenderer(KaraokeRenderer(time: shown.time, liftDeadline: shown.liftDeadline,
                                                   fontSize: size, uniform: true))
                     .opacity(karaoke ? 0 : 1)
                 text
-                    .foregroundStyle(tint.opacity(baseOpacity))
+                    .foregroundStyle(tint)
                     .textRenderer(KaraokeRenderer(time: shown.time, liftDeadline: shown.liftDeadline, fontSize: size))
                     .opacity(karaoke ? 1 : 0)
             }

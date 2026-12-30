@@ -124,13 +124,31 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// （歌詞の画面で毎コマ呼ばれるので、配列を作らずに最大を探す）
     var vocalEnd: Double? { words.lazy.map(\.end).max() ?? endTime }
 
-    /// `index` の行が次の行と `overlapToShowTogether` 秒以上重なるとき、その行を歌い終える時刻
-    /// （それまでは次の行に移っても強調したままにする）。重ならなければ nil
+    /// `index` の行を、次の行に移っても強調したままにしておく時刻。次の行へ移るときに強調を終えてよければ nil。
+    /// 残すのは、次の行と `overlapToShowTogether` 秒以上重なるとき（歌い終えるまで）と、
+    /// バックコーラスが次の行へ移るまでに塗り終わらないとき（`backingHeldUntil`）
     static func heldUntil(_ index: Int, in lines: [LyricLine]) -> Double? {
-        guard index + 1 < lines.count, !lines[index].isInterlude, !lines[index + 1].isInterlude,
-              let end = lines[index].vocalEnd,
-              end - lines[index + 1].time >= overlapToShowTogether else { return nil }
-        return end
+        guard index + 1 < lines.count, !lines[index].isInterlude, !lines[index + 1].isInterlude else { return nil }
+        let vocal = lines[index].vocalEnd.flatMap {
+            $0 - lines[index + 1].time >= overlapToShowTogether ? $0 : nil
+        }
+        return backingHeldUntil(index, in: lines, vocal: vocal) ?? vocal
+    }
+
+    /// バックコーラスを歌い終えるまで `index` の行を強調しておくときの、その時刻。
+    ///
+    /// バックコーラスは行の最後に短く入ることが多く、次の行へ移る時刻（または `vocal`）で強調を終えると、
+    /// 塗る前に終わったり、一瞬で塗られたりする（2026-12-30 に 7 曲の 95 か所で調べると、31 か所は塗る前に終わっていた）。
+    /// メイン歌詞と同じ 1.5 倍までの速さ（`KaraokeRenderer.clock`）で間に合うときは、残さずに速めて塗り終える。
+    /// さらに次の行へ移るときは一緒に送られるので、それより後までは残さない
+    private static func backingHeldUntil(_ index: Int, in lines: [LyricLine], vocal: Double?) -> Double? {
+        let line = lines[index]
+        guard let start = line.background.lazy.map(\.start).min(),
+              let end = line.background.lazy.map(\.end).max() else { return nil }
+        let deadline = vocal ?? switchTime(to: index + 1, in: lines)
+        guard end > deadline, deadline - 2 * (end - deadline) < max(start, line.time) else { return nil }
+        let held = index + 2 < lines.count ? min(end, switchTime(to: index + 2, in: lines)) : end
+        return held > deadline ? held : nil
     }
 
     /// 各行を画面の基準の高さ（いまの行の位置）に置き始める時刻。
