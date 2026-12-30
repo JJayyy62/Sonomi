@@ -279,7 +279,7 @@ struct AboutSettingsPage: View {
             } header: {
                 Text("キャッシュ")
             } footer: {
-                Text("歌詞・翻訳・アートワーク・曲名の日本語表記を30日間保存し、次から通信せずに表示します。")
+                Text("歌詞・アートワーク・曲名の日本語表記を30日間、翻訳を90日間保存し、次から通信せずに表示します。")
             }
             .task { await refreshCacheUsage() }
 
@@ -299,6 +299,9 @@ struct AboutSettingsPage: View {
                 Task {
                     await ImageLoader.shared.removeAll()
                     await TrackNameLocalizer.shared.removeAll()
+                    await ArtistPhotos.shared.removeAll()
+                    // 歌詞を取り直す前に消す（残っていると、同じ返事が使い回される）
+                    URLCache.shared.removeAllCachedResponses()
                     await store.lyrics.clearAllCaches()
                     await refreshCacheUsage()
                     store.show(message: "キャッシュを削除しました")

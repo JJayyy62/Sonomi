@@ -93,7 +93,7 @@ enum LyricsDBClient {
     /// 登録が無ければ nil
     private static func request(_ path: String, _ query: [String: String]) async throws -> Data? {
         guard var components = URLComponents(string: base + path) else { return nil }
-        components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = HTTP.queryItems(query)
         guard let url = components.url else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 10)
         request.setValue(HTTP.userAgent, forHTTPHeaderField: "User-Agent")

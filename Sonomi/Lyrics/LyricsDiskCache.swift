@@ -4,8 +4,9 @@ import Foundation
 /// 歌詞を端末（Library/Caches/Lyrics）に保存して、アプリを開き直しても通信なしで表示できるようにする。
 ///
 /// - 見つかった歌詞と「インストゥルメンタル」は 30 日、「見つからなかった」は 1 日で期限切れにする
-///   （あとから歌詞が追加・改善されたときに取り直せるように）
-/// - 歌詞の翻訳も、翻訳先の言語ごとに 30 日保存する（同じ曲を毎回訳し直さないため）。
+///   （あとから歌詞が追加・改善されたときに取り直せるように）。期限の切れた歌詞も 90 日までは残し、
+///   取り直す間と、取得元が落ちていて取り直せないときに使う
+/// - 歌詞の翻訳も、翻訳先の言語ごとに 90 日保存する（同じ曲を毎回訳し直さないため）。
 ///   予備のモデルで訳したものは 3 日
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 actor LyricsDiskCache {
@@ -13,8 +14,11 @@ actor LyricsDiskCache {
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
-    /// 保存の鍵を版ごとに分けた日時（2026-12-25 00:00 JST）。それより前に保存した歌詞は、もう読まれない
-    private static let keyedByVersionSince = Date(timeIntervalSince1970: 1_798_124_400)
+    /// 期限が切れたあとも含めて、歌詞を残しておく長さ
+    private static let keptLifetime: TimeInterval = 90 * 24 * 60 * 60
+    /// いまの保存の鍵（`LyricsStore.diskKey` の v17）にした日時（2026-12-30 19:16 JST）。それより前に保存した歌詞は、もう読まれない。
+    /// 鍵の版を上げたら、ここも変える
+    private static let currentKeySince = Date(timeIntervalSince1970: 1_798_625_812)
 
     private struct Entry: Codable {
         enum Kind: String, Codable { case synced, plain, instrumental, notFound }
@@ -46,12 +50,13 @@ actor LyricsDiskCache {
     }
 
     /// 保存してある歌詞。なければ、または期限切れなら nil
-    func load(_ key: String) -> (LyricsStore.State, LyricsSource?)? {
+    /// - Parameter allowingExpired: 期限の切れた歌詞も返すか（「見つからない」は返さない）
+    func load(_ key: String, allowingExpired: Bool = false) -> (LyricsStore.State, LyricsSource?)? {
         let url = fileURL(for: key)
         guard let data = try? Data(contentsOf: url),
               let entry = try? JSONDecoder().decode(Entry.self, from: data) else { return nil }
-        let lifetime = entry.kind == .notFound ? Self.missLifetime : Self.foundLifetime
-        guard Date().timeIntervalSince(entry.savedAt) < lifetime,
+        let age = Date().timeIntervalSince(entry.savedAt)
+        guard age < (entry.kind == .notFound ? Self.missLifetime : Self.keptLifetime),
               entry.kind != .notFound || entry.checkedAll == true,
               // 取得元の優先順位を変える前に保存したものは、順番が変わった取得元なら探し直す
               !LyricsOrderChange.isOutdated(source: entry.source, isUntimed: entry.kind == .plain, savedAt: entry.savedAt)
@@ -59,6 +64,7 @@ actor LyricsDiskCache {
             try? FileManager.default.removeItem(at: url)
             return nil
         }
+        guard allowingExpired || age < Self.foundLifetime else { return nil }
         switch entry.kind {
         case .synced: return entry.lines.map { (.synced($0), entry.source) }
         case .plain: return entry.plain.map { (.plain($0), entry.source) }
@@ -92,7 +98,7 @@ actor LyricsDiskCache {
         for url in saved where url.pathExtension == "json" {
             guard let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             else { continue }
-            if modified < Self.keyedByVersionSince || Date().timeIntervalSince(modified) > Self.foundLifetime {
+            if modified < Self.currentKeySince || Date().timeIntervalSince(modified) > Self.keptLifetime {
                 try? FileManager.default.removeItem(at: url)
             }
         }
@@ -185,7 +191,7 @@ actor LyricsDiskCache {
                                                     includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
         for url in saved {
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
-            if let modified, Date().timeIntervalSince(modified) > Self.foundLifetime { try? files.removeItem(at: url) }
+            if let modified, Date().timeIntervalSince(modified) > SavedTranslation.lifetime { try? files.removeItem(at: url) }
         }
     }
     private var sweptTranslations = false

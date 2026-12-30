@@ -123,7 +123,7 @@ enum LrcRedClient {
     private static func urlRequest(_ path: String, query: [String: String]) -> URLRequest? {
         guard var components = URLComponents(string: base + path) else { return nil }
         if !query.isEmpty {
-            components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
+            components.queryItems = HTTP.queryItems(query)
             components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = components.url else { return nil }

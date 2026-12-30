@@ -138,20 +138,18 @@ actor ImageLoader {
 
         // ファイルの読み書きと画像の展開で ImageLoader を止めないよう、別のタスクで行う
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
-            if source.storable {
-                // 小が要るときは、保存済みの大を縮めて使ってもよい
-                let usable: [ArtworkSource.Tier] = tier == .small ? [.small, .large] : [tier]
-                for candidate in usable {
-                    if let data = ArtworkDiskCache.load(source.diskKey(candidate)),
-                       let image = ImageDecoding.downsample(data, to: size) {
-                        return image
-                    }
-                }
-            }
+            // 小が要るときは、保存済みの大を縮めて使ってもよい
+            let usable: [ArtworkSource.Tier] = tier == .small ? [.small, .large] : [tier]
+            if let image = Self.saved(source, tiers: usable, size: size) { return image }
+            // 端末に保存する画像は、URLCache にも二重に残さない
+            let session = source.storable ? HTTP.uncached : URLSession.shared
             guard let remote = source.variants[tier],
-                  let (data, response) = try? await URLSession.shared.data(from: remote),
+                  let (data, response) = try? await session.data(from: remote),
                   (response as? HTTPURLResponse)?.statusCode ?? 200 == 200,
-                  let image = ImageDecoding.downsample(data, to: size) else { return nil }
+                  let image = ImageDecoding.downsample(data, to: size) else {
+                // 取り直せなければ、期限の切れた画像を使う（何も出ないよりよい）
+                return Self.saved(source, tiers: usable, size: size, allowingExpired: true)
+            }
             if source.storable { ArtworkDiskCache.save(data, key: source.diskKey(tier)) }
             return image
         }
@@ -162,20 +160,26 @@ actor ImageLoader {
         return image
     }
 
-    /// 通信せずにすぐ出せる画像（メモリか端末にある、必要より小さいものも含む）。
+    /// 端末に保存してある画像
+    private static func saved(_ source: ArtworkSource, tiers: [ArtworkSource.Tier], size: CGFloat,
+                              allowingExpired: Bool = false) -> UIImage? {
+        guard source.storable else { return nil }
+        for tier in tiers {
+            if let data = ArtworkDiskCache.load(source.diskKey(tier), allowingExpired: allowingExpired),
+               let image = ImageDecoding.downsample(data, to: size) { return image }
+        }
+        return nil
+    }
+
+    /// 通信せずにすぐ出せる画像（メモリか端末にある、必要より小さいものや、期限の切れたものも含む）。
     /// 大が要る画面で、大を取ってくるまでのあいだ小を出しておくのに使う
     func cachedImage(for url: URL, pixels: CGFloat) async -> UIImage? {
         let source = ArtworkSource.of(url)
         let size = Self.bucket(pixels)
         let tiers: [ArtworkSource.Tier] = source.variants[.single] != nil ? [.single] : [.large, .small]
         if let cached = Self.memoryImage(for: url, pixels: pixels) { return cached }
-        guard source.storable else { return nil }
         let task = Task<UIImage?, Never>.detached(priority: .userInitiated) {
-            for tier in tiers {
-                if let data = ArtworkDiskCache.load(source.diskKey(tier)),
-                   let image = ImageDecoding.downsample(data, to: size) { return image }
-            }
-            return nil
+            Self.saved(source, tiers: tiers, size: size, allowingExpired: true)
         }
         return await task.value
     }
@@ -211,7 +215,7 @@ enum ImageDecoding {
 /// - 画像の中身は、中身の SHA-256 を名前にして 1 つだけ置き（`blobs`）、鍵ごとにどの中身かを指す小さな
 ///   ファイルを置く（`keys`）。Sonos の画像は曲ごとの鍵なので、同じアルバムの曲が同じジャケットを
 ///   何曲分取ってきても、端末には 1 枚だけ残る
-/// - 30 日で期限切れにする（URL が同じまま画像が差し替わることへの備え）
+/// - 30 日で期限切れにする（URL が同じまま画像が差し替わることへの備え）。取り直せるまでは消さずに代わりに使う
 /// - 画像の合計が 200MB を超えたら、最後に使った日時が古いものから 150MB まで消す
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 enum ArtworkDiskCache {
@@ -238,17 +242,19 @@ enum ArtworkDiskCache {
         SHA256.hash(data: data).hexString
     }
 
-    private static func keyFile(_ key: String) -> URL {
+    static func keyFile(_ key: String) -> URL {
         keys.appendingPathComponent(sha256(Data(key.utf8)))
     }
 
-    static func load(_ key: String) -> Data? {
+    /// - Parameter allowingExpired: 期限の切れたものも返すか
+    static func load(_ key: String, allowingExpired: Bool = false, now: Date = Date()) -> Data? {
         let pointer = keyFile(key)
         guard let created = (try? pointer.resourceValues(forKeys: [.creationDateKey]))?.creationDate,
               let name = try? String(contentsOf: pointer, encoding: .utf8) else { return nil }
+        guard allowingExpired || now.timeIntervalSince(created) < lifetime else { return nil }
         let blob = blobs.appendingPathComponent(name)
-        guard Date().timeIntervalSince(created) < lifetime, let data = try? Data(contentsOf: blob) else {
-            // 期限切れ、または中身が消されている（古いものから消したとき）
+        guard let data = try? Data(contentsOf: blob) else {
+            // 中身が消されている（古いものから消したとき）
             try? FileManager.default.removeItem(at: pointer)
             return nil
         }

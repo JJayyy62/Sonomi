@@ -7,7 +7,8 @@ struct SavedTranslation: Codable, Equatable, Sendable {
     /// 「翻訳をやり直す」のたびに 1 増える（以前の保存には無い）
     var revision: Int?
 
-    static let lifetime: TimeInterval = 30 * 24 * 60 * 60
+    /// 訳し直すと無料枠の回数を使うので長めに。それでも、新しいモデルの訳に替わるよう、いつかは訳し直す
+    static let lifetime: TimeInterval = 90 * 24 * 60 * 60
     /// 予備のモデルで訳したもの、訳せない行があったものは、早めに訳し直す
     static let provisionalLifetime: TimeInterval = 3 * 24 * 60 * 60
 

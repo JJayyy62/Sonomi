@@ -19,6 +19,16 @@ struct TrackNames: Equatable, Sendable {
 actor TrackNameLocalizer {
     static let shared = TrackNameLocalizer()
 
+    /// 結果を保存するファイルと、通信のしかた（テストで差し替えるため）
+    private let file: URL
+    private let fetch: @Sendable (URL) async -> Data?
+
+    init(file: URL = TrackNameDiskCache.fileURL,
+         fetch: @escaping @Sendable (URL) async -> Data? = { await HTTP.data(from: $0) }) {
+        self.file = file
+        self.fetch = fetch
+    }
+
     /// カタログで見つかった曲
     struct CatalogMatch: Sendable, Codable {
         var title: String
@@ -50,10 +60,17 @@ actor TrackNameLocalizer {
     private func loadFromDiskIfNeeded() {
         guard !loadedFromDisk else { return }
         loadedFromDisk = true
-        for (key, entry) in TrackNameDiskCache.load() where cache[key] == nil {
+        for (key, entry) in TrackNameDiskCache.load(from: file) where cache[key] == nil {
             cache[key] = .some(entry.match)
             savedAt[key] = entry.savedAt
         }
+    }
+
+    /// 期限内の結果。まだ調べていない、または期限切れなら nil
+    private func fresh(_ key: String) -> CatalogMatch?? {
+        guard let match = cache[key],
+              TrackNameDiskCache.isFresh(.init(match: match, savedAt: savedAt[key] ?? .distantPast)) else { return nil }
+        return .some(match)
     }
 
     private func remember(_ match: CatalogMatch?, for key: String) {
@@ -73,7 +90,7 @@ actor TrackNameLocalizer {
         for (key, match) in cache {
             entries[key] = TrackNameDiskCache.Entry(match: match, savedAt: savedAt[key] ?? Date())
         }
-        TrackNameDiskCache.save(entries)
+        TrackNameDiskCache.save(entries, to: file)
     }
 
     /// アルバムごとの曲目（米国のストアの表記と、端末の地域のストアの表記）。
@@ -268,7 +285,7 @@ actor TrackNameLocalizer {
     func isPending(_ query: SongQuery) -> Bool {
         guard !query.title.isEmpty else { return false }
         loadFromDiskIfNeeded()
-        return cache[Self.cacheKey(query)] == nil
+        return fresh(Self.cacheKey(query)) == nil
     }
 
     /// カタログで曲を探す。回数制限や通信エラーで調べられなかったときは、`isNeeded` の間、15 秒おきに 5 回まで調べ直す
@@ -287,10 +304,13 @@ actor TrackNameLocalizer {
         guard !query.title.isEmpty else { return nil }
         let key = Self.cacheKey(query)
         loadFromDiskIfNeeded()
-        if let cached = cache[key] { return cached }
+        if let cached = fresh(key) { return cached }
         if let running = inflight[key] {
-            if case .found(let match) = await running.value { return match }
-            return nil
+            switch await running.value {
+            case .found(let match): return match
+            case .notFound: return nil
+            case .retryLater: return cache[key] ?? nil
+            }
         }
 
         let task = Task<Outcome, Never> { [weak self] in
@@ -308,7 +328,8 @@ actor TrackNameLocalizer {
             remember(nil, for: key)
             return nil
         case .retryLater:
-            return nil
+            // 調べ直せなければ、期限の切れた結果を使う（日本語表記がローマ字に戻らないように）
+            return cache[key] ?? nil
         }
     }
 
@@ -571,7 +592,7 @@ actor TrackNameLocalizer {
         cache.removeAll()
         savedAt.removeAll()
         loadedFromDisk = true
-        TrackNameDiskCache.removeAll()
+        TrackNameDiskCache.removeAll(file)
         albumCache.removeAll()
         artistSongsCache.removeAll()
         localArtistSongsCache.removeAll()
@@ -607,8 +628,8 @@ actor TrackNameLocalizer {
 
     private func request(_ path: String, _ query: [String: String]) async -> [Song]? {
         var components = URLComponents(string: "https://itunes.apple.com/\(path)")!
-        components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) }
-        guard let url = components.url, let data = await HTTP.data(from: url) else { return nil }
+        components.queryItems = HTTP.queryItems(query)
+        guard let url = components.url, let data = await fetch(url) else { return nil }
         return (try? JSONDecoder().decode(Response.self, from: data))?.results
     }
 }
@@ -617,7 +638,8 @@ actor TrackNameLocalizer {
 /// アプリを開き直すたびにキューの曲を調べ直して、iTunes Search API の回数制限に当たらないようにする。
 ///
 /// - 見つかった結果は 30 日、「見つからなかった」は 1 日で期限切れにする
-///   （取り違えた結果や、あとからカタログに追加された曲を取り直せるように）
+///   （取り違えた結果や、あとからカタログに追加された曲を取り直せるように）。
+///   期限の切れた結果も 90 日までは残し、カタログに聞けないとき（回数制限など）に使う
 /// - 件数が多くなりすぎないよう、新しいものから 5000 件まで残す
 enum TrackNameDiskCache {
     struct Entry: Codable {
@@ -627,30 +649,35 @@ enum TrackNameDiskCache {
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
+    private static let keptLifetime: TimeInterval = 90 * 24 * 60 * 60
     private static let maxEntries = 5000
 
-    private static let fileURL: URL = {
+    static let fileURL: URL = {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         return base.appendingPathComponent("TrackNames.json")
     }()
 
-    /// 期限内の結果
-    static func load() -> [String: Entry] {
+    static func isFresh(_ entry: Entry) -> Bool {
+        Date().timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
+    }
+
+    /// 残しておく結果（期限の切れたものも含む）
+    private static func isKept(_ entry: Entry) -> Bool {
+        Date().timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : keptLifetime)
+    }
+
+    static func load(from fileURL: URL) -> [String: Entry] {
         guard let data = try? Data(contentsOf: fileURL),
               let entries = try? JSONDecoder().decode([String: Entry].self, from: data) else { return [:] }
-        let now = Date()
         return entries.filter { _, entry in
             // Explicit かどうか・曲のページ・長さを持たない（以前の版で保存した）結果は調べ直す
             if let match = entry.match, match.explicit == nil || match.songURL == nil || match.duration == nil { return false }
-            return now.timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
+            return isKept(entry)
         }
     }
 
-    static func save(_ entries: [String: Entry]) {
-        let now = Date()
-        var kept = entries.filter { _, entry in
-            now.timeIntervalSince(entry.savedAt) < (entry.match == nil ? missLifetime : foundLifetime)
-        }
+    static func save(_ entries: [String: Entry], to fileURL: URL) {
+        var kept = entries.filter { isKept($0.value) }
         if kept.count > maxEntries {
             let newest = kept.sorted { $0.value.savedAt > $1.value.savedAt }.prefix(maxEntries)
             kept = Dictionary(uniqueKeysWithValues: newest.map { ($0.key, $0.value) })
@@ -659,7 +686,7 @@ enum TrackNameDiskCache {
         try? data.write(to: fileURL, options: .atomic)
     }
 
-    static func removeAll() {
+    static func removeAll(_ fileURL: URL) {
         try? FileManager.default.removeItem(at: fileURL)
     }
 }

@@ -5,6 +5,7 @@ import Testing
 /// 端末どうしの翻訳の共有。共有フォルダ 1 つと、端末ごとの保存場所で、2 台の端末を再現する
 struct SharedTranslationTests {
     private typealias Translation = LyricsTranslationEngine.Translation
+    private let day: TimeInterval = 24 * 60 * 60
 
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
@@ -69,11 +70,38 @@ struct SharedTranslationTests {
         #expect(SharedTranslationFolder(chosen: outer.directory, device: "b").directory.path == outer.directory.path)
     }
 
+    /// 良いモデルの訳は 90 日使う。無料枠の回数を使って訳し直さないため
+    @Test func bestTranslationsLastNinetyDays() {
+        func isExpired(_ days: Double, best: Bool = true) -> Bool {
+            SavedTranslation(translation: translation("訳", best: best), savedAt: Date() - days * day).isExpired
+        }
+        #expect(!isExpired(89))
+        #expect(isExpired(91))
+        #expect(!isExpired(2, best: false))
+        #expect(isExpired(4, best: false))
+    }
+
+    /// 古いファイルの掃除で、まだ期限内の訳を消さない
+    @Test func cleaningUpKeepsTranslationsThatHaveNotExpired() async throws {
+        await device("phone", shares: false).saveTranslation("song", translation("訳"))
+        let folder = root.appendingPathComponent("phone/TranslationsByLine")
+        let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+        func age(_ days: Double) throws {
+            try FileManager.default.setAttributes([.modificationDate: Date() - days * day], ofItemAtPath: file.path)
+        }
+        // 掃除は、開き直してから最初に保存するときに行う
+        try age(89)
+        await device("phone", shares: false).saveTranslation("other", translation("別"))
+        #expect(FileManager.default.fileExists(atPath: file.path))
+        try age(91)
+        await device("phone", shares: false).saveTranslation("other", translation("別"))
+        #expect(!FileManager.default.fileExists(atPath: file.path))
+    }
+
     /// 壊れたファイルや期限切れの訳は使わない
     @Test func brokenAndExpiredFilesAreIgnored() async throws {
         let folder = SharedTranslationFolder(chosen: root.appendingPathComponent("iCloud"), device: "phone")
-        let month: TimeInterval = 31 * 24 * 60 * 60
-        folder.publish(SavedTranslation(translation: translation("古い"), savedAt: Date() - month), id: "x")
+        folder.publish(SavedTranslation(translation: translation("古い"), savedAt: Date() - 91 * day), id: "x")
         #expect(folder.load("x") == nil)
         try Data("壊れている".utf8).write(to: folder.directory.appendingPathComponent("y.phone.json"))
         #expect(folder.load("y") == nil)

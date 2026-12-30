@@ -651,6 +651,17 @@ final class LyricsStore {
         }
     }
 
+    /// 端末への保存と、歌詞の探し方（テストで差し替えるため）
+    @ObservationIgnored private let disk: LyricsDiskCache
+    @ObservationIgnored private let lookup: Lookup
+    typealias Lookup = (SongQuery, LyricsService.Interim?) async -> LyricsService.Outcome
+
+    init(disk: LyricsDiskCache = .shared,
+         lookup: @escaping Lookup = { await LyricsService.lookupForSaving($0, interim: $1) }) {
+        self.disk = disk
+        self.lookup = lookup
+    }
+
     private(set) var state: State = .idle
     private(set) var source: LyricsSource?
 
@@ -725,7 +736,7 @@ final class LyricsStore {
     /// （v15: 別の版の歌詞を使わないようにし、鍵を版ごとに分けたので、それ以前に保存した歌詞は使わない）
     /// （v16: 比べる歌詞の無い曲でも出すようにし、別の版の見分け方も厳しくしたので、それ以前に保存した歌詞は使わない）
     /// （v17: LyricsDB をいちばん優先するようにしたので、それ以前に保存した歌詞は使わない）
-    private static func diskKey(_ key: String) -> String {
+    static func diskKey(_ key: String) -> String {
         "v17|\(key)"
     }
 
@@ -763,13 +774,22 @@ final class LyricsStore {
         state = .loading
         source = nil
         let diskKey = Self.diskKey(key)
-        task = Task { [weak self] in
+        task = Task { [weak self, disk, lookup] in
             // 端末に保存してあれば、通信せずにそれを使う
-            if let saved = await LyricsDiskCache.shared.load(diskKey) {
+            if let saved = await disk.load(diskKey) {
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
-                self.cache[key] = saved
+                self.remember(saved, for: key)
                 self.show(saved.0, source: saved.1)
                 return
+            }
+            // 期限の切れた歌詞があれば、取り直す間も出しておく。途中経過では置き換えず、最終の結果だけで置き換える。
+            // 取得元が落ちていて取り直せなければ、そのまま使う
+            var showsExpired = false
+            if let expired = await disk.load(diskKey, allowingExpired: true) {
+                guard let self, !Task.isCancelled, self.currentKey == key else { return }
+                self.showingFinal = true
+                self.show(expired.0, source: expired.1, translating: false)
+                showsExpired = true
             }
             // 先読みしている曲なら、同じ問い合わせをもう一度せずにその結果を待つ
             var adopted = await self?.adoptPrefetch(key)
@@ -785,22 +805,32 @@ final class LyricsStore {
                     adopted = nil
                     alreadySaved = true
                 } else {
-                    outcome = await LyricsService.lookupForSaving(
-                        query, interim: { [weak self] state, source in self?.showInterim(state, source: source, for: key) })
+                    outcome = await lookup(
+                        query, { [weak self] state, source in self?.showInterim(state, source: source, for: key) })
                 }
                 let (result, source, saveable) = outcome
                 guard let self, !Task.isCancelled, self.currentKey == key else { return }
                 if saveable {
-                    self.cache[key] = (result, source)
-                    if !alreadySaved { await LyricsDiskCache.shared.save(diskKey, state: result, source: source) }
+                    self.remember((result, source), for: key)
+                    if !alreadySaved { await disk.save(diskKey, state: result, source: source) }
                 }
                 self.showingFinal = true
-                self.show(result, source: source)
+                if saveable || !showsExpired {
+                    if showsExpired { self.resetTranslation() }
+                    self.show(result, source: source)
+                } else if attempt == 0 {
+                    self.translateIfNeeded()
+                }
                 guard !saveable, result != .idle else { return }
                 try? await Task.sleep(for: .seconds(retryDelays[min(attempt, retryDelays.count - 1)]))
                 if Task.isCancelled { return }
             }
         }
+    }
+
+    /// メモリに覚える。「見つからない」は覚えず、毎回端末の保存を見る（1 日の期限が、アプリを開いたままでも効くように）
+    private func remember(_ found: (State, LyricsSource?), for key: String) {
+        if found.0 != .notFound { cache[key] = found }
     }
 
     /// 途中経過の歌詞を表示する（最終の結果をまだ表示していないときだけ）。
@@ -817,14 +847,14 @@ final class LyricsStore {
         guard !query.title.isEmpty, key != currentKey, cache[key] == nil, prefetching?.key != key else { return }
         prefetching?.task.cancel()
         let diskKey = Self.diskKey(key)
-        let task = Task<LyricsService.Outcome?, Never> { [weak self] in
-            if let saved = await LyricsDiskCache.shared.load(diskKey) {
-                self?.cache[key] = saved
+        let task = Task<LyricsService.Outcome?, Never> { [weak self, disk, lookup] in
+            if let saved = await disk.load(diskKey) {
+                self?.remember(saved, for: key)
                 self?.pretranslateIfPrefetching(saved.0, key: key, title: query.title, artist: query.artist)
                 return (saved.0, saved.1, true)
             }
-            let outcome = await LyricsService.lookupForSaving(
-                query, interim: { [weak self] state, source in
+            let outcome = await lookup(
+                query, { [weak self] state, source in
                     guard let self else { return }
                     if self.prefetching?.key == key { self.prefetching?.interim = (state, source) }
                     // 先読みの途中でその曲になったら、途中経過をそのまま表示する
@@ -832,8 +862,8 @@ final class LyricsStore {
                 })
             guard !Task.isCancelled else { return nil }
             if outcome.saveable {
-                self?.cache[key] = (outcome.state, outcome.source)
-                await LyricsDiskCache.shared.save(diskKey, state: outcome.state, source: outcome.source)
+                self?.remember((outcome.state, outcome.source), for: key)
+                await disk.save(diskKey, state: outcome.state, source: outcome.source)
                 self?.pretranslateIfPrefetching(outcome.state, key: key, title: query.title, artist: query.artist)
             }
             return outcome
@@ -947,11 +977,11 @@ final class LyricsStore {
         if let existing = flights[job.cacheKey] { return existing }
         let (results, continuation) = AsyncThrowingStream.makeStream(of: LyricsTranslationEngine.Translation.self)
         // 曲を変えても止まらないよう、どの画面の処理にも属さない Task で受け取る
-        let task = Task { [weak self] in
-            let revision = redoing ? await LyricsDiskCache.shared.nextTranslationRevision(job.cacheKey) : 0
+        let task = Task { [weak self, disk] in
+            let revision = redoing ? await disk.nextTranslationRevision(job.cacheKey) : 0
             do {
                 for try await translation in engine.translations(of: job.sheet, to: job.language, patience: patience) {
-                    let chosen = await LyricsDiskCache.shared.saveTranslation(job.cacheKey, translation, revision: revision)
+                    let chosen = await disk.saveTranslation(job.cacheKey, translation, revision: revision)
                     #if DEBUG
                     print("[Translation] saved \(job.sheet.title): \(translation.model) best=\(translation.isBest)")
                     #endif
@@ -1000,8 +1030,8 @@ final class LyricsStore {
         skipSavedTranslation = false
         guard case .synced(let lines) = state, let key = currentKey, let request = lastRequest,
               let job = Self.translationJob(for: lines, title: request.title, artist: request.artist) else { return }
-        translationTask = Task { [weak self] in
-            if useSaved, let saved = await LyricsDiskCache.shared.loadTranslation(job.cacheKey) {
+        translationTask = Task { [weak self, disk] in
+            if useSaved, let saved = await disk.loadTranslation(job.cacheKey) {
                 self?.apply(saved, to: lines, language: job.language, for: key)
                 await self?.followShared(job, showing: saved, lines: lines, for: key)
                 return
@@ -1050,7 +1080,7 @@ final class LyricsStore {
         for delay in Self.sharedChecks {
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled, currentKey == key else { return }
-            if let latest = await LyricsDiskCache.shared.loadTranslation(job.cacheKey), latest != shown {
+            if let latest = await disk.loadTranslation(job.cacheKey), latest != shown {
                 apply(latest, to: lines, language: job.language, for: key)
                 shown = latest
             }
@@ -1095,8 +1125,8 @@ final class LyricsStore {
         guard case .synced(let lines) = state,
               let job = Self.translationJob(for: Self.keepingTargetTranslations(lines), title: title, artist: artist),
               let engine = job.engine, flights[job.cacheKey] == nil else { return }
-        Task { [weak self] in
-            guard await LyricsDiskCache.shared.loadTranslation(job.cacheKey) == nil else { return }
+        Task { [weak self, disk] in
+            guard await disk.loadTranslation(job.cacheKey) == nil else { return }
             _ = self?.flight(for: job, engine: engine, patience: Self.pretranslationPatience)
         }
     }
@@ -1109,7 +1139,7 @@ final class LyricsStore {
         currentKey = nil
         // 保存してある結果を消し終えてから取り直す（先に読むと、消す前の古い結果を使ってしまう）
         Task {
-            await LyricsDiskCache.shared.remove(diskKey)
+            await disk.remove(diskKey)
             self.load(request)
         }
     }
@@ -1132,7 +1162,7 @@ final class LyricsStore {
     func clearAllCaches() async {
         cancelPrefetch()
         cache.removeAll()
-        await LyricsDiskCache.shared.removeAll()
+        await disk.removeAll()
         guard let request = lastRequest else { return }
         currentKey = nil
         load(request)

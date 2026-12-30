@@ -139,7 +139,7 @@ final class SpotifyService {
 
     private func get<T: Decodable>(_ path: String, _ query: [String: String] = [:]) async throws -> T {
         var components = URLComponents(string: "https://api.spotify.com/v1/\(path)")!
-        if !query.isEmpty { components.queryItems = query.map { URLQueryItem(name: $0.key, value: $0.value) } }
+        if !query.isEmpty { components.queryItems = HTTP.queryItems(query) }
         var request = URLRequest(url: components.url!)
         request.setValue("Bearer \(try await validToken())", forHTTPHeaderField: "Authorization")
         let (data, response) = try await URLSession.shared.data(for: request)

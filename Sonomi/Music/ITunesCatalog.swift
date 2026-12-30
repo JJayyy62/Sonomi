@@ -251,8 +251,8 @@ enum ITunesCatalog {
 
     private static func request(_ path: String, _ query: [String: String]) async throws -> [Item] {
         var components = URLComponents(string: "https://itunes.apple.com/\(path)")!
-        components.queryItems = (query.merging(["country": country, "lang": language, "media": "music"]) { a, _ in a })
-            .map { URLQueryItem(name: $0.key, value: $0.value) }
+        components.queryItems = HTTP.queryItems(
+            query.merging(["country": country, "lang": language, "media": "music"]) { a, _ in a })
         let (data, response) = try await URLSession.shared.data(from: components.url!)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
             throw URLError(.badServerResponse)
