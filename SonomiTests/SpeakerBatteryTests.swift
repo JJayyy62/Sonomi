@@ -97,6 +97,12 @@ struct SpeakerBatteryTests {
         #expect(!battery(5, charging: true).isLow)
     }
 
+    /// 画面では L / R、読み上げでは左・右
+    @Test func sidesAreShownAsLetters() {
+        #expect(SpeakerBattery.Side.left.label == "L")
+        #expect(SpeakerBattery.Side.right.label == "R")
+    }
+
     @Test func isReadAloudWithItsSide() {
         #expect(battery(27).spoken == "バッテリー 27%")
         #expect(battery(27, side: .right).spoken == "右のバッテリー 27%")

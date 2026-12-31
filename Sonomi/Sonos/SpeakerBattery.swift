@@ -5,7 +5,9 @@ struct SpeakerBattery: Identifiable, Equatable, Sendable {
     /// ステレオペアのどちら側か
     enum Side: Sendable {
         case left, right
-        var label: String { self == .left ? "左" : "右" }
+        var label: String { self == .left ? "L" : "R" }
+        /// 読み上げ用
+        var spoken: String { self == .left ? "左" : "右" }
     }
 
     /// 残量と、電源につながっているか
@@ -28,7 +30,7 @@ struct SpeakerBattery: Identifiable, Equatable, Sendable {
     }
 
     var spoken: String {
-        "\(side.map { $0.label + "の" } ?? "")バッテリー \(level)%" + (isCharging ? "、充電中" : "")
+        "\(side.map { $0.spoken + "の" } ?? "")バッテリー \(level)%" + (isCharging ? "、充電中" : "")
     }
 
     /// スピーカーの一覧に入っている残量は、数分遅れていることがある。本体に聞いた答えが新しいうちは、そちらを使う

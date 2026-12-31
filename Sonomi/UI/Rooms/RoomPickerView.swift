@@ -215,7 +215,7 @@ private struct GroupPlaybackLine: View {
     }
 }
 
-/// バッテリーの残量（「🔋 27%」）。ステレオペアは「左 🔋 60%  右 🔋 27%」
+/// バッテリーの残量（「🔋 27%」）。ステレオペアは「L 🔋 60%  R 🔋 27%」
 private struct BatteryLine: View {
     let batteries: [SpeakerBattery]
 
