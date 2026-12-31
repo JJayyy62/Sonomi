@@ -53,6 +53,9 @@ final class SonosStore {
     // MARK: Topology
 
     private(set) var groups: [SonosGroup] = []
+    /// ルームのスピーカーの ID ごとの、バッテリーの残量（Roam・Move だけ）
+    private(set) var batteries: [String: [SpeakerBattery]] = [:]
+    @ObservationIgnored private var batteryAnswers: [String: (reading: SpeakerBattery.Reading, date: Date)] = [:]
     private(set) var connection: ConnectionState = .searching
     private(set) var selectedCoordinatorID: String? = UserDefaults.standard.string(forKey: Keys.selected)
     private(set) var knownHosts: [String] = UserDefaults.standard.stringArray(forKey: Keys.hosts) ?? []
@@ -334,12 +337,12 @@ final class SonosStore {
     func addManualHost(_ input: String) async -> Bool {
         let host = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !host.isEmpty else { return false }
-        guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty else {
+        guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.groups.isEmpty else {
             show(message: "\(host) にSonosスピーカーが見つかりませんでした")
             return false
         }
         remember(host)
-        applyTopology(found)
+        applyTopology(found.groups, batteries: found.batteries)
         return true
     }
 
@@ -833,20 +836,22 @@ final class SonosStore {
         if let group = selectedGroup { hosts.append(group.coordinator.host) }
         hosts += groups.flatMap { $0.members.map(\.host) }
         hosts += knownHosts
-        let answer = await firstAnswer(from: hosts.uniqued(), stagger: .milliseconds(400)) { host -> [SonosGroup]? in
-            guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.isEmpty else { return nil }
+        let answer = await firstAnswer(from: hosts.uniqued(), stagger: .milliseconds(400)) { host -> (groups: [SonosGroup], batteries: [String: [SpeakerBattery]])? in
+            guard let found = try? await SOAPClient(host: host).zoneGroups(), !found.groups.isEmpty else { return nil }
             return found
         }
         if let answer {
-            applyTopology(answer.value)
+            applyTopology(answer.value.groups, batteries: answer.value.batteries)
             return
         }
         if groups.isEmpty { connection = .searching }
     }
 
-    private func applyTopology(_ newGroups: [SonosGroup]) {
+    private func applyTopology(_ newGroups: [SonosGroup], batteries newBatteries: [String: [SpeakerBattery]]) {
         let previousCoordinator = selectedGroup?.coordinator.uuid
         if newGroups != groups { groups = newGroups }
+        let merged = SpeakerBattery.merge(newBatteries, with: batteryAnswers)
+        if merged != batteries { batteries = merged }
         newGroups.flatMap(\.members).forEach { remember($0.host) }
 
         if let group = selectedGroup, group.coordinator.uuid != selectedCoordinatorID {
@@ -1722,6 +1727,22 @@ final class SonosStore {
                 if !self.live.isConnected { self.connectLive() }
             }
         }
+    }
+
+    /// バッテリーの残量を、それぞれのスピーカーに聞き直す（スピーカー選択の画面を開いている間）
+    func refreshBatteries() async {
+        let answers = await withTaskGroup(of: (String, SpeakerBattery.Reading?).self) { tasks in
+            for battery in batteries.values.joined() {
+                tasks.addTask { (battery.id, try? await SOAPClient(host: battery.host).battery()) }
+            }
+            var result: [String: SpeakerBattery.Reading] = [:]
+            for await (id, reading) in tasks { result[id] = reading }
+            return result
+        }
+        let now = Date()
+        for (id, reading) in answers { batteryAnswers[id] = (reading, now) }
+        let merged = SpeakerBattery.merge(batteries, with: batteryAnswers, at: now)
+        if merged != batteries { batteries = merged }
     }
 
     /// すべてのグループの再生状態と再生中の曲を取り直す（スピーカー選択の画面を開いている間）

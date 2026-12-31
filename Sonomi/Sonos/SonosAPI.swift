@@ -205,9 +205,11 @@ extension SOAPClient {
 
     // MARK: Topology / Device
 
-    func zoneGroups() async throws -> [SonosGroup] {
+    /// グループの一覧と、ルームごとのバッテリーの残量
+    func zoneGroups() async throws -> (groups: [SonosGroup], batteries: [String: [SpeakerBattery]]) {
         let r = try await call(.zoneGroupTopology, "GetZoneGroupState")
-        return Topology.parse(r["ZoneGroupState"] ?? "")
+        let xml = r["ZoneGroupState"] ?? ""
+        return (Topology.parse(xml), Topology.batteries(xml))
     }
 
     func zoneInfo() async throws -> [String: String] {

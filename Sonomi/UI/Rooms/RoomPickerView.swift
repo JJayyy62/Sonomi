@@ -95,6 +95,13 @@ struct RoomPickerView: View {
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
+            // スピーカーが見つかったとき・増えたときは、すぐに聞く
+            .task(id: store.batteries.keys.sorted()) {
+                while !Task.isCancelled {
+                    await store.refreshBatteries()
+                    try? await Task.sleep(for: .seconds(30))
+                }
+            }
         }
         .sonosToast()
     }
@@ -208,6 +215,27 @@ private struct GroupPlaybackLine: View {
     }
 }
 
+/// バッテリーの残量（「🔋 27%」）。ステレオペアは「左 🔋 60%  右 🔋 27%」
+private struct BatteryLine: View {
+    let batteries: [SpeakerBattery]
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(batteries) { battery in
+                HStack(spacing: 4) {
+                    if let side = battery.side { Text(side.label) }
+                    Image(systemName: battery.symbol)
+                    Text("\(battery.level)%").monospacedDigit()
+                }
+                .foregroundStyle(battery.isLow ? Color.red : Color.secondary)
+            }
+        }
+        .font(.caption)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(batteries.map(\.spoken).joined(separator: "、"))
+    }
+}
+
 private struct RoomRow: View {
     @Environment(SonosStore.self) private var store
     let speaker: SonosSpeaker
@@ -218,11 +246,18 @@ private struct RoomRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack {
-                Text(speaker.roomName)
-                if speaker.uuid == group.coordinator.uuid, group.members.count > 1 {
-                    Text("代表のルーム")
-                        .font(.caption2)
-                        .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(speaker.roomName)
+                        if speaker.uuid == group.coordinator.uuid, group.members.count > 1 {
+                            Text("代表のルーム")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let batteries = store.batteries[speaker.uuid] {
+                        BatteryLine(batteries: batteries)
+                    }
                 }
                 Spacer()
                 Button {
