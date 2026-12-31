@@ -41,7 +41,9 @@ struct LyricsPreviewRequest: Identifiable {
 struct LyricsPreviewView: View {
     let request: LyricsPreviewRequest
     @Environment(SonosStore.self) private var store
-    @State private var panel = NowPlayingView.Panel.lyrics
+    /// -SonomiLyricsPreviewArtwork YES で、歌詞ではなくジャケットの画面にする（動くジャケットを確かめるため）
+    @State private var panel: NowPlayingView.Panel =
+        UserDefaults.standard.bool(forKey: "SonomiLyricsPreviewArtwork") ? .none : .lyrics
 
     @ViewBuilder var body: some View {
         if LyricsPreviewRequest.usesPlayer {

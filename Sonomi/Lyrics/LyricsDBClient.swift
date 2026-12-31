@@ -4,7 +4,8 @@ import Foundation
 ///
 /// - `GET /api/tracks?platform=isrc&id={ISRC}` → 登録済みの曲（曲名・アルバム・長さ・ISRC・各サービスの曲 ID）。無ければ 400
 /// - `GET /api/tracks?platform=apple&id={Apple Music の曲 ID}` → 同じ形。未登録の曲は、その場で探して登録する
-/// - `GET /api/tracks/{id}/lyrics?format=ttml` → 単語・音節単位の時刻付き TTML
+/// - `GET /api/tracks/{id}/lyrics?format=ttml` → 単語・音節単位の時刻付き TTML。`translation={言語}` を付けると、各行に訳が付く
+/// - `GET /api/tracks/{id}/layers` → 付いている翻訳と読みの一覧（言語・提供元・人が訳したものか）
 ///
 /// 回数制限は IP アドレスごとに、登録済みの曲が毎分 60 回、未登録の曲が毎分 6 回。
 ///
@@ -22,6 +23,15 @@ enum LyricsDBClient {
         let album: String?
         let durationMs: Double?
         let hasLyrics: Bool?
+        /// 歌詞の言語（"en" など）と、翻訳があるか
+        var lyricsLanguage: String?
+        var hasTranslation: Bool?
+        var artwork: Artwork?
+
+        /// Apple Music の動くジャケット（正方形。HLS）。無い曲では nil
+        struct Artwork: Decodable, Sendable {
+            var squareHlsUrl: String?
+        }
 
         var recording: RecordingDescription {
             RecordingDescription(title: title, artist: artists.joined(separator: ", "), album: album,
@@ -36,17 +46,24 @@ enum LyricsDBClient {
     }
 
     /// 再生中の録音の歌詞を探す。録音を確かめた ISRC で引き、登録が無ければ Apple Music の曲 ID で引く
-    static func fetch(isrcs: [String], playing: PlayingRecording) async -> Found {
+    /// 人が訳した `language` の訳があれば、歌詞に付ける（表示するかは `ProvidedTranslation`）
+    static func fetch(isrcs: [String], playing: PlayingRecording,
+                      language: String = TranslationSettings.targetLanguage) async -> Found {
         let lookups = isrcs.prefix(2).map { ("isrc", $0) } + (playing.catalogID.map { [("apple", $0)] } ?? [])
         for (platform, id) in lookups {
             do {
-                guard let data = try await request("/tracks", ["platform": platform, "id": id]),
-                      let track = try? JSONDecoder().decode(Track.self, from: data),
-                      track.hasLyrics != false, isPlaying(track, isrcs: Set(isrcs), playing),
-                      // 翻訳と読みは、行の中に混ざった形で入っていることがあるので付けない
-                      let lyrics = try await request("/tracks/\(track.id)/lyrics",
-                                                     ["format": "ttml", "translation": "none", "pronunciation": "none"]),
-                      let xml = String(data: lyrics, encoding: .utf8) else { continue }
+                guard let track = try await track(platform: platform, id: id),
+                      isPlaying(track, isrcs: Set(isrcs), playing) else { continue }
+                await MotionArtwork.shared.remember(track, catalogID: playing.catalogID, albums: playing.albums)
+                guard track.hasLyrics != false else { continue }
+                // どの訳が付いてくるかは歌詞だけでは分からないので、同時に一覧も見る
+                let mayBeTranslated = track.hasTranslation != false
+                    && track.lyricsLanguage.map { LyricsLanguage.isSameLanguage($0, language) } != true
+                async let layers = mayBeTranslated ? layers(of: track.id) : []
+                guard let lyrics = try await request("/tracks/\(track.id)/lyrics", [
+                    "format": "ttml", "translation": mayBeTranslated ? language : "none", "pronunciation": "none",
+                ]), var xml = String(data: lyrics, encoding: .utf8) else { continue }
+                if !hasProvidedTranslation(await layers, in: language) { xml = withoutTranslations(xml) }
                 let state = state(fromTTML: xml)
                 if state != .notFound { return Found(state: state, track: track) }
             } catch {
@@ -55,6 +72,43 @@ enum LyricsDBClient {
             }
         }
         return Found(state: .notFound)
+    }
+
+    /// 歌詞に付いている翻訳や読み（`/tracks/{id}/layers`）
+    struct Layer: Decodable, Sendable {
+        var kind: String?
+        var lang: String?
+        var source: String?
+        var authorship: String?
+        /// 歌詞に付けて返ってくるのは、同じ言語のうちこれが true のもの
+        var preferred: Bool?
+    }
+
+    /// Apple Music の、人が訳したものがあり、それが歌詞に付いてくるか。
+    /// 機械訳や、有志の訳・出どころの分からない訳は使わず、Gemini に任せる
+    static func hasProvidedTranslation(_ layers: [Layer], in language: String) -> Bool {
+        layers.contains {
+            $0.kind == "translation" && $0.source == "apple-music" && $0.authorship == "human" && $0.preferred == true
+                && $0.lang.map { LyricsLanguage.isSameLanguage($0, language) } == true
+        }
+    }
+
+    /// 付いている翻訳と読みの一覧。分からなければ空
+    private static func layers(of id: String) async -> [Layer] {
+        struct Response: Decodable { let layers: [Layer] }
+        guard let data = try? await request("/tracks/\(id)/layers", [:]) else { return [] }
+        return (try? JSONDecoder().decode(Response.self, from: data))?.layers ?? []
+    }
+
+    /// 使わない訳を取り除く
+    static func withoutTranslations(_ xml: String) -> String {
+        xml.replacing(/<span\b[^>]*ttm:role="x-translation"[^>]*>[^<]*<\/span>/, with: "")
+    }
+
+    /// 登録されている曲。無ければ nil
+    static func track(platform: String, id: String) async throws -> Track? {
+        guard let data = try await request("/tracks", ["platform": platform, "id": id]) else { return nil }
+        return try? JSONDecoder().decode(Track.self, from: data)
     }
 
     /// 返ってきた曲が、再生中の録音か

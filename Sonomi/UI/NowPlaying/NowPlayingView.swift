@@ -217,6 +217,7 @@ struct NowPlayingView: View {
             let side = min(geometry.size.width, geometry.size.height, sizes.artworkLimit)
             ArtworkView(url: store.displayArtworkURL, cornerRadius: 12, placeholderSymbol: placeholderSymbol,
                         seed: store.track?.title)
+                .overlay { MotionArtworkView(cornerRadius: 12) }
                 .matchedGeometryEffect(id: "artwork", in: artworkSpace)
                 .frame(width: side, height: side)
                 .scaleEffect(store.isPlaying ? 1 : 0.8)

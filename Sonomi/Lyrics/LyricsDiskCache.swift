@@ -16,9 +16,9 @@ actor LyricsDiskCache {
     private static let missLifetime: TimeInterval = 24 * 60 * 60
     /// 期限が切れたあとも含めて、歌詞を残しておく長さ
     private static let keptLifetime: TimeInterval = 90 * 24 * 60 * 60
-    /// いまの保存の鍵（`LyricsStore.diskKey` の v17）にした日時（2026-12-30 19:16 JST）。それより前に保存した歌詞は、もう読まれない。
+    /// いまの保存の鍵（`LyricsStore.diskKey` の v18）にした日時（2026-12-31 03:25 JST）。それより前に保存した歌詞は、もう読まれない。
     /// 鍵の版を上げたら、ここも変える
-    private static let currentKeySince = Date(timeIntervalSince1970: 1_798_625_812)
+    private static let currentKeySince = Date(timeIntervalSince1970: 1_798_655_159)
 
     private struct Entry: Codable {
         enum Kind: String, Codable { case synced, plain, instrumental, notFound }

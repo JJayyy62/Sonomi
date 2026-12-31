@@ -68,6 +68,9 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         var background: [LyricWord] = []
         var looseText = ""
         var looseBackground = ""
+        /// 行の中の `x-translation` の訳（LyricsDB の形）と、その言語
+        var translation = ""
+        var translationLanguage: String?
     }
 
     private struct SpanFrame {
@@ -76,7 +79,11 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         /// 時刻付きの x-bg コンテナ（中に時刻付き span が無い場合はこれ自体を1語とみなす）
         var containerTiming: (Double, Double)?
         var hasTimedChild = false
+        /// 訳（`x-translation`）や読み（`x-roman`）で、歌詞の本文ではない
+        var annotation: Annotation?
     }
+
+    private enum Annotation { case translation, other }
 
     private var agentTypes: [String: String] = [:]
     private var personAgents: [String] = []
@@ -129,7 +136,16 @@ final class TTMLParser: NSObject, XMLParserDelegate {
             }
         case "span" where line != nil:
             let parentBackground = spans.last?.background ?? false
-            let isBackgroundContainer = attributes["role"] == "x-bg"
+            let role = attributes["role"]
+            if role == "x-translation" || role == "x-roman" || spans.last?.annotation != nil {
+                // バックコーラスの訳は出さない
+                let isTranslation = role == "x-translation" && !parentBackground
+                if isTranslation { line?.translationLanguage = attributes["lang"] }
+                spans.append(SpanFrame(background: parentBackground, timed: false,
+                                       annotation: isTranslation ? .translation : .other))
+                return
+            }
+            let isBackgroundContainer = role == "x-bg"
             let background = parentBackground || isBackgroundContainer
             let begin = Self.time(attributes["begin"])
             let end = Self.time(attributes["end"])
@@ -158,6 +174,10 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         guard line != nil else { return }
         guard let top = spans.last else {
             appendLoose(string, background: false)
+            return
+        }
+        if let annotation = top.annotation {
+            if annotation == .translation { line?.translation += string }
             return
         }
         if top.timed {
@@ -256,11 +276,13 @@ final class TTMLParser: NSObject, XMLParserDelegate {
             if isDuet, let agent = pending.agent, let index = order.firstIndex(of: agent), index % 2 == 1 {
                 side = .trailing
             }
+            let inline = pending.translation.trimmingCharacters(in: .whitespacesAndNewlines)
+            let headLanguage = preferred.flatMap { $0.language == "und" ? nil : $0.language }
             return LyricLine(id: 0, time: pending.begin, text: text, endTime: pending.end,
                              words: words, background: pending.background,
                              backgroundText: backgroundText, side: side,
-                             translation: pending.key.flatMap { translated[$0] },
-                             translationLanguage: preferred.flatMap { $0.language == "und" ? nil : $0.language })
+                             translation: inline.isEmpty ? pending.key.flatMap { translated[$0] } : inline,
+                             translationLanguage: inline.isEmpty ? headLanguage : pending.translationLanguage)
         }
         return LyricLine.finalize(result)
     }

@@ -167,6 +167,7 @@ struct LyricsScroller: View {
         switch translationStatus {
         case .none: return nil
         case .translating: return "翻訳中…（Gemini）"
+        case .provided(let provider): return "翻訳: " + provider
         case .translated(_, let model):
             return "翻訳: " + GeminiModel.displayName(model)
         case .failed(let reason): return "翻訳できませんでした: \(reason)"
@@ -176,19 +177,20 @@ struct LyricsScroller: View {
     /// 基準の高さに置く行
     private var anchorIndex: Int? { focus.anchor }
 
-    /// 強調している行のカラオケの時計（`KaraokeRenderer.clock`）。行の強調が終わる時刻までに、塗りと浮き上がりを終わらせる。
-    /// 強調が終わるのは、ふつうは次の行へ移る時刻。次の行と重なって歌う行や、バックコーラスが残っている行は、
+    /// 行のカラオケの時計。本編は強調している間だけ動かし、強調が終わる時刻までに塗りと浮き上がりを終わらせる
+    /// （`KaraokeRenderer.clock`）。強調が終わるのは、ふつうは次の行へ移る時刻。次の行と重なって歌う行は、
     /// 歌い終える時刻（`LyricLine.heldUntil`）。
-    /// バックコーラスは本編より後まで続くので、本編の歌詞とは別の時計にする
-    /// （同じ時計だと、バックコーラスに合わせて本編の塗りまで先走るため）
+    /// バックコーラスは、行が送られた後も歌い終わるまで動かす（`KaraokeRenderer.backingClock`）
     private func karaokeClock(for index: Int) -> KaraokeRenderer.LineClock? {
-        guard focus.active.contains(index), lines.indices.contains(index) else { return nil }
-        let line = lines[index]
+        guard lines.indices.contains(index), index <= focus.latest ?? -1 else { return nil }
+        let line = lines[index], isActive = focus.active.contains(index)
+        let background = KaraokeRenderer.backingClock(for: line, isActive: isActive, at: time)
+        guard isActive else { return background.map { KaraokeRenderer.LineClock(main: nil, background: $0) } }
         let deadline = LyricLine.heldUntil(index, in: lines)
             ?? (index + 1 < lines.count ? LyricLine.switchTime(to: index + 1, in: lines) : nil)
         return KaraokeRenderer.LineClock(
             main: KaraokeRenderer.clock(for: line.words, lineStart: line.time, switchingAt: deadline, at: time),
-            background: KaraokeRenderer.clock(for: line.background, lineStart: line.time, switchingAt: deadline, at: time))
+            background: background)
     }
 
     /// 強調している行（基準の高さの行からいまの行まで）から何行離れているか（離れるほどぼかす）
@@ -273,6 +275,8 @@ struct LyricsScroller: View {
                     distance: distance(of: line.id),
                     unblurred: userScrolling,
                     clock: karaokeClock(for: line.id),
+                    isBackingActive: focus.active.contains(line.id)
+                        || (line.id < (focus.latest ?? 0) && line.isSingingBacking(at: time)),
                     sung: line.id < (focus.latest ?? 0) && !focus.active.contains(line.id),
                     interludeVisibility: line.isInterlude ? interludeVisibility(line.id) : 0,
                     sizes: sizes)
@@ -382,8 +386,10 @@ struct LyricLineView: View, Equatable {
     let isActive: Bool
     let distance: Int
     let unblurred: Bool
-    /// アクティブな行だけに渡すカラオケの時計（単語の光り方に使う）
+    /// カラオケの時計（単語の光り方に使う）。歌っている行と、バックコーラスが残っている行だけに渡す
     var clock: KaraokeRenderer.LineClock?
+    /// バックコーラスを光らせるか。行が送られた後も、歌い終わるまでは光らせておく
+    var isBackingActive = false
     /// 歌い終わった行。単語単位の行は、カラオケの描き方で浮き上がったままの高さで普通の文字に戻す（戻すときに沈まないように）
     var sung = false
     /// 間奏の行の「•••」の見え具合（0 → 1）。行の位置（高さ）もこれに合わせて変わる
@@ -396,6 +402,10 @@ struct LyricLineView: View, Equatable {
     private var frameAlignment: Alignment { line.side == .trailing ? .trailing : .leading }
     private var textAlignment: TextAlignment { line.side == .trailing ? .trailing : .leading }
     private var anchor: UnitPoint { line.side == .trailing ? .trailing : .leading }
+    /// 歌っていない行のぼかし。バックコーラスだけが残っている行では、本編だけをぼかす
+    private var blurRadius: CGFloat {
+        isActive || unblurred ? 0 : min(CGFloat(distance) * sizes.lyricBlurStep, sizes.lyricBlurLimit)
+    }
     private var dimmed: Double { unblurred ? 0.55 : 0.4 }
 
     var body: some View {
@@ -405,20 +415,23 @@ struct LyricLineView: View, Equatable {
                     InterludeDots(sizes: sizes)
                         .scaleEffect(min(interludeVisibility, 1.1), anchor: .leading)
                         .opacity(min(interludeVisibility, 1))
+                        .blur(radius: blurRadius)
                 } else {
                     Color.clear.frame(height: sizes.interludeHeight)
                 }
             } else {
                 VStack(alignment: alignment, spacing: 6) {
                     if !line.text.isEmpty {
-                        lyricView(words: line.words, plain: line.text, clock: clock?.main,
+                        lyricView(words: line.words, plain: line.text, isActive: isActive, clock: clock?.main,
                                   size: 32 * sizes.lyricScale, weight: .bold)
+                            .blur(radius: blurRadius)
                     }
                     // バックコーラスは塗り方は本編と同じで、文字を小さく、色の濃さを本編の 60% にする
                     if !line.backgroundText.isEmpty {
-                        lyricView(words: line.background, plain: line.backgroundText, clock: clock?.background,
-                                  size: 21 * sizes.lyricScale, weight: .semibold)
+                        lyricView(words: line.background, plain: line.backgroundText, isActive: isBackingActive,
+                                  clock: clock?.background, size: 21 * sizes.lyricScale, weight: .semibold)
                             .opacity(0.6)
+                            .blur(radius: isBackingActive ? 0 : blurRadius)
                     }
                     // Apple Music と同じく、翻訳は原文の下に小さく、少し控えめな色で出す（単語ごとには光らせない）
                     if let translation = line.translation, !translation.isEmpty {
@@ -426,6 +439,7 @@ struct LyricLineView: View, Equatable {
                             .font(.system(size: 19 * sizes.lyricScale, weight: .semibold))
                             .foregroundStyle(tint.opacity(isActive ? 0.7 : dimmed * 0.8))
                             .padding(.top, 2)
+                            .blur(radius: blurRadius)
                     }
                 }
                 .lineSpacing(sizes.lyricLineSpacing)
@@ -433,19 +447,19 @@ struct LyricLineView: View, Equatable {
                 .fixedSize(horizontal: false, vertical: true)
             }
         }
-        .blur(radius: isActive || unblurred ? 0 : min(CGFloat(distance) * sizes.lyricBlurStep, sizes.lyricBlurLimit))
         .scaleEffect(isActive ? 1 : sizes.lyricInactiveScale, anchor: anchor)
         .frame(maxWidth: .infinity, alignment: frameAlignment)
         .padding(line.side == .trailing ? .leading : .trailing, sizes.lyricTrailing)
         .contentShape(Rectangle())
         .animation(.spring(response: 0.45, dampingFraction: 0.8), value: isActive)
+        .animation(.spring(response: 0.45, dampingFraction: 0.8), value: isBackingActive)
         .animation(.easeOut(duration: 0.25), value: unblurred)
     }
 
     /// 歌っている行の単語単位の歌詞は、Apple Music のカラオケのように、色が文字の上を途切れなく流れていく
     /// （KaraokeRenderer で描く）。それ以外の行は普通の文字で出す
     @ViewBuilder
-    private func lyricView(words: [LyricWord], plain: String, clock: KaraokeRenderer.Clock?,
+    private func lyricView(words: [LyricWord], plain: String, isActive: Bool, clock: KaraokeRenderer.Clock?,
                            size: CGFloat, weight: Font.Weight) -> some View {
         let font = Font.system(size: size, weight: weight)
         if words.isEmpty {
@@ -569,10 +583,10 @@ struct KaraokeRenderer: TextRenderer {
         var liftDeadline: Double?
     }
 
-    /// 行の本編の歌詞とバックコーラスの時計
+    /// 行の本編の歌詞とバックコーラスの時計。動かさないものは nil
     struct LineClock: Equatable {
-        var main: Clock
-        var background: Clock
+        var main: Clock?
+        var background: Clock?
     }
 
     /// 次の行へ移る時刻（`switchAt`）までに、行の塗りと浮き上がりがすべて終わるようにした時計。
@@ -602,6 +616,13 @@ struct KaraokeRenderer: TextRenderer {
             warped = from + (time - from) * (finish - from) / (deadline - from)
         }
         return Clock(time: warped, liftDeadline: finish)
+    }
+
+    /// バックコーラスの時計。行が送られた後も塗り続けるので、移る時刻に合わせて速めず、歌のとおりに進める。
+    /// 送られた行は、塗り終えて浮き上がりも落ち着いたら nil（描き直しをやめる）
+    static func backingClock(for line: LyricLine, isActive: Bool, at time: Double) -> Clock? {
+        guard let end = line.backingEnd, isActive || time < end + liftTailDuration else { return nil }
+        return Clock(time: time, liftDeadline: nil)
     }
 
     /// 浮き上がりの坂の幅（文字の大きさに対する割合）。広いほど隣の文字どうしの高さの差が小さく、なめらかにつながる

@@ -59,6 +59,7 @@ struct PlaybackSettingsPage: View {
     @AppStorage(RotationVolumeController.enabledKey) private var rotationEnabled = true
     @AppStorage(RotationVolumeController.sensitivityKey) private var degreesPerStep = RotationVolumeController.standardDegreesPerStep
     @AppStorage(LockScreenPlayback.liveActivityKey) private var lockScreenEnabled = true
+    @AppStorage(MotionArtwork.enabledKey) private var motionArtworkEnabled = true
 
     var body: some View {
         Form {
@@ -84,6 +85,14 @@ struct PlaybackSettingsPage: View {
                 Text("音量")
             } footer: {
                 Text("つまみを回すように2本指でひねります。時計回りで音量が上がります。")
+            }
+
+            Section {
+                Toggle("動くジャケット", isOn: $motionArtworkEnabled)
+            } header: {
+                Text("再生画面")
+            } footer: {
+                Text("Apple Music に動くジャケットがある曲で表示します。映像は Wi-Fi で読み込みます。低電力モードや「視差効果を減らす」がオンのときは動きません。")
             }
 
             Section {
@@ -176,8 +185,8 @@ struct LyricsSettingsPage: View {
                 Text("歌詞の翻訳")
             } footer: {
                 Text(hasGeminiKey
-                     ? "Google の Gemini で訳し、各行の下に表示します。曲名・アーティスト名と歌詞の本文が Google に送られます。"
-                     : "翻訳には、Google AI Studio の API キー（無料）が必要です。キーは端末のキーチェーンに保存されます。翻訳すると、曲名・アーティスト名と歌詞の本文が Google に送られます。")
+                     ? "Apple Music の訳がある曲では、それを表示します。無い曲は Google の Gemini で訳し、各行の下に表示します。曲名・アーティスト名と歌詞の本文が Google に送られます。"
+                     : "Apple Music の訳がある曲では、それを表示します。ほかの曲の翻訳には、Google AI Studio の API キー（無料）が必要です。キーは端末のキーチェーンに保存されます。翻訳すると、曲名・アーティスト名と歌詞の本文が Google に送られます。")
             }
 
             Section {
@@ -298,6 +307,7 @@ struct AboutSettingsPage: View {
             Button("削除", role: .destructive) {
                 Task {
                     await ImageLoader.shared.removeAll()
+                    await MotionArtwork.shared.removeAll()
                     await TrackNameLocalizer.shared.removeAll()
                     await ArtistPhotos.shared.removeAll()
                     // 歌詞を取り直す前に消す（残っていると、同じ返事が使い回される）
@@ -316,7 +326,8 @@ struct AboutSettingsPage: View {
         // 歌詞と画像のフォルダは別なので、同時に数える（反映する順はこれまでどおり）
         async let lyrics = LyricsDiskCache.shared.usage()
         async let artwork = Task.detached(priority: .utility) { ArtworkDiskCache.usage() }.value
+        async let motion = MotionArtwork.shared.usage()
         lyricsCacheUsage = await lyrics
-        artworkCacheBytes = await artwork
+        artworkCacheBytes = await artwork + motion
     }
 }

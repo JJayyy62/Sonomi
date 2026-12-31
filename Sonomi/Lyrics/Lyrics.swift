@@ -120,35 +120,31 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
     /// 次の行とこれだけ（秒）以上重なる行は、歌い終えるまで次の行と一緒に強調する（2 行にわたって表示する）
     static let overlapToShowTogether: Double = 0.5
 
-    /// 本編の歌詞を歌い終える時刻（単語単位なら最後の単語の終わり。バックコーラスは含めない）
+    /// 本編の歌詞を歌い終える時刻（単語単位なら最後の単語の終わり）。バックコーラスは含めない。
+    /// 単語の時刻が無い行の `endTime` にはバックコーラスの分も入っているので、バックコーラスの前までとし、
+    /// 本編がいつ終わるか分からない行（バックコーラスだけの行など）は nil
     /// （歌詞の画面で毎コマ呼ばれるので、配列を作らずに最大を探す）
-    var vocalEnd: Double? { words.lazy.map(\.end).max() ?? endTime }
-
-    /// `index` の行を、次の行に移っても強調したままにしておく時刻。次の行へ移るときに強調を終えてよければ nil。
-    /// 残すのは、次の行と `overlapToShowTogether` 秒以上重なるとき（歌い終えるまで）と、
-    /// バックコーラスが次の行へ移るまでに塗り終わらないとき（`backingHeldUntil`）
-    static func heldUntil(_ index: Int, in lines: [LyricLine]) -> Double? {
-        guard index + 1 < lines.count, !lines[index].isInterlude, !lines[index + 1].isInterlude else { return nil }
-        let vocal = lines[index].vocalEnd.flatMap {
-            $0 - lines[index + 1].time >= overlapToShowTogether ? $0 : nil
-        }
-        return backingHeldUntil(index, in: lines, vocal: vocal) ?? vocal
+    var vocalEnd: Double? {
+        if let end = words.lazy.map(\.end).max() { return end }
+        guard let backing = background.lazy.map(\.start).min() else { return endTime }
+        guard !text.isEmpty, backing > time else { return nil }
+        return min(endTime ?? backing, backing)
     }
 
-    /// バックコーラスを歌い終えるまで `index` の行を強調しておくときの、その時刻。
-    ///
-    /// バックコーラスは行の最後に短く入ることが多く、次の行へ移る時刻（または `vocal`）で強調を終えると、
-    /// 塗る前に終わったり、一瞬で塗られたりする（2026-12-30 に 7 曲の 95 か所で調べると、31 か所は塗る前に終わっていた）。
-    /// メイン歌詞と同じ 1.5 倍までの速さ（`KaraokeRenderer.clock`）で間に合うときは、残さずに速めて塗り終える。
-    /// さらに次の行へ移るときは一緒に送られるので、それより後までは残さない
-    private static func backingHeldUntil(_ index: Int, in lines: [LyricLine], vocal: Double?) -> Double? {
-        let line = lines[index]
-        guard let start = line.background.lazy.map(\.start).min(),
-              let end = line.background.lazy.map(\.end).max() else { return nil }
-        let deadline = vocal ?? switchTime(to: index + 1, in: lines)
-        guard end > deadline, deadline - 2 * (end - deadline) < max(start, line.time) else { return nil }
-        let held = index + 2 < lines.count ? min(end, switchTime(to: index + 2, in: lines)) : end
-        return held > deadline ? held : nil
+    /// バックコーラスを歌い終える時刻
+    var backingEnd: Double? { background.lazy.map(\.end).max() }
+
+    /// バックコーラスがまだ残っているか。行が送られた後も、歌い終わるまではバックコーラスだけを光らせておく
+    func isSingingBacking(at time: Double) -> Bool { backingEnd.map { time < $0 } ?? false }
+
+    /// `index` の行を、次の行に移っても強調したままにしておく時刻（本編を歌い終える時刻）。
+    /// 残すのは、本編が次の行と `overlapToShowTogether` 秒以上重なるときだけ。次の行へ移るときに強調を終えてよければ nil。
+    /// バックコーラスだけが残っているときは 2 行にせず、送られた行の中で塗り続ける（`isSingingBacking`）
+    static func heldUntil(_ index: Int, in lines: [LyricLine]) -> Double? {
+        guard index + 1 < lines.count, !lines[index].isInterlude, !lines[index + 1].isInterlude else { return nil }
+        return lines[index].vocalEnd.flatMap {
+            $0 - lines[index + 1].time >= overlapToShowTogether ? $0 : nil
+        }
     }
 
     /// 各行を画面の基準の高さ（いまの行の位置）に置き始める時刻。
@@ -207,7 +203,41 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         return answer
     }
 
-    /// 時刻順に並べ、前奏と長い間奏に「•••」の行を入れて、IDを振り直す
+    /// 単語の時刻が、行の時刻を均等に割っただけのものか。均等なら、実際の歌い方とは合わない。
+    /// 割り方は、単語ごとに同じ長さ、文字数に比例（空白は数えない・数える）のどれか。
+    /// 2 語以下の行は、たまたま同じ長さになりやすいので調べない（nil）
+    private var hasEvenlySplitWords: Bool? {
+        let sung = words.filter { !$0.text.allSatisfy(\.isWhitespace) }
+        guard sung.count >= 3 else { return nil }
+        let total = sung.reduce(0) { $0 + $1.end - $1.start }
+        guard total > 0 else { return nil }
+        let weights: [(String) -> Int] = [{ _ in 1 }, { $0.filter { !$0.isWhitespace }.count }, { $0.count }]
+        return weights.contains { weight in
+            let counts = sung.map { Double(weight($0.text)) }
+            let unit = total / counts.reduce(0, +)
+            // 時刻はミリ秒に丸めてあるので、その分だけ違ってもよい
+            return zip(sung, counts).allSatisfy { abs($0.end - $0.start - $1 * unit) <= 0.002 }
+        }
+    }
+
+    /// 行の時刻を均等に割っただけの「単語単位」の歌詞を、行単位の歌詞にする。
+    /// 取得元は本物の単語単位と区別せずに返すので、単語の長さで見分ける。LyricsDB の 24 曲で、均等な行の割合は、
+    /// 割っただけの曲（「芽吹くとき」「晩餐歌（弾き語りver）」）ではすべて、ほかの曲では多くて 7% だった（2026-12-31）
+    private static func removingEvenlySplitWords(_ lines: [LyricLine]) -> [LyricLine] {
+        let verdicts = lines.compactMap(\.hasEvenlySplitWords)
+        guard verdicts.count >= 5, verdicts.count(where: { $0 }) * 2 > verdicts.count else { return lines }
+        return lines.map { line in
+            var line = line
+            // 行の終わりにはバックコーラスの分も入っているので、本編の終わりにしておく
+            line.endTime = line.vocalEnd
+            line.words = []
+            line.background = []
+            return line
+        }
+    }
+
+    /// 時刻順に並べ、前奏と長い間奏に「•••」の行を入れて、IDを振り直す。
+    /// 見せかけの単語単位の歌詞は、行単位にする（`removingEvenlySplitWords`）
     static func finalize(_ input: [LyricLine]) -> [LyricLine] {
         let sorted = input.map { $0.separatingInlineTranslation() }.sorted { $0.time < $1.time }
         var result: [LyricLine] = []
@@ -221,7 +251,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
                 result.append(LyricLine(id: 0, time: end, text: ""))
             }
         }
-        return result.enumerated().map { offset, line in
+        return removingEvenlySplitWords(result).enumerated().map { offset, line in
             LyricLine(id: offset, time: line.time, text: line.text, endTime: line.endTime, words: line.words,
                       background: line.background, backgroundText: line.backgroundText, side: line.side,
                       translation: line.translation, translationLanguage: line.translationLanguage)
@@ -669,6 +699,8 @@ final class LyricsStore {
     enum TranslationStatus: Equatable {
         case none
         case translating
+        /// 取得元の歌詞に付いていた、人の訳
+        case provided(by: String)
         /// model：訳したモデル
         case translated(language: String, model: String)
         case failed(String)
@@ -705,6 +737,8 @@ final class LyricsStore {
     @ObservationIgnored private var cache: [String: (State, LyricsSource?)] = [:]
     @ObservationIgnored private var currentKey: String?
     @ObservationIgnored private var lastRequest: SongQuery?
+    /// 読み込んだ歌詞の、翻訳先の言語
+    @ObservationIgnored private var loadedLanguage = TranslationSettings.targetLanguage
 
     /// いまの曲の最終の結果（途中経過ではないもの）を表示したか。表示したら途中経過では置き換えない
     @ObservationIgnored private var showingFinal = false
@@ -736,8 +770,10 @@ final class LyricsStore {
     /// （v15: 別の版の歌詞を使わないようにし、鍵を版ごとに分けたので、それ以前に保存した歌詞は使わない）
     /// （v16: 比べる歌詞の無い曲でも出すようにし、別の版の見分け方も厳しくしたので、それ以前に保存した歌詞は使わない）
     /// （v17: LyricsDB をいちばん優先するようにしたので、それ以前に保存した歌詞は使わない）
-    static func diskKey(_ key: String) -> String {
-        "v17|\(key)"
+    /// （v18: 時刻を均等に割っただけの単語単位の歌詞を行単位にし、LyricsDB の訳を付けたので、それ以前に保存した歌詞は使わない）
+    /// - Parameter language: 翻訳先の言語。LyricsDB の訳はこの言語のものだけを取るので、言語ごとに分ける
+    static func diskKey(_ key: String, language: String = TranslationSettings.targetLanguage) -> String {
+        "v18|\(language)|\(key)"
     }
 
     /// 曲を区別する鍵。曲名とアーティスト名が同じでも、アルバムや版が違えば別の曲として扱う
@@ -891,26 +927,34 @@ final class LyricsStore {
     private func show(_ newState: State, source: LyricsSource?, translating: Bool = true) {
         if case .synced(let lines) = newState {
             fetchedLines = lines
-            state = .synced(Self.keepingTargetTranslations(lines))
+            showProvidedTranslation(of: lines, from: source)
         } else {
             fetchedLines = nil
             state = newState
+            if case .provided = translationStatus { translationStatus = .none }
         }
         self.source = source
         if translating { translateIfNeeded() }
     }
 
-    /// 取得元の翻訳（lrc.red の英訳など）のうち、設定の「翻訳先の言語」と違う言語のものを外す。
-    /// 外した曲は、翻訳がオンなら Gemini で翻訳先の言語に訳す
-    private static func keepingTargetTranslations(_ lines: [LyricLine]) -> [LyricLine] {
-        let target = TranslationSettings.targetLanguage
-        return lines.map { line in
-            guard let language = line.translationLanguage,
-                  !LyricsLanguage.isSameLanguage(language, target) else { return line }
-            var line = line
-            line.translation = nil
-            return line
+    /// 取得元の歌詞に付いていた訳のうち、使えるものだけを付けて表示する（`ProvidedTranslation`）。
+    /// 使えなければ、翻訳がオンなら Gemini で訳す
+    private func showProvidedTranslation(of lines: [LyricLine], from source: LyricsSource?) {
+        let shown = Self.keepingUsableTranslations(lines)
+        state = .synced(shown)
+        if source == .lyricsDB, shown.contains(where: { $0.translation != nil }) {
+            translationStatus = .provided(by: "Apple Music")
+        } else if case .provided = translationStatus {
+            translationStatus = .none
         }
+    }
+
+    private static func keepingUsableTranslations(_ lines: [LyricLine]) -> [LyricLine] {
+        guard lines.contains(where: { $0.translation != nil }) else { return lines }
+        let isEnabled = TranslationSettings.isEnabled
+        return ProvidedTranslation.applying(lines, to: TranslationSettings.targetLanguage, isEnabled: isEnabled,
+                                            canTranslate: TranslationSettings.engine != nil
+                                                || (isEnabled && TranslationSharing.isOn))
     }
 
     private func resetTranslation() {
@@ -921,8 +965,19 @@ final class LyricsStore {
 
     /// 翻訳の設定（オン・オフ、言語、API キー）を変えたときに、いまの歌詞の翻訳を付け直す
     func refreshTranslation() {
+        // LyricsDB の訳は言語ごとに取るので、言語が変わったら歌詞を取り直す
+        if loadedLanguage != TranslationSettings.targetLanguage {
+            loadedLanguage = TranslationSettings.targetLanguage
+            cancelPrefetch()
+            cache.removeAll()
+            if let request = lastRequest, currentKey != nil {
+                currentKey = nil
+                load(request)
+                return
+            }
+        }
         resetTranslation()
-        if let fetchedLines { state = .synced(Self.keepingTargetTranslations(fetchedLines)) }
+        if let fetchedLines { showProvidedTranslation(of: fetchedLines, from: source) }
         translateIfNeeded()
     }
 
@@ -936,7 +991,7 @@ final class LyricsStore {
     var canRetranslate: Bool {
         switch translationStatus {
         case .translated, .failed: return true
-        case .none, .translating: return false
+        case .none, .translating, .provided: return false
         }
     }
 
@@ -1123,7 +1178,7 @@ final class LyricsStore {
     /// 頼んだら最後まで受け取って保存する（`flight(for:patience:)`）。その曲になったら、この依頼の訳を待って使う
     private func pretranslate(_ state: State, key: String, title: String, artist: String) {
         guard case .synced(let lines) = state,
-              let job = Self.translationJob(for: Self.keepingTargetTranslations(lines), title: title, artist: artist),
+              let job = Self.translationJob(for: Self.keepingUsableTranslations(lines), title: title, artist: artist),
               let engine = job.engine, flights[job.cacheKey] == nil else { return }
         Task { [weak self, disk] in
             guard await disk.loadTranslation(job.cacheKey) == nil else { return }

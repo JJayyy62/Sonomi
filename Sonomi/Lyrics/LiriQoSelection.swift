@@ -209,7 +209,9 @@ extension LiriQoClient {
         !(track.timed ?? []).isEmpty || !(track.plain ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// 単語単位の歌詞か（均等に割っただけのものは、`state(from:)` で行単位になる）
     private static func hasWords(_ track: Track) -> Bool {
-        track.timed?.contains { $0.words?.isEmpty == false } ?? false
+        guard case .synced(let lines) = state(from: track) else { return false }
+        return lines.contains(where: \.isWordSynced)
     }
 }

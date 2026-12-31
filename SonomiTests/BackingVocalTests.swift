@@ -1,7 +1,7 @@
 import Testing
 @testable import Sonomi
 
-/// バックコーラスも、メイン歌詞と同じように歌に合わせて塗り終わること
+/// 2 行にわたる表示はメイン歌詞だけで決め、バックコーラスは行が送られた後も最後まで塗ること
 struct BackingVocalTests {
     private func line(_ id: Int, _ start: Double, _ end: Double, backing: (Double, Double)? = nil) -> LyricLine {
         LyricLine(id: id, time: start, text: "main", endTime: max(end, backing?.1 ?? end),
@@ -10,35 +10,69 @@ struct BackingVocalTests {
                   backgroundText: backing == nil ? "" : "(ooh)")
     }
 
-    private func isActive(_ index: Int, in lines: [LyricLine], at time: Double) -> Bool {
-        LyricLine.focus(in: lines, at: time, anchorSwitchTimes: LyricLine.anchorSwitchTimes(in: lines)).active.contains(index)
+    private func active(in lines: [LyricLine], at time: Double) -> Set<Int> {
+        LyricLine.focus(in: lines, at: time, anchorSwitchTimes: LyricLine.anchorSwitchTimes(in: lines)).active
     }
 
-    /// 次の行へ移るころに始まるバックコーラスは、歌い終わるまで行を強調したままにする
-    @Test func keepsLineUntilLateBackingEnds() {
-        let lines = [line(0, 10, 12, backing: (12.6, 13.2)), line(1, 13, 16), line(2, 17, 19)]
-        #expect(LyricLine.heldUntil(0, in: lines) == 13.2)
-        #expect(isActive(0, in: lines, at: 13.1))
-        #expect(isActive(1, in: lines, at: 13.1))
-        #expect(!isActive(0, in: lines, at: 13.3))
-    }
+    // MARK: 2 行にわたる表示
 
-    /// メイン歌詞と同じ 1.5 倍までの速さで塗り終えられるなら、これまでどおり次の行へ移る
-    @Test func movesOnWhenBackingCanFinishInTime() {
-        let lines = [line(0, 10, 11, backing: (11, 12.7)), line(1, 13, 16)]
+    /// バックコーラスだけが次の行と重なるときは、2 行にしない
+    @Test func backingAloneDoesNotShowTwoLines() {
+        let lines = [line(0, 10, 12, backing: (12.6, 15)), line(1, 13, 16), line(2, 17, 19)]
         #expect(LyricLine.heldUntil(0, in: lines) == nil)
+        #expect(active(in: lines, at: 12.4) == [0])
+        #expect(active(in: lines, at: 12.6) == [1])
     }
 
-    /// さらに次の行へ移るときは一緒に送られるので、それまでに塗り終える
-    @Test func finishesBeforeThirdLine() {
-        let lines = [line(0, 10, 12, backing: (12.6, 15)), line(1, 13, 14), line(2, 14.5, 16)]
-        #expect(LyricLine.heldUntil(0, in: lines) == 14)
-        #expect(isActive(0, in: lines, at: 13.9))
+    /// メイン歌詞どうしが重なるときは 2 行にし、メイン歌詞の歌い終わりで終える（バックコーラスで延ばさない）
+    @Test func mainVocalsDecideWhenTwoLinesEnd() {
+        let lines = [line(0, 10, 13.6, backing: (13, 16)), line(1, 13, 17), line(2, 18, 19)]
+        #expect(LyricLine.heldUntil(0, in: lines) == 13.6)
+        #expect(active(in: lines, at: 13.5) == [0, 1])
+        #expect(active(in: lines, at: 13.7) == [1])
     }
 
-    /// バックコーラスが無い行と、次の行と重なるメイン歌詞の扱いは変えない
+    /// 単語の時刻が無い行の終わりには、バックコーラスの分が入っていることがある
+    @Test func untimedMainVocalsDoNotCountBacking() {
+        var first = line(0, 10, 12, backing: (12.6, 15))
+        first.words = []
+        #expect(LyricLine.heldUntil(0, in: [first, line(1, 13, 16)]) == nil)
+        // バックコーラスだけの行
+        let only = LyricLine(id: 0, time: 10, text: "", endTime: 15,
+                             background: [LyricWord(start: 10, end: 15, text: "(ooh)")], backgroundText: "(ooh)")
+        #expect(LyricLine.heldUntil(0, in: [only, line(1, 13, 16)]) == nil)
+    }
+
+    /// バックコーラスが無い行の扱いは変えない
     @Test func leavesMainVocalsAlone() {
         #expect(LyricLine.heldUntil(0, in: [line(0, 10, 13.2), line(1, 13, 16)]) == nil)
         #expect(LyricLine.heldUntil(0, in: [line(0, 10, 13.6), line(1, 13, 16), line(2, 13.8, 18)]) == 13.6)
+        var untimed = line(0, 10, 13.6)
+        untimed.words = []
+        #expect(LyricLine.heldUntil(0, in: [untimed, line(1, 13, 16)]) == 13.6)
+    }
+
+    // MARK: 塗り
+
+    /// 行が送られた後も、バックコーラスは歌い終わるまで光らせておく
+    @Test func backingKeepsShiningAfterTheLineMovesOn() {
+        let lines = [line(0, 10, 12, backing: (12.6, 15)), line(1, 13, 16), line(2, 17, 19)]
+        #expect(!active(in: lines, at: 14).contains(0))
+        #expect(lines[0].isSingingBacking(at: 14))
+        #expect(!lines[0].isSingingBacking(at: 15.1))
+        #expect(!line(0, 10, 12).isSingingBacking(at: 11))
+    }
+
+    /// 行が送られるかどうかに関係なく、速めずに歌のとおりに塗る
+    @Test func backingFillsAtTheSungSpeed() {
+        let sung = line(0, 10, 12, backing: (12.6, 15))
+        for time in [11, 12.7, 14, 14.9] {
+            #expect(KaraokeRenderer.backingClock(for: sung, isActive: time < 12.5, at: time)
+                    == KaraokeRenderer.Clock(time: time, liftDeadline: nil))
+        }
+        // 塗り終えた後は、浮き上がりが落ち着くまで動かしてから、描き直しをやめる
+        #expect(KaraokeRenderer.backingClock(for: sung, isActive: false, at: 15.3) != nil)
+        #expect(KaraokeRenderer.backingClock(for: sung, isActive: false, at: 16) == nil)
+        #expect(KaraokeRenderer.backingClock(for: line(0, 10, 12), isActive: false, at: 11) == nil)
     }
 }
