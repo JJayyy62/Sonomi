@@ -887,13 +887,13 @@ final class SonosStore {
         return Task { await pollImmediately() }
     }
 
-    /// 名前の順で次のルーム（グループ）に切り替える（最後のルームの次は最初に戻る）。ロック画面のボタン用
+    /// 次に切り替えるルーム（グループ）。切り替え先が無ければ nil
+    var nextGroup: SonosGroup? { SonosGroup.next(after: selectedGroup, in: groups) }
+
+    /// 名前の順で次のルーム（グループ）に切り替える。ロック画面のボタンと、再生画面のルーム名の長押し用
     @discardableResult
     func selectNextGroup() -> Task<Void, Never>? {
-        let ordered = groups.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        guard ordered.count > 1, let current = selectedGroup,
-              let index = ordered.firstIndex(where: { $0.id == current.id }) else { return nil }
-        return select(group: ordered[(index + 1) % ordered.count])
+        nextGroup.flatMap { select(group: $0) }
     }
 
     private func resetPlaybackState() {

@@ -21,6 +21,13 @@ struct SonosGroup: Identifiable, Hashable, Sendable {
     func contains(_ uuid: String) -> Bool {
         coordinator.uuid == uuid || members.contains { $0.uuid == uuid }
     }
+
+    /// 名前の順で次のグループ。最後の次は最初に戻る。ほかにグループが無ければ nil
+    static func next(after current: SonosGroup?, in groups: [SonosGroup]) -> SonosGroup? {
+        let ordered = groups.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        guard ordered.count > 1, let index = ordered.firstIndex(where: { $0.id == current?.id }) else { return nil }
+        return ordered[(index + 1) % ordered.count]
+    }
 }
 
 enum TransportState: String, Sendable {
