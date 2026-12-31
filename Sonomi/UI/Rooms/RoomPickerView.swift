@@ -95,11 +95,12 @@ struct RoomPickerView: View {
                     try? await Task.sleep(for: .seconds(2))
                 }
             }
-            // スピーカーが見つかったとき・増えたときは、すぐに聞く
-            .task(id: store.batteries.keys.sorted()) {
+            // 充電器につないだ・外したことがすぐ分かるように、音量と同じ間隔で聞く。
+            // 返事の遅いスピーカーが音量の更新を待たせないよう、別に回す
+            .task {
                 while !Task.isCancelled {
                     await store.refreshBatteries()
-                    try? await Task.sleep(for: .seconds(30))
+                    try? await Task.sleep(for: .seconds(2))
                 }
             }
         }
