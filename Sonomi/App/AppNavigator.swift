@@ -19,6 +19,13 @@ enum AppRoute: Hashable {
     /// Apple Music の自分のライブラリ
     case libraryPlaylists
     case libraryAlbums
+    case libraryArtists
+    case librarySongs
+    case libraryRecent
+    case libraryArtist(LibraryEntry<CatalogArtist>)
+    /// Spotify の自分のライブラリ
+    case spotifyPlaylists
+    case spotifyAlbums
     /// まだつないでいない音楽サービスの案内
     case connectServices
     /// Sonos に登録したミュージックライブラリ（NAS・共有フォルダ）の入り口
@@ -32,7 +39,7 @@ extension AppRoute {
     /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、つないでいないサービスの曲は nil
     static func album(ofTrack track: CatalogTrack, isConnected: Bool) -> AppRoute? {
         guard !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
-        if !track.serviceID.isEmpty {
+        if hasPage(track) {
             return .album(of: CatalogSong(service: track.service, id: track.serviceID))
         }
         guard track.service == .appleMusic, !track.title.isEmpty, track.album?.isEmpty == false else { return nil }
@@ -41,8 +48,17 @@ extension AppRoute {
 
     /// 一覧の曲のアーティスト。曲の ID が分からない曲と、つないでいないサービスの曲は nil
     static func artist(ofTrack track: CatalogTrack, isConnected: Bool) -> AppRoute? {
-        guard !track.serviceID.isEmpty, !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
+        guard hasPage(track), !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
         return .artist(of: CatalogSong(service: track.service, id: track.serviceID))
+    }
+
+    /// サービスに、その曲のページがあるか。自分で取り込んだ Apple Music の曲（ライブラリの ID）にはない
+    private static func hasPage(_ track: CatalogTrack) -> Bool {
+        !track.serviceID.isEmpty && !(track.service == .appleMusic && track.serviceID.hasPrefix("i."))
+    }
+
+    static func artist(ofAlbum album: CatalogCollection) -> AppRoute? {
+        artist(ofAlbum: album.catalogID ?? album.serviceID, by: album.subtitle, service: album.service)
     }
 
     /// アルバムのアーティストのページ。ページがないもの（コンピレーション、自分のライブラリにだけあるアルバム）は nil
@@ -56,7 +72,6 @@ extension AppRoute {
 
 /// `AppRoute` のページの中身
 struct AppRouteView: View {
-    @Environment(AppleMusicService.self) private var music
     let route: AppRoute
 
     var body: some View {
@@ -70,11 +85,21 @@ struct AppRouteView: View {
         case let .browse(title, id, container):
             BrowseView(title: title, objectID: id, container: container)
         case .libraryPlaylists:
-            CatalogListView(title: "プレイリスト", load: { await music.libraryPlaylists(all: true) },
-                            problem: { music.apiProblem ?? music.libraryProblem })
+            LibraryCollectionsView(kind: .playlists)
+        case .spotifyPlaylists:
+            SpotifyLibraryView(kind: .playlists)
+        case .spotifyAlbums:
+            SpotifyLibraryView(kind: .albums)
         case .libraryAlbums:
-            CatalogListView(title: "アルバム", load: { await music.libraryAlbums(all: true) },
-                            problem: { music.apiProblem ?? music.libraryProblem })
+            LibraryCollectionsView(kind: .albums)
+        case .libraryArtists:
+            LibraryArtistsView()
+        case .librarySongs:
+            LibrarySongsView()
+        case .libraryRecent:
+            LibraryRecentView()
+        case .libraryArtist(let artist):
+            LibraryArtistView(artist: artist)
         case .connectServices:
             ConnectServicesView()
         case .musicLibrary:

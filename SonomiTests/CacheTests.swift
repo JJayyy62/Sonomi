@@ -34,7 +34,7 @@ struct ArtistPhotoCacheTests {
     @Test func aPhotoIsRememberedAfterTheAppRestarts() async {
         let file = temporaryFolder().appendingPathComponent("photos.json")
         let calls = Calls<String>()
-        let load: @Sendable (String) async -> URL?? = { [photo] id in calls.add(id); return .some(photo) }
+        let load: @Sendable (String) async -> ArtistPhotos.Photo?? = { [photo] id in calls.add(id); return .some(.init(url: photo)) }
         #expect(await ArtistPhotos(file: file, load: load).url(for: artist) == photo)
         #expect(await ArtistPhotos(file: file, load: load).url(for: artist) == photo)
         #expect(calls.all == ["42"])
@@ -43,16 +43,34 @@ struct ArtistPhotoCacheTests {
     @Test func aMissingPhotoIsLookedUpAgainTheNextDay() async {
         let file = temporaryFolder().appendingPathComponent("photos.json")
         #expect(await ArtistPhotos(file: file, load: { _ in .some(nil) }).url(for: artist) == nil)
-        let later = ArtistPhotos(file: file, load: { [photo] _ in .some(photo) })
+        let later = ArtistPhotos(file: file, load: { [photo] _ in .some(.init(url: photo)) })
         #expect(await later.url(for: artist) == nil)
         #expect(await later.url(for: artist, now: Date() + 1.1 * day) == photo)
     }
 
     @Test func anExpiredPhotoIsUsedWhenThePageCannotBeRead() async {
         let file = temporaryFolder().appendingPathComponent("photos.json")
-        _ = await ArtistPhotos(file: file, load: { [photo] _ in .some(photo) }).url(for: artist)
+        _ = await ArtistPhotos(file: file, load: { [photo] _ in .some(.init(url: photo)) }).url(for: artist)
         let offline = ArtistPhotos(file: file, load: { _ in nil })
         #expect(await offline.url(for: artist, now: Date() + 31 * day) == photo)
+    }
+
+    @Test func theBackgroundColorIsRememberedToo() async {
+        let file = temporaryFolder().appendingPathComponent("photos.json")
+        let found = ArtistPhotos.Photo(url: photo, color: "1a2b3c")
+        #expect(await ArtistPhotos(file: file, load: { _ in .some(found) }).photo(for: artist) == found)
+        #expect(await ArtistPhotos(file: file, load: { _ in nil }).photo(for: artist) == found)
+    }
+
+    /// 以前の版で保存した写真には色がないので、期限の前でも一度だけ調べ直す
+    @Test func photosSavedWithoutAColorAreLookedUpOnce() async throws {
+        let file = temporaryFolder().appendingPathComponent("photos.json")
+        try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let saved = #"{"42":{"url":"https://example.com/photo.jpg","savedAt":\#(Date().timeIntervalSinceReferenceDate)}}"#
+        try Data(saved.utf8).write(to: file)
+        #expect(await ArtistPhotos(file: file, load: { _ in nil }).url(for: artist) == photo)
+        let found = ArtistPhotos.Photo(url: photo, color: "1a2b3c")
+        #expect(await ArtistPhotos(file: file, load: { _ in .some(found) }).photo(for: artist) == found)
     }
 }
 

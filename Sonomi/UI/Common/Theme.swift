@@ -46,17 +46,20 @@ struct InkListBackground: ViewModifier {
     var grouped = false
     /// アルバムなどのページで、色を敷くジャケット
     var artwork: URL?
-    @State private var tint = Theme.ink
+    /// サービスが決めた、そのジャケットの背景色。なければ画像から決める
+    var artworkColor: String?
+    @State private var extracted = Theme.ink
+
+    private var tint: Color { ArtworkPalette.pageColor(hex: artworkColor) ?? extracted }
 
     func body(content: Content) -> some View {
         content
             .scrollContentBackground(.hidden)
             .safeAreaPadding(.horizontal, margin)
-            .background(tint.ignoresSafeArea())
+            .background(tint.ignoresSafeArea().animation(.easeOut(duration: 0.3), value: tint))
             .task(id: artwork) {
                 guard let artwork else { return }
-                let color = await ArtworkPalette.load(from: artwork).pageColor
-                withAnimation(.easeOut(duration: 0.3)) { tint = color }
+                extracted = await ArtworkPalette.load(from: artwork).pageColor
             }
     }
 
@@ -66,8 +69,8 @@ struct InkListBackground: ViewModifier {
 }
 
 extension View {
-    func inkBackground(grouped: Bool = false, artwork: URL? = nil) -> some View {
-        modifier(InkListBackground(grouped: grouped, artwork: artwork))
+    func inkBackground(grouped: Bool = false, artwork: URL? = nil, artworkColor: String? = nil) -> some View {
+        modifier(InkListBackground(grouped: grouped, artwork: artwork, artworkColor: artworkColor))
     }
 
     /// シートの中の一覧。地を塗らず、iOS 26 のシート（Liquid Glass）の背景をそのまま見せる

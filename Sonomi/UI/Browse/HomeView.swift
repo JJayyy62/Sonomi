@@ -329,6 +329,8 @@ struct FavoriteTile: View {
     @State private var names: TrackNames?
     /// カタログで見つけた、大きい画像（読み込めたものだけ）
     @State private var catalogArtwork: URL?
+    /// `catalogArtwork` の背景色
+    @State private var catalogColor: String?
 
     private var title: String { names?.title ?? favorite.title }
     private var artworkURL: URL? { catalogArtwork ?? favorite.artworkURL(host: store.artworkHost) }
@@ -339,6 +341,7 @@ struct FavoriteTile: View {
             names = details.names
             if let url = details.artworkURL?.appleArtwork(side: 800), await ImageLoader.shared.image(for: url) != nil {
                 catalogArtwork = url
+                catalogColor = details.artworkColor
             }
         }
     }
@@ -374,7 +377,7 @@ struct FavoriteTile: View {
     @ViewBuilder
     private var tile: some View {
         if sizes.isWide, !fillsColumn {
-            FeaturedCard(title: title, artworkURL: artworkURL,
+            FeaturedCard(title: title, artworkURL: artworkURL, artworkColor: catalogColor,
                          fallbackCovers: fallbackCovers, width: sizes.featuredTile) { caption }
                 .overlay(alignment: .topTrailing) { playingMark.padding(16) }
         } else {

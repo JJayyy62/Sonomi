@@ -12,9 +12,13 @@ struct CatalogCollection: Identifiable, Hashable, Codable, Sendable {
     /// 発売日（`2026-10-08`。サービスによっては年だけのこともある）
     var releaseDate: String?
     var trackCount: Int?
+    /// 自分のライブラリのアルバムの、カタログでの ID。`serviceID` はライブラリの ID（l.）で、追加した曲だけを指す
+    var catalogID: String?
+    /// サービスが決めた、ジャケットの背景色（`1a2b3c`）。Apple Music のカタログのものだけにある
+    var artworkColor: String?
 
     var id: String { "\(service.rawValue)-\(kind.rawValue)-\(serviceID)" }
-    var content: ServiceContent { ServiceContent(service: service, kind: kind, id: serviceID, title: title) }
+    var content: ServiceContent { ServiceContent(service: service, kind: kind, id: serviceID, title: title, catalogID: catalogID) }
 
     /// シングルか EP か。Apple Music は題名の終わりに、Spotify は説明の頭に付く
     var isSingleOrEP: Bool {
@@ -99,6 +103,8 @@ struct CatalogArtist: Identifiable, Hashable, Codable, Sendable {
     var serviceID: String
     var name: String
     var artworkURL: URL?
+    /// サービスが決めた、写真の背景色（`1a2b3c`）
+    var artworkColor: String?
 
     var id: String { "\(service.rawValue)-\(serviceID)" }
 }

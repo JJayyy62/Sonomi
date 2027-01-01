@@ -20,6 +20,8 @@ struct ArtistPage: View {
 
     @State private var palette = ArtworkPalette.fallback
     @State private var photo: URL?
+    /// Apple Music が決めた、写真の背景色
+    @State private var photoColor: String?
 
     private var latest: Release? {
         let newest = albums.map(\.album).latestRelease
@@ -28,7 +30,8 @@ struct ArtistPage: View {
 
     /// 写真を出せないときは、名前から作ったカバーと同じ色にする
     private var color: Color {
-        palette == .fallback ? GeneratedCover.color(for: artist.name) : palette.pageColor
+        ArtworkPalette.pageColor(hex: photoColor)
+            ?? (palette == .fallback ? GeneratedCover.color(for: artist.name) : palette.pageColor)
     }
 
     var body: some View {
@@ -51,7 +54,9 @@ struct ArtistPage: View {
         }
         .navigationBarTitleDisplayMode(.inline)
         .task(id: artist.id) {
-            photo = await ArtistPhotos.shared.url(for: artist)
+            let found = await ArtistPhotos.shared.photo(for: artist)
+            photo = found?.url
+            photoColor = found?.color
             palette = await ArtworkPalette.load(from: photo)
         }
     }

@@ -52,4 +52,17 @@ struct PlayerAccessibilityTests {
         #expect(bright < 0.45)
         #expect(ArtworkPalette.fallback.playerDimming == 0.22)
     }
+
+    @Test("サービスが決めた背景色は色合いを変えず、明るい色だけ白い文字が読める暗さにする")
+    func pageColorFromTheService() throws {
+        func rgb(_ hex: String?) throws -> [Double] {
+            let color = try #require(ArtworkPalette.pageColor(hex: hex)).resolve(in: EnvironmentValues())
+            return [color.red, color.green, color.blue].map { (Double($0) * 1000).rounded() / 1000 }
+        }
+        #expect(try rgb("331a00") == [0.2, 0.102, 0])
+        #expect(try rgb("ff8000") == [0.32, 0.161, 0])
+        #expect(ArtworkPalette.pageColor(hex: nil) == nil)
+        #expect(ArtworkPalette.pageColor(hex: "12345") == nil)
+        #expect(ArtworkPalette.pageColor(hex: "zzzzzz") == nil)
+    }
 }

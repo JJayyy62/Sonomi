@@ -452,20 +452,30 @@ extension CatalogCollection {
                   subtitle: album.artistName, artworkURL: album.artwork?.url(width: 500, height: 500),
                   detail: album.releaseDate.map { "\(Calendar.current.component(.year, from: $0))年" },
                   releaseDate: album.releaseDate.map { $0.formatted(.iso8601.year().month().day()) },
-                  trackCount: album.trackCount)
+                  trackCount: album.trackCount, artworkColor: album.artwork?.backgroundHex)
     }
 }
 
 extension CatalogCollection {
     init(_ playlist: Playlist) {
         self.init(service: .appleMusic, kind: .playlist, serviceID: playlist.id.rawValue, title: playlist.name,
-                  subtitle: playlist.curatorName ?? "Apple Music", artworkURL: playlist.artwork?.url(width: 500, height: 500))
+                  subtitle: playlist.curatorName ?? "Apple Music", artworkURL: playlist.artwork?.url(width: 500, height: 500),
+                  artworkColor: playlist.artwork?.backgroundHex)
     }
 }
 
 extension CatalogArtist {
     init(_ artist: Artist) {
         self.init(service: .appleMusic, serviceID: artist.id.rawValue, name: artist.name,
-                  artworkURL: artist.artwork?.url(width: 500, height: 500))
+                  artworkURL: artist.artwork?.url(width: 500, height: 500), artworkColor: artist.artwork?.backgroundHex)
+    }
+}
+
+private extension Artwork {
+    /// 背景色を、Apple Music API の `bgColor` と同じ形（`1a2b3c`）にしたもの
+    var backgroundHex: String? {
+        guard let color = backgroundColor?.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
+              let parts = color.components, parts.count >= 3 else { return nil }
+        return parts.prefix(3).map { String(format: "%02x", Int((min(1, max(0, $0)) * 255).rounded())) }.joined()
     }
 }

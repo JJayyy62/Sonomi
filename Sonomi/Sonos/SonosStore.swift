@@ -1369,6 +1369,11 @@ final class SonosStore {
 
     /// キューを置き換えて再生（Apple Musicの「再生」と同じ動き）
     func replaceQueueAndPlay(candidates: [(uri: String, metadata: String)], startTrack: Int = 1, shuffle: Bool? = nil) {
+        replaceQueueAndPlay(items: [candidates], startTrack: startTrack, shuffle: shuffle)
+    }
+
+    /// - Parameter items: 順にキューへ入れるもの。それぞれ、候補のうち最初に受け付けられたものを使う
+    private func replaceQueueAndPlay(items: [[(uri: String, metadata: String)]], startTrack: Int = 1, shuffle: Bool? = nil) {
         guard let group = selectedGroup else {
             show(SonosError.noGroup)
             return
@@ -1380,22 +1385,17 @@ final class SonosStore {
             try await client.removeAllTracksFromQueue()
             // 新しいキューなので、前のシャッフルの記録は使わない
             self.saveShuffleOriginal(nil, for: room)
-            var lastError: Error?
-            var added = false
-            for candidate in candidates {
-                do {
-                    try await client.addURIToQueue(candidate.uri, metadata: candidate.metadata, position: 0, asNext: false)
-                    added = true
-                    break
-                } catch {
-                    lastError = error
-                }
+            let add = { (uri: String, metadata: String) in
+                _ = try await client.addURIToQueue(uri, metadata: metadata, position: 0, asNext: false)
             }
-            if !added, let lastError { throw lastError }
-            try await client.setAVTransportURI(queueURI, metadata: "")
-            // シャッフルは Sonos のモードではなくキューの並べ替えで行う（toggleShuffle を参照）
-            if shuffle != nil { try await self.turnOffSonosShuffle(client) }
+            let prepare = {
+                try await client.setAVTransportURI(queueURI, metadata: "")
+                // シャッフルは Sonos のモードではなくキューの並べ替えで行う（toggleShuffle を参照）
+                if shuffle != nil { try await self.turnOffSonosShuffle(client) }
+            }
             if shuffle == true {
+                try await Self.fillQueue(items, add: add)
+                try await prepare()
                 // ランダムに選んだ 1 曲を先頭に動かしてすぐ再生し、残りの曲はそのあとで並べ替える
                 var items = try await self.fetchQueue(client)
                 let original = items.map { $0.resURI ?? "" }
@@ -1410,10 +1410,39 @@ final class SonosStore {
                                        client: client, lane: lane, generation: generation)
                 return
             }
-            if startTrack > 1 { try await client.seek(trackNumber: startTrack) }
-            try await client.play()
+            // 何枚もあるときも待たせないよう、1 つ目が入ったら再生を始める
+            try await Self.fillQueue(items, add: add) {
+                try await prepare()
+                if startTrack > 1 { try await client.seek(trackNumber: startTrack) }
+                try await client.play()
+            }
             await self.refreshQueue()
         }
+    }
+
+    /// 順にキューへ入れる。断られたものは飛ばし、1 つも入らなければ最後の理由を投げる。
+    /// `onFirst` は、最初の 1 つが入ったところで 1 度だけ呼ぶ
+    static func fillQueue(_ items: [[(uri: String, metadata: String)]], add: (_ uri: String, _ metadata: String) async throws -> Void,
+                          onFirst: () async throws -> Void = {}) async throws {
+        var lastError: Error?
+        var started = false
+        for candidates in items {
+            var added = false
+            for candidate in candidates {
+                do {
+                    try await add(candidate.uri, candidate.metadata)
+                    added = true
+                    break
+                } catch {
+                    lastError = error
+                }
+            }
+            if added, !started {
+                started = true
+                try await onFirst()
+            }
+        }
+        if !started, let lastError { throw lastError }
     }
 
     func enqueue(candidates: [(uri: String, metadata: String)], mode: EnqueueMode) {
@@ -1526,6 +1555,12 @@ final class SonosStore {
         }
         let candidates = SonosServiceURI.candidates(for: content, account: account(for: content.service))
         replaceQueueAndPlay(candidates: candidates, startTrack: startIndex + 1, shuffle: shuffle)
+    }
+
+    /// 何枚かの Apple Music のアルバムを続けて再生する（ライブラリのアーティストの「再生」）
+    func play(_ contents: [ServiceContent], shuffle: Bool) {
+        guard !contents.isEmpty else { return }
+        replaceQueueAndPlay(items: contents.map { SonosServiceURI.candidates(for: $0, account: account(for: $0.service)) }, shuffle: shuffle)
     }
 
     /// キューに追加できないサービス（Spotify）を、純正 Sonos アプリと同じローカル API で再生する。

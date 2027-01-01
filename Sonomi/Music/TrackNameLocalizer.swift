@@ -36,6 +36,8 @@ actor TrackNameLocalizer {
         var artist: String
         var album: String?
         var artworkURL: URL?
+        /// Apple Music が決めた、ジャケットの背景色。nil は色がないか、以前の版で保存した結果
+        var artworkColor: String?
         /// Explicit（E マーク）の曲か。nil は以前の版で保存した結果（まだ調べていない）
         var explicit: Bool?
         /// Apple Music のこの曲のページ（共有用）。nil は以前の版で保存した結果
@@ -289,7 +291,7 @@ actor TrackNameLocalizer {
         guard let local = song.local ?? song.english else { return nil }
         let english = song.english ?? local
         return CatalogMatch(title: local.name, artist: local.artistName, album: local.albumName,
-                            artworkURL: local.artwork?.url(side: 1200), explicit: local.isExplicit,
+                            artworkURL: local.artwork?.url(side: 1200), artworkColor: local.artwork?.bgColor, explicit: local.isExplicit,
                             songURL: local.url.flatMap(TrackShareLink.withoutTracking), duration: local.duration, isrc: local.isrc,
                             english: TrackNames(title: english.name, artist: english.artistName, album: english.albumName))
     }

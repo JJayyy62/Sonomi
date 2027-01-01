@@ -205,6 +205,14 @@ struct CollectionDetailsTests {
         #expect(details.badges == [.dolbyAtmos, .hiResLossless])
     }
 
+    /// ページの背景に、Apple Music が決めた色を使う
+    @Test func detailsIncludeTheBackgroundColor() async throws {
+        let catalog = catalog(#"{"name":"n","artistName":"a","artwork":{"url":"https://x/{w}x{h}bb.jpg","bgColor":"1a2b3c"}}"#)
+        #expect(try await catalog.albumDetails("9").collection.artworkColor == "1a2b3c")
+        #expect(try await catalog.playlistDetails("pl.1").collection.artworkColor == "1a2b3c")
+        #expect(try await catalog.artistPhoto("9")?.color == "1a2b3c")
+    }
+
     @Test func playlistsShowTheCurator() async throws {
         let details = try await catalog(#"{"name":"トゥデイズ ヒッツ","curatorName":"Apple Musicヒッツ"}"#).playlistDetails("pl.1")
         #expect(details.collection.subtitle == "Apple Musicヒッツ")

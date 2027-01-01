@@ -16,8 +16,10 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         let sid = sonosServiceID
         switch content.kind {
         case .track:
-            let encoded = "song%3a\(content.id)"
-            return [("x-sonos-http:\(encoded).mp4?sid=\(sid)&flags=8224&sn=\(account.serial)",
+            // カタログの曲（数字の ID）と、自分で取り込んだライブラリの曲（i.）で ID の形が違う
+            let isLibrary = content.id.hasPrefix("i.")
+            let encoded = "\(isLibrary ? "librarytrack" : "song")%3a\(content.id)"
+            return [("x-sonos-http:\(encoded).mp4?sid=\(sid)&flags=\(isLibrary ? 8232 : 8224)&sn=\(account.serial)",
                      SonosServiceURI.metadata("10032020\(encoded)", parent: "1004206calbum%3a", content,
                                               SonosServiceURI.trackClass, account))]
         case .album:
@@ -115,6 +117,13 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
 
     @MainActor func details(of collection: CatalogCollection) async -> CollectionDetails? {
         let id = collection.serviceID
+        // カタログにもあるライブラリのアルバムは、ジャンルや音質も分かるカタログのほうで調べる
+        if collection.kind == .album, let catalogID = collection.catalogID,
+           var details = try? await AppleMusicCatalog.shared.albumDetails(catalogID) {
+            details.collection.serviceID = id
+            details.collection.catalogID = catalogID
+            return details
+        }
         switch collection.kind {
         case .album where id.hasPrefix("l."), .playlist where id.hasPrefix("p."):
             return await AppleMusicService.shared.libraryDetails(of: collection).map { CollectionDetails(collection: $0) }

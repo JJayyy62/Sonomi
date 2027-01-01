@@ -6,6 +6,8 @@ struct SonosItemDetails: Sendable {
     /// 端末の言語での表記。Sonos の表記のままでよければ nil
     var names: TrackNames?
     var artworkURL: URL?
+    /// Apple Music が決めた、`artworkURL` の背景色（`1a2b3c`）
+    var artworkColor: String?
     /// Explicit（E マーク）の曲か
     var explicit = false
 
@@ -19,7 +21,7 @@ struct SonosItemDetails: Sendable {
             let query = SongQuery(title: item.title, artist: item.artist ?? "")
             let names = TrackNames(title: found.title, artist: found.subtitle)
             let details = SonosItemDetails(names: TrackNameLocalizer.needsLookup(query) && found.title != item.title ? names : nil,
-                                           artworkURL: found.artworkURL)
+                                           artworkURL: found.artworkURL, artworkColor: found.artworkColor)
             albums[item.resURI ?? ""] = details
             return details
         }
@@ -29,6 +31,7 @@ struct SonosItemDetails: Sendable {
         // 表記を置き換えるのは、Sonos がローマ字で返すサービスの曲だけ
         let localizes = track.service.adapter.hasRomanizedNames && TrackNameLocalizer.needsLookup(query)
         return SonosItemDetails(names: localizes ? match.names(replacing: query) : nil, artworkURL: match.artworkURL,
+                                artworkColor: match.artworkColor,
                                 explicit: match.explicit == true)
     }
 

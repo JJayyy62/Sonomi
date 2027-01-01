@@ -550,9 +550,18 @@ struct ArtworkPalette: Equatable {
     /// ページやカードに敷く 1 色。9 色の平均を、白い文字と控えめな文字が読める暗さにしたもの
     var pageColor: Color {
         let all = colors.map { Self.components(of: $0) }
-        let mean = (0..<3).map { channel in all.map { $0[channel] }.reduce(0, +) / Double(max(1, all.count)) }
-        let scale = min(1, 0.32 / max(mean.max() ?? 1, 0.01))
-        return Color(red: mean[0] * scale, green: mean[1] * scale, blue: mean[2] * scale)
+        return Self.pageColor((0..<3).map { channel in all.map { $0[channel] }.reduce(0, +) / Double(max(1, all.count)) })
+    }
+
+    /// サービスが決めた背景色（`1a2b3c`）を、`pageColor` と同じ暗さにしたもの。読めない値なら nil
+    static func pageColor(hex: String?) -> Color? {
+        guard let hex, hex.count == 6, let value = Int(hex, radix: 16) else { return nil }
+        return pageColor([16, 8, 0].map { Double((value >> $0) & 0xff) / 255 })
+    }
+
+    private static func pageColor(_ rgb: [Double]) -> Color {
+        let scale = min(1, 0.32 / max(rgb.max() ?? 1, 0.01))
+        return Color(red: rgb[0] * scale, green: rgb[1] * scale, blue: rgb[2] * scale)
     }
 
     /// 再生画面の背景にかける黒の濃さ（歌詞を表示していないとき）。

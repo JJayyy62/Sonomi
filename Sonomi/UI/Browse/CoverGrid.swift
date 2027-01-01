@@ -96,11 +96,17 @@ struct CoverArtwork: View {
 struct FeaturedCard<Caption: View>: View {
     let title: String
     let artworkURL: URL?
+    /// サービスが決めた、`artworkURL` の背景色。なければ画像から決める
+    var artworkColor: String?
     var fallbackCovers: [URL] = []
     let width: CGFloat
     @ViewBuilder let caption: Caption
 
-    @State private var color = Color(white: 0.2)
+    @State private var extracted = Color(white: 0.2)
+
+    private var color: Color {
+        (fallbackCovers.isEmpty ? ArtworkPalette.pageColor(hex: artworkColor) : nil) ?? extracted
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -123,7 +129,7 @@ struct FeaturedCard<Caption: View>: View {
         .task(id: fallbackCovers.first ?? artworkURL) {
             let palette = await ArtworkPalette.load(from: fallbackCovers.first ?? artworkURL)
             // 画像を出せないときは、名前から作ったカバーと同じ色にする
-            color = palette == .fallback ? GeneratedCover.color(for: title) : palette.pageColor
+            extracted = palette == .fallback ? GeneratedCover.color(for: title) : palette.pageColor
         }
     }
 }

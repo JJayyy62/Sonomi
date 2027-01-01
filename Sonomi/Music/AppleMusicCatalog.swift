@@ -26,6 +26,8 @@ struct AppleMusicCatalog: Sendable {
     struct Artwork: Decodable, Sendable {
         /// `…/{w}x{h}bb.jpg`
         var url: String?
+        /// Apple Music が決めた背景色（`1a2b3c`）
+        var bgColor: String?
 
         func url(side: Int) -> URL? {
             url.flatMap { URL(string: $0.replacingOccurrences(of: "{w}", with: "\(side)").replacingOccurrences(of: "{h}", with: "\(side)")) }
@@ -91,7 +93,8 @@ struct AppleMusicCatalog: Sendable {
                                      subtitle: attributes.artistName, artworkURL: attributes.artwork?.url(side: 600),
                                      detail: [attributes.genreNames?.first, attributes.releaseDate?.releaseYearText]
                                         .compactMap { $0 }.joined(separator: " · ").nilIfEmpty,
-                                     releaseDate: attributes.releaseDate, trackCount: attributes.trackCount)
+                                     releaseDate: attributes.releaseDate, trackCount: attributes.trackCount,
+                                     artworkColor: attributes.artwork?.bgColor)
         }
     }
 
@@ -104,7 +107,10 @@ struct AppleMusicCatalog: Sendable {
         var attributes: Attributes?
 
         var artist: CatalogArtist? {
-            attributes.map { CatalogArtist(service: .appleMusic, serviceID: id, name: $0.name, artworkURL: $0.artwork?.url(side: 600)) }
+            attributes.map {
+                CatalogArtist(service: .appleMusic, serviceID: id, name: $0.name, artworkURL: $0.artwork?.url(side: 600),
+                              artworkColor: $0.artwork?.bgColor)
+            }
         }
     }
 
@@ -173,7 +179,8 @@ struct AppleMusicCatalog: Sendable {
         guard let playlist, let attributes = playlist.attributes else { throw AppleMusicAPI.Failure.notFound }
         return CollectionDetails(collection: CatalogCollection(
             service: .appleMusic, kind: .playlist, serviceID: playlist.id, title: attributes.name,
-            subtitle: attributes.curatorName ?? "", artworkURL: attributes.artwork?.url(side: 600)))
+            subtitle: attributes.curatorName ?? "", artworkURL: attributes.artwork?.url(side: 600),
+            artworkColor: attributes.artwork?.bgColor))
     }
 
     func playlistTracks(_ playlistID: String) async throws -> [CatalogTrack] {
@@ -218,9 +225,10 @@ struct AppleMusicCatalog: Sendable {
     }
 
     /// アーティストの写真。登録されていなければ nil
-    func artistPhoto(_ artistID: String) async throws -> URL? {
-        try await api.get(Page<Artist>.self, "catalog/\(Self.storefront)/artists/\(artistID)", ["l": Self.language])
-            .data.first?.artist?.artworkURL
+    func artistPhoto(_ artistID: String) async throws -> ArtistPhotos.Photo? {
+        let artist = try await api.get(Page<Artist>.self, "catalog/\(Self.storefront)/artists/\(artistID)", ["l": Self.language])
+            .data.first?.artist
+        return artist?.artworkURL.map { ArtistPhotos.Photo(url: $0, color: artist?.artworkColor) }
     }
 
     /// 共有リンクの指す曲・アルバム・プレイリストの名前・画像・Explicit（E マーク）か

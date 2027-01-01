@@ -119,6 +119,8 @@ struct ServiceContent: Hashable, Sendable {
     /// サービス上のID
     var id: String
     var title: String
+    /// 自分のライブラリのアルバムで、`id` がライブラリの ID のときの、カタログでの ID（共有・お気に入り・音質に使う）
+    var catalogID: String?
 
     static func song(_ service: StreamingService, id: String, title: String) -> ServiceContent {
         ServiceContent(service: service, kind: .track, id: id, title: title)

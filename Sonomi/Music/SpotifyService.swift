@@ -36,12 +36,27 @@ final class SpotifyService {
         didSet { UserDefaults.standard.set(clientID.trimmingCharacters(in: .whitespaces), forKey: Self.clientIDKey) }
     }
 
-    private(set) var isConnected = Keychain.read("spotify.refresh") != nil
+    private(set) var isConnected: Bool
     private(set) var userName: String?
 
     @ObservationIgnored private var accessToken: String?
     @ObservationIgnored private var accessTokenExpiry = Date.distantPast
     @ObservationIgnored private var pendingVerifier: String?
+    /// テストで差し替える
+    @ObservationIgnored private let fetch: @Sendable (URLRequest) async throws -> (Data, URLResponse)
+
+    init() {
+        isConnected = Keychain.read("spotify.refresh") != nil
+        fetch = { try await URLSession.shared.data(for: $0) }
+    }
+
+    /// テスト用。ログイン済みとして、`fetch` の返事を読む
+    init(accessToken: String, fetch: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)) {
+        isConnected = true
+        self.accessToken = accessToken
+        accessTokenExpiry = .distantFuture
+        self.fetch = fetch
+    }
 
     // MARK: - Login (Authorization Code + PKCE)
 
@@ -98,6 +113,9 @@ final class SpotifyService {
         accessTokenExpiry = .distantPast
         isConnected = false
         userName = nil
+        playlists = []
+        albums = []
+        libraryProblem = nil
     }
 
     private func requestToken(_ form: [String: String]) async throws {
@@ -142,7 +160,7 @@ final class SpotifyService {
         if !query.isEmpty { components.queryItems = HTTP.queryItems(query) }
         var request = URLRequest(url: components.url!)
         request.setValue("Bearer \(try await validToken())", forHTTPHeaderField: "Authorization")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await fetch(request)
         let status = (response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else { throw SpotifyError.http(status) }
         return try JSONDecoder().decode(T.self, from: data)
@@ -187,6 +205,66 @@ final class SpotifyService {
             if !items.isEmpty { shelves.append(CatalogShelf(service: .spotify, title: "プレイリスト", items: items)) }
         }
         return shelves
+    }
+
+    // MARK: ライブラリ
+
+    enum LibraryKind: Sendable { case playlists, albums }
+
+    /// 読み込んだライブラリ。開き直したときに、読み込みを待たずに出す
+    private(set) var playlists: [LibraryEntry<CatalogCollection>] = []
+    private(set) var albums: [LibraryEntry<CatalogCollection>] = []
+    /// ライブラリを読めなかった理由
+    private(set) var libraryProblem: String?
+
+    /// 一覧をすべて読む。失敗したときは、前に読んだ分を残す
+    func loadLibrary(_ kind: LibraryKind) async {
+        guard isConnected else { return }
+        switch kind {
+        case .playlists:
+            let (found, complete) = await libraryItems("me/playlists") { (playlist: SPPlaylist) in
+                LibraryEntry(id: playlist.id, value: playlist.catalog)
+            }
+            if complete || playlists.isEmpty { playlists = found }
+        case .albums:
+            let (found, complete) = await libraryItems("me/albums") { (saved: SavedAlbum) in
+                LibraryEntry(id: saved.album.id, value: saved.album.catalog, dateAdded: saved.added_at)
+            }
+            if complete || albums.isEmpty { albums = found }
+        }
+    }
+
+    private struct SavedAlbum: Decodable {
+        let added_at: String?
+        let album: SPAlbum
+    }
+
+    /// 途中のページで失敗したら、そこまでの分を返す（`complete` は false）
+    private func libraryItems<Item: Decodable>(_ path: String, entry: (Item) -> LibraryEntry<CatalogCollection>) async
+        -> (entries: [LibraryEntry<CatalogCollection>], complete: Bool) {
+        // 1 回の上限
+        let limit = 50
+        var entries: [LibraryEntry<CatalogCollection>] = []
+        var offset = 0
+        do {
+            while true {
+                let page: Page<Item> = try await get(path, ["limit": "\(limit)", "offset": "\(offset)"])
+                // 読んでいる間にログアウトしたら、前のアカウントのものを残さない
+                guard isConnected, !Task.isCancelled else { return ([], false) }
+                entries += page.values.map(entry)
+                offset += limit
+                if !page.hasMore { break }
+            }
+        } catch {
+            // 画面を離れて止めただけなら、失敗として見せない
+            guard !Task.isCancelled else { return (entries, false) }
+            libraryProblem = "Spotifyのライブラリを読み込めませんでした。" + LoadFailure(error).message
+            return (entries, false)
+        }
+        libraryProblem = nil
+        // 読んでいる間に一覧が変わると、同じものが 2 回返ることがある
+        var seen = Set<String>()
+        return (entries.filter { seen.insert($0.id).inserted }, true)
     }
 
     func tracks(of collection: CatalogCollection) async throws -> [CatalogTrack] {
@@ -279,17 +357,20 @@ final class SpotifyService {
 /// 一覧の中に null や壊れた要素が混ざっていても、読める要素だけ取り出す
 private struct Page<T: Decodable>: Decodable {
     let values: [T]
+    /// 続きのページがあるか
+    let hasMore: Bool
 
     private struct Lossy: Decodable {
         let value: T?
         init(from decoder: Decoder) throws { value = try? T(from: decoder) }
     }
 
-    enum CodingKeys: String, CodingKey { case items }
+    enum CodingKeys: String, CodingKey { case items, next }
 
     init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         values = (try container.decodeIfPresent([Lossy].self, forKey: .items) ?? []).compactMap(\.value)
+        hasMore = (try? container.decodeIfPresent(String.self, forKey: .next)) != nil
     }
 }
 

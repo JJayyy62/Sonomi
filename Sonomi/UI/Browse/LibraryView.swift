@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LibraryView: View {
     @Environment(AppleMusicService.self) private var music
+    @Environment(SpotifyService.self) private var spotify
 
     var body: some View {
         List {
@@ -18,12 +19,26 @@ struct LibraryView: View {
             } else if music.apiAvailable != false {
                 // Apple Music API が使えないときは、開いても空になる行は出さない
                 Section {
+                    // 中身は Apple Music のものだけなので、ほかのサービスと共通の欄に見えないよう、この枠の中に置く
+                    LibraryLink("最近追加した項目", symbol: "clock", route: .libraryRecent)
                     LibraryLink("プレイリスト", symbol: "music.note.list", route: .libraryPlaylists)
+                    LibraryLink("アーティスト", symbol: "music.mic", route: .libraryArtists)
                     LibraryLink("アルバム", symbol: "square.stack", route: .libraryAlbums)
+                    LibraryLink("曲", symbol: "music.note", route: .librarySongs)
                 } header: {
                     ServiceTag(service: .appleMusic, size: 11)
                 } footer: {
                     if let problem = music.libraryProblem { Text(problem) }
+                }
+            }
+            if spotify.isConnected {
+                Section {
+                    LibraryLink("プレイリスト", symbol: "music.note.list", route: .spotifyPlaylists)
+                    LibraryLink("アルバム", symbol: "square.stack", route: .spotifyAlbums)
+                } header: {
+                    ServiceTag(service: .spotify, size: 11)
+                } footer: {
+                    if let problem = spotify.libraryProblem { Text(problem) }
                 }
             }
             Section {

@@ -178,8 +178,7 @@ struct CatalogCollectionView: View {
                     fallbackCovers: fallbackCovers,
                     title: shown.title,
                     subtitle: shown.subtitle,
-                    artist: collection.kind == .album
-                        ? .artist(ofAlbum: collection.serviceID, by: shown.subtitle, service: collection.service) : nil,
+                    artist: collection.kind == .album ? .artist(ofAlbum: shown) : nil,
                     detail: [collection.service.displayName, shown.detail].compactMap { $0 }.joined(separator: " · "),
                     badges: details?.badges ?? [],
                     play: { store.play(collection.content, shuffle: false) },
@@ -212,11 +211,20 @@ struct CatalogCollectionView: View {
                 }
                 if !tracks.isEmpty {
                     TrackListSummary(count: tracks.count, duration: tracks.compactMap(\.duration).reduce(0, +))
+                    if let album = shown.fullAlbum(shownTracks: tracks.count) {
+                        NavigationLink(value: AppRoute.collection(album)) {
+                            Text("アルバム全体を表示").foregroundStyle(Theme.accent)
+                        }
+                        .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 12, trailing: 20))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                    }
                 }
             }
         }
         .listStyle(.plain)
-        .inkBackground(artwork: fallbackCovers.first ?? artworkURL)
+        .inkBackground(artwork: fallbackCovers.first ?? artworkURL,
+                       artworkColor: fallbackCovers.isEmpty ? shown.artworkColor ?? collection.artworkColor : nil)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -552,66 +560,5 @@ struct LinkPlaySheet: View {
         var content = parsed
         if let name = preview?.title, !name.isEmpty { content.title = name }
         return content
-    }
-}
-
-// MARK: - Library lists
-
-/// ライブラリのプレイリスト／アルバムの一覧
-struct CatalogListView: View {
-    @Environment(\.layoutSizes) private var sizes
-    let title: String
-    let load: @MainActor () async -> [CatalogCollection]
-    var problem: () -> String? = { nil }
-
-    @State private var items: [CatalogCollection] = []
-    @State private var loading = true
-    @State private var attempt = 0
-
-    var body: some View {
-        // Group だと、行と格子が切り替わったときに下の .task がもう一度走る
-        ZStack {
-            if sizes.isWide {
-                CoverGrid {
-                    ForEach(items) { item in
-                        CatalogTile(collection: item, fillsColumn: true)
-                    }
-                }
-            } else {
-                list
-            }
-        }
-        .navigationTitle(title)
-        .overlay {
-            if loading {
-                ProgressView()
-            } else if items.isEmpty, let problem = problem() {
-                LoadFailedView(title: "読み込めませんでした", message: problem) {
-                    loading = true
-                    attempt += 1
-                }
-            } else if items.isEmpty {
-                ContentUnavailableView("項目がありません", systemImage: "music.note.list",
-                                       description: Text("Apple Musicのライブラリに項目がないか、まだ同期されていません。"))
-            }
-        }
-        .task(id: attempt) {
-            items = await load()
-            loading = false
-        }
-        .refreshable { items = await load() }
-    }
-
-    private var list: some View {
-        List {
-            ForEach(items) { item in
-                NavigationLink(value: AppRoute.collection(item)) {
-                    TrackRow(title: item.title, subtitle: item.subtitle, artworkURL: item.artworkURL)
-                }
-                .catalogMenu(item.content)
-            }
-        }
-        .listStyle(.plain)
-        .inkBackground()
     }
 }

@@ -4,7 +4,8 @@ struct RootView: View {
     enum Section: String, CaseIterable, Identifiable {
         case home, library, search
         /// ライブラリの中身。広い画面で、サイドバーの項目にする
-        case favorites, sonosPlaylists, connect, applePlaylists, appleAlbums, musicLibrary
+        case favorites, sonosPlaylists, connect, appleRecent, applePlaylists, appleArtists, appleAlbums, appleSongs
+        case spotifyPlaylists, spotifyAlbums, musicLibrary
         var id: String { rawValue }
 
         var title: String {
@@ -16,7 +17,13 @@ struct RootView: View {
             case .sonosPlaylists: return "Sonosプレイリスト"
             case .connect: return "Apple Musicと連携"
             case .applePlaylists: return "プレイリスト"
+            case .appleRecent: return "最近追加した項目"
+            case .appleArtists: return "アーティスト"
             case .appleAlbums: return "アルバム"
+            case .appleSongs: return "曲"
+            // サイドバーには Apple Music の項目も並ぶので、サービスの名前を付ける
+            case .spotifyPlaylists: return "Spotifyプレイリスト"
+            case .spotifyAlbums: return "Spotifyアルバム"
             case .musicLibrary: return "ミュージックライブラリ"
             }
         }
@@ -27,9 +34,12 @@ struct RootView: View {
             case .library: return "square.stack.fill"
             case .search: return "magnifyingglass"
             case .favorites: return "star"
-            case .sonosPlaylists, .applePlaylists: return "music.note.list"
+            case .sonosPlaylists, .applePlaylists, .spotifyPlaylists: return "music.note.list"
             case .connect: return "link"
-            case .appleAlbums: return "square.stack"
+            case .appleRecent: return "clock"
+            case .appleArtists: return "music.mic"
+            case .appleAlbums, .spotifyAlbums: return "square.stack"
+            case .appleSongs: return "music.note"
             case .musicLibrary: return "externaldrive"
             }
         }
@@ -42,19 +52,26 @@ struct RootView: View {
             case .sonosPlaylists: return .browse(title: title, id: "SQ:")
             case .connect: return .connectServices
             case .applePlaylists: return .libraryPlaylists
+            case .appleRecent: return .libraryRecent
+            case .appleArtists: return .libraryArtists
             case .appleAlbums: return .libraryAlbums
+            case .appleSongs: return .librarySongs
+            case .spotifyPlaylists: return .spotifyPlaylists
+            case .spotifyAlbums: return .spotifyAlbums
             case .musicLibrary: return .musicLibrary
             }
         }
 
-        /// ライブラリに出す項目。Apple Music は、つないでいて使えるときだけ
-        static func library(authorized: Bool, apiAvailable: Bool?) -> [Section] {
-            let apple: [Section] = !authorized ? [.connect] : apiAvailable == false ? [] : [.applePlaylists, .appleAlbums]
-            return [.favorites, .sonosPlaylists] + apple + [.musicLibrary]
+        /// ライブラリに出す項目。Apple Music と Spotify は、つないでいて使えるときだけ
+        static func library(authorized: Bool, apiAvailable: Bool?, spotify: Bool) -> [Section] {
+            let apple: [Section] = !authorized ? [.connect] : apiAvailable == false ? []
+                : [.appleRecent, .applePlaylists, .appleArtists, .appleAlbums, .appleSongs]
+            return [.favorites, .sonosPlaylists] + apple + (spotify ? [.spotifyPlaylists, .spotifyAlbums] : []) + [.musicLibrary]
         }
     }
 
     @Environment(AppleMusicService.self) private var music
+    @Environment(SpotifyService.self) private var spotify
     @Environment(SonosStore.self) private var store
     @Bindable var navigator: AppNavigator
     @Namespace private var playerTransition
@@ -86,7 +103,7 @@ struct RootView: View {
             // iPad の Apple Music と同じく、ライブラリの中身をサイドバーに並べる
             if layoutSizes.isWide {
                 TabSection(Section.library.title) {
-                    ForEach(Section.library(authorized: music.isAuthorized, apiAvailable: music.apiAvailable)) { item in
+                    ForEach(Section.library(authorized: music.isAuthorized, apiAvailable: music.apiAvailable, spotify: spotify.isConnected)) { item in
                         Tab(item.title, systemImage: item.symbol, value: item) {
                             stack(item) { if let route = item.route { AppRouteView(route: route) } }
                         }
@@ -108,6 +125,10 @@ struct RootView: View {
         // 「Apple Musicと連携」の項目は、つなぐと消える
         .onChange(of: music.isAuthorized) { _, authorized in
             if authorized, navigator.section == .connect { navigator.section = .applePlaylists }
+        }
+        // Spotify の項目は、ログアウトすると消える
+        .onChange(of: spotify.isConnected) { _, connected in
+            if !connected, [.spotifyPlaylists, .spotifyAlbums].contains(navigator.section) { navigator.section = .favorites }
         }
         .background(Theme.ink.ignoresSafeArea())
         .fullScreenCover(isPresented: $navigator.showNowPlaying) {

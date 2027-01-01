@@ -125,10 +125,13 @@ struct AppNavigatorTests {
     /// サイドバーのライブラリの項目。Apple Music は、つないでいて使えるときだけ
     @Test func sidebarShowsOnlyUsableLibraries() {
         typealias Section = RootView.Section
-        #expect(Section.library(authorized: true, apiAvailable: true)
-                == [.favorites, .sonosPlaylists, .applePlaylists, .appleAlbums, .musicLibrary])
-        #expect(Section.library(authorized: true, apiAvailable: false) == [.favorites, .sonosPlaylists, .musicLibrary])
-        #expect(Section.library(authorized: false, apiAvailable: nil) == [.favorites, .sonosPlaylists, .connect, .musicLibrary])
+        #expect(Section.library(authorized: true, apiAvailable: true, spotify: false)
+                == [.favorites, .sonosPlaylists, .appleRecent, .applePlaylists, .appleArtists, .appleAlbums, .appleSongs, .musicLibrary])
+        #expect(Section.library(authorized: true, apiAvailable: false, spotify: false) == [.favorites, .sonosPlaylists, .musicLibrary])
+        #expect(Section.library(authorized: false, apiAvailable: nil, spotify: false) == [.favorites, .sonosPlaylists, .connect, .musicLibrary])
+        // Spotify は、つないでいるときだけ、Apple Music の下に並べる
+        #expect(Section.library(authorized: true, apiAvailable: false, spotify: true)
+                == [.favorites, .sonosPlaylists, .spotifyPlaylists, .spotifyAlbums, .musicLibrary])
     }
 
     /// アーティストの画面の「最新リリース」

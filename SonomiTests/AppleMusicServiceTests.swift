@@ -89,7 +89,8 @@ struct AppleMusicServiceTests {
         let server = Server()
         server.total = 200
         let music = service(server)
-        #expect(await music.libraryAlbums(all: true).count == 200)
+        await music.loadLibrary(.albums)
+        #expect(music.library.albums.count == 200)
         #expect(server.requests.count == 2)
         #expect(server.requests.allSatisfy { $0.query()?.contains("include=catalog") == true })
         #expect(await music.libraryPlaylists().count == 100)
@@ -107,13 +108,15 @@ struct AppleMusicServiceTests {
         """#
         let music = AppleMusicService(status: .authorized, api: AppleMusicAPI(retryDelays: []) { _ in (Data(json.utf8), 200) })
         let albums = await music.libraryAlbums()
-        #expect(albums.map(\.serviceID) == ["12", "l.b", "l.c"])
+        #expect(albums.map(\.serviceID) == ["l.a", "l.b", "l.c"])
+        #expect(albums.map(\.catalogID) == ["12", nil, nil])
         #expect(albums.map(\.title) == ["配信中", "取り込んだCD", "関連なし"])
     }
 
     @Test func anEmptyLibraryIsNotAProblem() async {
         let music = service(Server())
-        #expect(await music.libraryPlaylists(all: true).isEmpty)
+        await music.loadLibrary(.playlists)
+        #expect(music.library.playlists.isEmpty)
         #expect(music.apiAvailable == true)
         #expect(music.libraryProblem == nil)
     }

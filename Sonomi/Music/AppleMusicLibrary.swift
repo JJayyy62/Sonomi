@@ -8,13 +8,14 @@ struct CatalogItem: Hashable, Sendable {
     let id: String
 
     init?(_ content: ServiceContent) {
-        guard content.service == .appleMusic, !content.id.isEmpty else { return nil }
+        let id = content.catalogID ?? content.id
+        guard content.service == .appleMusic, !id.isEmpty else { return nil }
         switch content.kind {
-        case .track, .album: guard content.id.allSatisfy(\.isNumber) else { return nil }
-        case .playlist: guard content.id.hasPrefix("pl.") else { return nil }
+        case .track, .album: guard id.allSatisfy(\.isNumber) else { return nil }
+        case .playlist: guard id.hasPrefix("pl.") else { return nil }
         }
         kind = content.kind
-        id = content.id
+        self.id = id
     }
 
     /// Apple Music API での種類の名前
