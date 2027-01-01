@@ -220,6 +220,66 @@ struct CollectionDetailsTests {
     }
 }
 
+/// アルバムのページの解説文と、曲の下の棚
+struct AlbumExtrasTests {
+    private func album(_ id: String, _ date: String, extra: String = "") -> String {
+        #"{"id":"\#(id)","type":"albums","attributes":{"name":"n\#(id)","artistName":"a","releaseDate":"\#(date)"}\#(extra)}"#
+    }
+
+    private func catalog(artistName: String? = "人", otherVersions: String = "", artistAlbums: String?) -> AppleMusicCatalog {
+        let artists = artistName.map { #"{"id":"7","type":"artists","attributes":{"name":"\#($0)"}}"# } ?? ""
+        let extra = #","relationships":{"artists":{"data":[\#(artists)]}},"views":{"other-versions":{"data":[\#(otherVersions)]}}"#
+        let page = album("9", "2020", extra: extra)
+        return AppleMusicCatalog(api: AppleMusicAPI(retryDelays: []) { request in
+            if request.url!.path().hasSuffix("/artists/7/albums") {
+                return artistAlbums.map { (Data("{\"data\":[\($0)]}".utf8), 200) } ?? (Data(), 500)
+            }
+            #expect(request.url!.path().hasSuffix("/albums/9"))
+            #expect(request.url!.query()!.contains("views=other-versions"))
+            return (Data("{\"data\":[\(page)]}".utf8), 200)
+        })
+    }
+
+    /// このアルバムと別バージョンは「その他の作品」に出さず、新しい順に並べる
+    @Test func otherWorksLeaveOutThisAlbumAndItsVersions() async throws {
+        let all = [("1", "2018"), ("9", "2020"), ("8", "2021"), ("2", "2023")].map { album($0.0, $0.1) }.joined(separator: ",")
+        let extras = try await catalog(otherVersions: album("8", "2021"), artistAlbums: all).albumExtras("9")
+        #expect(extras.otherVersions.map(\.serviceID) == ["8"])
+        #expect(extras.artist?.name == "人")
+        #expect(extras.moreByArtist.map(\.serviceID) == ["2", "1"])
+    }
+
+    /// アーティストの作品を調べられなくても、別バージョンは出す
+    @Test func otherVersionsAreShownWithoutTheArtistsAlbums() async throws {
+        let failed = try await catalog(otherVersions: album("8", "2021"), artistAlbums: nil).albumExtras("9")
+        #expect(failed.otherVersions.map(\.serviceID) == ["8"])
+        #expect(failed.moreByArtist.isEmpty)
+        // コンピレーションにはアーティストがない
+        let compilation = try await catalog(artistName: nil, otherVersions: album("8", "2021"), artistAlbums: nil).albumExtras("9")
+        #expect(compilation.otherVersions.map(\.serviceID) == ["8"])
+    }
+
+    /// 長い解説文があればそれを、なければ短いものを使う
+    @Test func albumsShowTheLongerNotes() async throws {
+        func notes(_ json: String) async throws -> String? {
+            try await AppleMusicCatalog(api: AppleMusicAPI(retryDelays: []) { _ in
+                (Data(#"{"data":[{"id":"9","type":"albums","attributes":{"name":"n","artistName":"a"\#(json)}}]}"#.utf8), 200)
+            }).albumDetails("9").notes
+        }
+        #expect(try await notes(#","editorialNotes":{"short":"短い","standard":"長い"}"#) == "長い")
+        #expect(try await notes(#","editorialNotes":{"short":"短い"}"#) == "短い")
+        #expect(try await notes("") == nil)
+    }
+
+    @Test func notesHaveNoMarkup() {
+        #expect(AppleMusicCatalog.plainNotes("<i>OK</i> &amp; <b>R&#39;B</b><br />次の行\n\n最後 ") == "OK & R'B\n次の行\n\n最後")
+        #expect(AppleMusicCatalog.plainNotes("3 < 5 &lt;3") == "3 < 5 <3")
+        #expect(AppleMusicCatalog.plainNotes("&amp;lt;") == "&lt;")
+        #expect(AppleMusicCatalog.plainNotes(" <br>") == nil)
+        #expect(AppleMusicCatalog.plainNotes(nil) == nil)
+    }
+}
+
 /// 歌詞を探すときの、カタログでの録音探し
 struct RecordingCatalogTests {
     private let playing = PlayingRecording(title: "アルクアラウンド", artist: "サカナクション", album: "kikUUiki", duration: 263)

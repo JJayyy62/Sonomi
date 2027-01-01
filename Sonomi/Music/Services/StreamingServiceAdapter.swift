@@ -67,6 +67,8 @@ protocol StreamingServiceAdapter: Sendable {
 
     /// ページを開いてから調べ直す、名前・画像・音質。調べられなければ nil
     @MainActor func details(of collection: CatalogCollection) async -> CollectionDetails?
+    /// アルバムのページの、曲の下に並べるもの。調べられなければ nil
+    @MainActor func extras(ofAlbum album: CatalogCollection) async -> AlbumExtras?
     @MainActor func tracks(of collection: CatalogCollection) async throws -> [CatalogTrack]
     @MainActor func album(ofSong songID: String) async throws -> CatalogCollection
     @MainActor func artist(ofSong songID: String) async throws -> CatalogArtist
@@ -88,6 +90,7 @@ extension StreamingServiceAdapter {
     func sharePage(of content: ServiceContent, region: String) -> URL? { content.id.isEmpty ? nil : webURL(for: content) }
     func hasArtistPage(albumID: String) -> Bool { true }
     @MainActor func details(of collection: CatalogCollection) async -> CollectionDetails? { nil }
+    @MainActor func extras(ofAlbum album: CatalogCollection) async -> AlbumExtras? { nil }
 
     /// いま、アルバムやアーティストを調べられるか
     @MainActor var canBrowseCatalog: Bool { !catalogNeedsConnection || isConnected }

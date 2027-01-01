@@ -133,6 +133,13 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         }
     }
 
+    /// 自分のライブラリにだけあるアルバム（カタログの ID がないもの）では nil
+    @MainActor func extras(ofAlbum album: CatalogCollection) async -> AlbumExtras? {
+        let id = album.catalogID ?? album.serviceID
+        guard AppleMusicSonos.isCatalogAlbumID(id) else { return nil }
+        return try? await AppleMusicCatalog.shared.albumExtras(id)
+    }
+
     @MainActor func tracks(of collection: CatalogCollection) async throws -> [CatalogTrack] {
         let id = collection.serviceID
         switch collection.kind {

@@ -34,6 +34,12 @@ struct AppleMusicCatalog: Sendable {
         }
     }
 
+    /// 解説文。`<i>` などの書式が混ざることがある
+    struct EditorialNotes: Decodable, Sendable {
+        var short: String?
+        var standard: String?
+    }
+
     struct Song: Decodable, Sendable {
         struct Attributes: Decodable, Sendable {
             var name: String
@@ -79,13 +85,20 @@ struct AppleMusicCatalog: Sendable {
             var trackCount: Int?
             var contentRating: String?
             var artwork: Artwork?
+            var editorialNotes: EditorialNotes?
             /// 対応している音質（"lossless", "dolby-atmos" など）。`extend=audioVariants` で頼んだときだけ入る
             var audioVariants: [String]?
         }
         struct Relationships: Decodable, Sendable { var artists: Page<Artist>? }
+        /// `views` で頼んだときだけ入る
+        struct Views: Decodable, Sendable {
+            enum CodingKeys: String, CodingKey { case otherVersions = "other-versions" }
+            var otherVersions: Page<Album>?
+        }
         var id: String
         var attributes: Attributes?
         var relationships: Relationships?
+        var views: Views?
 
         var collection: CatalogCollection? {
             guard let attributes else { return nil }
@@ -170,7 +183,34 @@ struct AppleMusicCatalog: Sendable {
                                       ["l": Self.language, "extend": "audioVariants"]).data.first
         guard let album, let collection = album.collection else { throw AppleMusicAPI.Failure.notFound }
         return CollectionDetails(collection: collection,
-                                 badges: AudioQualityDetector.badges(traits: album.attributes?.audioVariants ?? []))
+                                 badges: AudioQualityDetector.badges(traits: album.attributes?.audioVariants ?? []),
+                                 notes: Self.plainNotes(album.attributes?.editorialNotes?.standard)
+                                    ?? Self.plainNotes(album.attributes?.editorialNotes?.short))
+    }
+
+    /// 別バージョンと、アーティストのほかのアルバム。アーティストのほうだけ調べられなければ、別バージョンだけ返す
+    func albumExtras(_ albumID: String) async throws -> AlbumExtras {
+        let album = try await api.get(Page<Album>.self, "catalog/\(Self.storefront)/albums/\(albumID)",
+                                      ["l": Self.language, "include": "artists", "views": "other-versions"]).data.first
+        var extras = AlbumExtras(otherVersions: album?.views?.otherVersions?.data.compactMap(\.collection) ?? [],
+                                 artist: album?.relationships?.artists?.data.first?.artist)
+        if let artist = extras.artist, let albums = try? await artistAlbums(artist.serviceID) {
+            let shown = Set(extras.otherVersions.map(\.serviceID) + [albumID])
+            extras.moreByArtist = albums.filter { !shown.contains($0.serviceID) }.sorted(by: CatalogCollection.newestFirst)
+        }
+        return extras
+    }
+
+    /// 解説文の書式（`<i>` など）を除いた文字。空なら nil
+    static func plainNotes(_ html: String?) -> String? {
+        guard let html else { return nil }
+        var text = html.replacing(/<br\s*\/?>/.ignoresCase(), with: "\n").replacing(/<\/?[a-zA-Z][^>]*>/, with: "")
+        // `&amp;` は最後に戻す（先に戻すと `&amp;lt;` が `<` になる）
+        for (code, character) in [("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'"), ("&apos;", "'"),
+                                  ("&nbsp;", " "), ("&amp;", "&")] {
+            text = text.replacingOccurrences(of: code, with: character)
+        }
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).nilIfEmpty
     }
 
     func playlistDetails(_ playlistID: String) async throws -> CollectionDetails {

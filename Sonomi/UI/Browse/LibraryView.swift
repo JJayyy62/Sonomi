@@ -292,6 +292,8 @@ struct AlbumHeader: View {
     var artist: AppRoute?
     let detail: String?
     let badges: [AudioQuality.Badge]
+    /// 解説文。iPhone ではボタンの下に 2 行、iPad ではボタンの上に 3 行まで出す
+    var notes: String?
     let play: () -> Void
     let shuffle: () -> Void
 
@@ -329,6 +331,9 @@ struct AlbumHeader: View {
                 info
                 .padding(.top, 4)
                 Spacer(minLength: 0)
+                if let notes {
+                    NotesPreview(title: title, subtitle: subtitle, notes: notes, lines: 3).padding(.bottom, 16)
+                }
                 buttons
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -369,6 +374,9 @@ struct AlbumHeader: View {
                 VStack(spacing: 2) { infoItems }.modifier(InfoStyle())
             }
             buttons.padding(.top, 14)
+            if let notes {
+                NotesPreview(title: title, subtitle: subtitle, notes: notes, lines: 2).padding(.top, 14)
+            }
         }
         .multilineTextAlignment(.center)
         .frame(maxWidth: .infinity)

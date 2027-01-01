@@ -35,6 +35,18 @@ struct CatalogCollection: Identifiable, Hashable, Codable, Sendable {
 struct CollectionDetails: Sendable {
     var collection: CatalogCollection
     var badges: [AudioQuality.Badge] = []
+    /// 解説文
+    var notes: String?
+}
+
+/// アルバムのページの、曲の下に並べるもの
+struct AlbumExtras: Sendable {
+    /// 同じアルバムの別バージョン（デラックス版など）
+    var otherVersions: [CatalogCollection] = []
+    /// アルバムのアーティスト（共演では、最初に書かれているアーティスト）
+    var artist: CatalogArtist?
+    /// そのアーティストのほかのアルバム。このアルバムと別バージョンは除き、新しい順
+    var moreByArtist: [CatalogCollection] = []
 }
 
 extension [CatalogCollection] {

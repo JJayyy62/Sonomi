@@ -233,12 +233,21 @@ struct ArtistPage: View {
 
     @ViewBuilder
     private func shelf(_ title: String, _ releases: [Release]) -> some View {
-        if !releases.isEmpty {
-            Shelf(title: title, route: releases.count > 10 ? .releases(title: title, releases) : nil) {
-                ForEach(releases) { ReleaseTile(release: $0, side: sizes.artistShelf.tile) }
-            }
-            .environment(\.layoutSizes, sizes.artistShelf)
+        if !releases.isEmpty { ReleaseShelf(title: title, releases: releases) }
+    }
+}
+
+/// アルバムの横に流れる棚。アーティストとアルバムのページで使う。10 枚より多ければ、見出しからすべての一覧を開ける
+struct ReleaseShelf: View {
+    @Environment(\.layoutSizes) private var sizes
+    let title: String
+    let releases: [ArtistPage.Release]
+
+    var body: some View {
+        Shelf(title: title, route: releases.count > 10 ? .releases(title: title, releases) : nil) {
+            ForEach(releases) { ReleaseTile(release: $0, side: sizes.artistShelf.tile) }
         }
+        .environment(\.layoutSizes, sizes.artistShelf)
     }
 }
 

@@ -154,10 +154,13 @@ struct CatalogTrackButton: View {
 /// Spotify・Apple Musicのアルバム／プレイリスト
 struct CatalogCollectionView: View {
     @Environment(SonosStore.self) private var store
+    @Environment(\.layoutSizes) private var sizes
     let collection: CatalogCollection
 
     /// サービスに聞き直した名前・画像・音質（お気に入りから開いたときなど、持っている情報が足りないことがあるため）
     @State private var details: CollectionDetails?
+    /// アルバムの、別バージョンとアーティストのほかの作品
+    @State private var extras: AlbumExtras?
     @State private var tracks: [CatalogTrack] = []
     /// 調べたジャケット（鍵は曲の位置。ライブラリの曲には ID がないため）
     @State private var artworks: [Int: URL] = [:]
@@ -181,6 +184,7 @@ struct CatalogCollectionView: View {
                     artist: collection.kind == .album ? .artist(ofAlbum: shown) : nil,
                     detail: [collection.service.displayName, shown.detail].compactMap { $0 }.joined(separator: " · "),
                     badges: details?.badges ?? [],
+                    notes: collection.kind == .album ? details?.notes : nil,
                     play: { store.play(collection.content, shuffle: false) },
                     shuffle: { store.play(collection.content, shuffle: true) })
             }
@@ -221,6 +225,13 @@ struct CatalogCollectionView: View {
                     }
                 }
             }
+
+            if let extras, phase == .loaded {
+                Section {
+                    shelf("別バージョン", extras.otherVersions)
+                    if let artist = extras.artist { shelf("\(artist.name)のその他の作品", extras.moreByArtist) }
+                }
+            }
         }
         .listStyle(.plain)
         .inkBackground(artwork: fallbackCovers.first ?? artworkURL,
@@ -252,11 +263,29 @@ struct CatalogCollectionView: View {
             guard details == nil else { return }
             details = await collection.service.adapter.details(of: collection)
         }
+        .task {
+            guard collection.kind == .album, extras == nil else { return }
+            extras = await collection.service.adapter.extras(ofAlbum: collection)
+        }
         .task(id: tracks) {
             guard collection.kind == .playlist, !tracks.isEmpty, fallbackCovers.isEmpty else { return }
             let covers = await TrackArtwork.fallbackCovers(for: collection, tracks: tracks)
             guard !Task.isCancelled else { return }
             fallbackCovers = covers
+        }
+    }
+
+    @ViewBuilder
+    private func shelf(_ title: String, _ albums: [CatalogCollection]) -> some View {
+        if !albums.isEmpty {
+            ReleaseShelf(title: title, releases: albums.map { .init(album: $0, route: .collection($0)) })
+                // 棚は自分で余白を取る。広い画面で一覧に足してある余白（`InkListBackground`）も打ち消して、画面の端まで流す
+                .padding(.horizontal, LayoutSizes.compact.pageMargin - sizes.pageMargin)
+                // 見出しの「>」のほかに、一覧が右端に付ける「>」を出さない
+                .navigationLinkIndicatorVisibility(.hidden)
+                .listRowInsets(EdgeInsets(top: 20, leading: 0, bottom: 12, trailing: 0))
+                .listRowSeparator(.hidden)
+                .listRowBackground(Color.clear)
         }
     }
 }
