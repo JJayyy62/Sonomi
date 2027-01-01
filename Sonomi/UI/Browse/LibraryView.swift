@@ -333,7 +333,9 @@ struct AlbumHeader: View {
                 if let artist, let navigator {
                     // リスト全体の行が押せるようにならないよう、リンクではなくボタンにする
                     Button { navigator.open(artist) } label: {
-                        name.frame(minHeight: 44).contentShape(Rectangle())
+                        // 押せる範囲を上下に広げ（1 行で高さ 44）、広げた分は下で打ち消す。
+                        // 高さを決め打ちにすると、2 行のときに打ち消しすぎて、上下の文字と重なる
+                        name.padding(.vertical, 10).contentShape(Rectangle())
                     }
                     .buttonStyle(PressableStyle())
                     .padding(.vertical, -9)
