@@ -6,6 +6,11 @@ struct HomeView: View {
     @Environment(SpotifyService.self) private var spotify
     @Environment(\.layoutSizes) private var sizes
     @State private var appleShelves: [CatalogShelf] = []
+    /// Apple Music の「最近再生した項目」。Sonomi から流すと、その場で先頭に入る
+    private var recentShelf: [CatalogShelf] {
+        let items = music.isAuthorized ? RecentPlays.shared.items : []
+        return items.isEmpty ? [] : [CatalogShelf(service: .appleMusic, title: "最近再生した項目", items: items)]
+    }
     @State private var spotifyShelves: [CatalogShelf] = []
     @State private var appleLibraryShelves: [CatalogShelf] = []
     @Environment(AppNavigator.self) private var navigator
@@ -81,7 +86,7 @@ struct HomeView: View {
     @ViewBuilder
     private var shelves: some View {
         let favorites = store.favorites(for: filter)
-        let appleVisible = shows(.appleMusic) ? appleShelves : []
+        let appleVisible = shows(.appleMusic) ? recentShelf + appleShelves : []
         let spotifyVisible = shows(.spotify) ? spotifyShelves : []
         let appleLibraryVisible = shows(.appleMusic) ? appleLibraryShelves : []
         let isEmpty = favorites.isEmpty && appleVisible.isEmpty && appleLibraryVisible.isEmpty && spotifyVisible.isEmpty

@@ -114,7 +114,7 @@ final class AppleMusicService {
         }
     }
 
-    /// ホーム画面の棚（最近再生した項目＋おすすめ）
+    /// ホーム画面のおすすめの棚。Apple の再生履歴も読み、「最近再生した項目」（`RecentPlays`）に混ぜる
     func homeShelves() async -> [CatalogShelf] {
         guard isAuthorized, apiAvailable != false else { return [] }
         var shelves: [CatalogShelf] = []
@@ -136,11 +136,13 @@ final class AppleMusicService {
                 default: nil
                 }
             }.filter(Self.isPlayableOnSonos)
-            if !items.isEmpty { shelves.append(CatalogShelf(service: .appleMusic, title: "最近再生した項目", items: items)) }
+            RecentPlays.shared.merge(items, at: Date())
         }
 
         if let response = try? await Self.retrying({ try await MusicPersonalRecommendationsRequest().response() }) {
-            for recommendation in response.recommendations {
+            let repeated = RecentPlays.shared.items.isEmpty ? [] : await recentlyPlayedRecommendations()
+            for recommendation in response.recommendations
+            where !repeated.contains(recommendation.id.rawValue) && !repeated.contains(recommendation.title ?? "") {
                 let items = (recommendation.albums.map { CatalogCollection($0) }
                              + recommendation.playlists.map { CatalogCollection($0) }).filter(Self.isPlayableOnSonos)
                 if !items.isEmpty {
@@ -149,6 +151,23 @@ final class AppleMusicService {
             }
         }
         return shelves
+    }
+
+    /// おすすめのうち、「最近の再生」の ID と題名。「最近再生した項目」と重なるので隠す。
+    /// MusicKit ではおすすめの種類が分からないので、Apple Music API で調べる。調べられなければ空（何も隠さない）
+    func recentlyPlayedRecommendations() async -> Set<String> {
+        struct Recommendation: Decodable, Sendable {
+            struct Attributes: Decodable, Sendable {
+                struct Title: Decodable, Sendable { var stringForDisplay: String? }
+                var kind: String?
+                var title: Title?
+            }
+            var id: String
+            var attributes: Attributes?
+        }
+        let found = try? await api.get(AppleMusicCatalog.Page<Recommendation>.self, "me/recommendations", ["l": AppleMusicCatalog.language])
+        return Set((found?.data ?? []).filter { $0.attributes?.kind == "recently-played" }
+            .flatMap { [$0.id, $0.attributes?.title?.stringForDisplay].compactMap { $0 } })
     }
 
     private static func isPlayableOnSonos(_ collection: CatalogCollection) -> Bool {

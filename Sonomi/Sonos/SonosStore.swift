@@ -1368,12 +1368,15 @@ final class SonosStore {
     }
 
     /// キューを置き換えて再生（Apple Musicの「再生」と同じ動き）
-    func replaceQueueAndPlay(candidates: [(uri: String, metadata: String)], startTrack: Int = 1, shuffle: Bool? = nil) {
-        replaceQueueAndPlay(items: [candidates], startTrack: startTrack, shuffle: shuffle)
+    func replaceQueueAndPlay(candidates: [(uri: String, metadata: String)], startTrack: Int = 1, shuffle: Bool? = nil,
+                             playing content: ServiceContent? = nil) {
+        replaceQueueAndPlay(items: [candidates], startTrack: startTrack, shuffle: shuffle, playing: content)
     }
 
     /// - Parameter items: 順にキューへ入れるもの。それぞれ、候補のうち最初に受け付けられたものを使う
-    private func replaceQueueAndPlay(items: [[(uri: String, metadata: String)]], startTrack: Int = 1, shuffle: Bool? = nil) {
+    /// - Parameter content: 再生できたら「最近再生した項目」に記録するもの
+    private func replaceQueueAndPlay(items: [[(uri: String, metadata: String)]], startTrack: Int = 1, shuffle: Bool? = nil,
+                                     playing content: ServiceContent? = nil) {
         guard let group = selectedGroup else {
             show(SonosError.noGroup)
             return
@@ -1404,6 +1407,7 @@ final class SonosStore {
                     try await client.reorderQueue(start: from + 1, count: 1, insertBefore: to + 1)
                 }, seek: { try await client.seek(trackNumber: $0 + 1) }, play: { try await client.play() })
                 guard !items.isEmpty else { return }
+                self.remember(content)
                 items.insert(items.remove(at: first), at: 0)
                 self.saveShuffleOriginal(original, for: room)
                 try await self.reorder(items, to: QueueShuffle.shuffled(count: items.count, keeping: 1), group: group,
@@ -1415,6 +1419,7 @@ final class SonosStore {
                 try await prepare()
                 if startTrack > 1 { try await client.seek(trackNumber: startTrack) }
                 try await client.play()
+                self.remember(content)
             }
             await self.refreshQueue()
         }
@@ -1473,6 +1478,12 @@ final class SonosStore {
         if let lastError { throw lastError }
     }
 
+    /// 流し始めたものを「最近再生した項目」に入れる。題名やジャケットを調べるので、再生は待たせない
+    private func remember(_ content: ServiceContent?) {
+        guard let content else { return }
+        Task { await RecentPlays.shared.record(content) }
+    }
+
     private func setTransportAndPlay(uri: String, metadata: String) {
         run { client in
             try await client.setAVTransportURI(uri, metadata: metadata)
@@ -1497,6 +1508,7 @@ final class SonosStore {
                     // 並べ替えが止まるのを待ってから、キューを置き換える
                     if replacesQueue, lane.reorder != nil { await lane.task?.value }
                     try await self.live.loadFavorite(favoriteID)
+                    self.remember(RecentPlays.content(of: favorite))
                     // 新しいキューなので、前のシャッフルの記録は使わない
                     if replacesQueue, let room { self.saveShuffleOriginal(nil, for: room) }
                     await self.pollImmediately()
@@ -1516,7 +1528,7 @@ final class SonosStore {
         if Self.isStreamURI(uri) {
             setTransportAndPlay(uri: uri, metadata: metadata)
         } else {
-            replaceQueueAndPlay(candidates: [(uri, metadata)])
+            replaceQueueAndPlay(candidates: [(uri, metadata)], playing: RecentPlays.content(of: favorite))
         }
     }
 
@@ -1527,14 +1539,15 @@ final class SonosStore {
             return
         }
         if let container, let containerURI = container.resURI, !item.isContainer {
-            replaceQueueAndPlay(candidates: [(containerURI, DIDL.metadata(for: container))], startTrack: index + 1, shuffle: shuffle)
+            replaceQueueAndPlay(candidates: [(containerURI, DIDL.metadata(for: container))], startTrack: index + 1, shuffle: shuffle,
+                                playing: RecentPlays.content(of: container))
             return
         }
         guard let uri = item.resURI else { return }
         if Self.isStreamURI(uri) {
             setTransportAndPlay(uri: uri, metadata: DIDL.metadata(for: item))
         } else {
-            replaceQueueAndPlay(candidates: [(uri, DIDL.metadata(for: item))], shuffle: shuffle)
+            replaceQueueAndPlay(candidates: [(uri, DIDL.metadata(for: item))], shuffle: shuffle, playing: RecentPlays.content(of: item))
         }
     }
 
@@ -1554,13 +1567,14 @@ final class SonosStore {
             return
         }
         let candidates = SonosServiceURI.candidates(for: content, account: account(for: content.service))
-        replaceQueueAndPlay(candidates: candidates, startTrack: startIndex + 1, shuffle: shuffle)
+        replaceQueueAndPlay(candidates: candidates, startTrack: startIndex + 1, shuffle: shuffle, playing: content)
     }
 
     /// 何枚かの Apple Music のアルバムを続けて再生する（ライブラリのアーティストの「再生」）
     func play(_ contents: [ServiceContent], shuffle: Bool) {
         guard !contents.isEmpty else { return }
-        replaceQueueAndPlay(items: contents.map { SonosServiceURI.candidates(for: $0, account: account(for: $0.service)) }, shuffle: shuffle)
+        replaceQueueAndPlay(items: contents.map { SonosServiceURI.candidates(for: $0, account: account(for: $0.service)) }, shuffle: shuffle,
+                            playing: contents.first)
     }
 
     /// キューに追加できないサービス（Spotify）を、純正 Sonos アプリと同じローカル API で再生する。
