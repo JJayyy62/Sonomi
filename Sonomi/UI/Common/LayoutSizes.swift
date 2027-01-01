@@ -19,7 +19,7 @@ struct LayoutSizes: Equatable {
     var coverColumns = 2
     /// ジャケットと文字の間と、曲名とアーティスト名の間
     var coverTextTop: CGFloat = 8
-    var coverTextSpacing: CGFloat = 8
+    var coverTextSpacing: CGFloat = 1
     /// カードの下の文字を小さめにするか
     var smallCoverText = false
 
@@ -102,7 +102,6 @@ struct LayoutSizes: Equatable {
         guard size.width >= Self.wideWidth else { return }
         pageMargin = Self.widePageMargin
         coverTextTop = 8
-        coverTextSpacing = 1
         smallCoverText = true
         isWide = true
         windowWidth = size.width
@@ -141,7 +140,6 @@ struct LayoutSizes: Equatable {
         var sizes = self
         sizes.tile = 155
         sizes.coverSpacing = 12
-        sizes.coverTextSpacing = 1
         sizes.smallCoverText = true
         return sizes
     }
