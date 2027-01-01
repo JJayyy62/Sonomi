@@ -311,7 +311,7 @@ enum LyricsService {
     /// 1. 再生中の録音を特定する：カタログから、曲名の別の表記（日本語表記・英語表記）・アルバム・ミリ秒までの長さを得る
     /// 2. Deezer と lrc.red で曲を探し、同じ録音と確かめられた ISRC だけを残す（`ISRCResolver`）
     /// 3. LyricsDB と lrc.red の歌詞を ISRC で取り、同時に LRCLIB に直接問い合わせる（時刻を確かめるため）。
-    ///    単語単位の歌詞があれば、それで決まり（`needsLiriQo`）
+    ///    LyricsDB に時刻付きの歌詞があるか、lrc.red に単語単位の歌詞があれば、それで決まり（`needsLiriQo`）
     /// 4. 無ければ、ISRC を付けて LiriQo（Apple Music・Unison・PetitLyrics・KuGou・LRCLIB・YouTube Music）に
     ///    問い合わせる。LiriQo が同じ録音の Apple Music の歌詞を返さなければ、
     ///    ISRC を付けずに（または別の表記で）もう一度 LiriQo に問い合わせる。
@@ -503,12 +503,11 @@ enum LyricsService {
         }
     }
 
-    /// LiriQo に問い合わせるか：LyricsDB にも lrc.red にも、単語単位の歌詞が無いとき
+    /// LiriQo に問い合わせるか：LyricsDB に時刻付きの歌詞が無く、lrc.red にも単語単位の歌詞が無いとき
     static func needsLiriQo(lyricsDB: LyricsStore.State, lrcRed: LyricsStore.State) -> Bool {
-        ![lyricsDB, lrcRed].contains { state in
-            if case .synced(let lines) = state { return lines.contains(where: \.isWordSynced) }
-            return false
-        }
+        if lyricsDB.isSynced { return false }
+        if case .synced(let lines) = lrcRed { return !lines.contains(where: \.isWordSynced) }
+        return true
     }
 
     /// LiriQo にもう一度問い合わせるか：Apple Music の歌詞が無いとき。

@@ -91,8 +91,8 @@ extension LiriQoClient {
 
     /// LyricsDB・lrc.red の歌詞と LiriQo の候補から、表示する歌詞を選ぶ。
     ///
-    /// 1. LyricsDB → lrc.red → Apple Music の順に、音節・単語単位の歌詞があるものを使う。
-    ///    どれも行単位なら、同じ順で行単位の歌詞（2026-12-30）
+    /// 1. LyricsDB に時刻付きの歌詞があれば、行単位でもそれを使う（2027-01-01）。
+    ///    無ければ、lrc.red → Apple Music の順に、音節・単語単位の歌詞があるもの。どちらも行単位なら、同じ順で行単位の歌詞
     /// 2. どれにも時刻付きの歌詞が無ければ、Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻付きの歌詞。
     ///    KuGou は曲の頭のクレジット行・見出し行を取り除いてから使う（`withoutCredits`）
     /// 3. 時刻付きの歌詞がどこにも無ければ、LyricsDB → lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou →
@@ -127,6 +127,7 @@ extension LiriQoClient {
 
         // 1. LyricsDB と lrc.red と Apple Music
         let apple = usable.first { $0.provider == appleMusic && isTimed($0) && sameSong($0) }
+        if let timed = direct[0].timed { return (.synced(timed), direct[0].source) }
         for found in direct {
             if let timed = found.timed, timed.contains(where: \.isWordSynced) { return (.synced(timed), found.source) }
         }

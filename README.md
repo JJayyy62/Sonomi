@@ -11,7 +11,7 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | --- | --- |
 | 基本操作 | 再生 / 一時停止 / 曲送り・戻し / シーク / シャッフル / リピート / ミュート / スリープタイマー / クロスフェード / 曲の共有（Apple Music・Spotify のリンク） / 再生画面のアーティスト名から、その曲のアルバム・アーティストのページへ、アルバムの画面のアーティスト名からアーティストのページへ移動（Spotify はログインしているとき） |
 | デザイン | 大きな見出しと横スクロールの棚、すりガラスのミニプレイヤーとタブ、ズームで開く再生画面、アートワークの色で動くメッシュグラデーション背景、一時停止でアートワークが縮む演出、相対ドラッグのシークバー・音量バー。アートワークがない項目は名前から色と模様を作る生成カバーで表示 |
-| リアルタイム歌詞 | [LyricsDB](https://lyricsdb.kollod.dev) → [lrc.red](https://lrc.red) → [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) の順に探し、**単語（音節）単位**の同期歌詞を優先して表示（取得元は固定で、設定では選べません。詳しくは下記「歌詞の取得元」）。歌っている単語が順に光るカラオケ風表示、デュエットの右寄せ、バックコーラス、現在行の強調とほかの行のぼかし、自動スクロール、間奏の「•••」、行タップでジャンプ、タイミング補正（0.0 秒では Sonos の再生位置どおりに表示します） |
+| リアルタイム歌詞 | [LyricsDB](https://lyricsdb.kollod.dev) → [lrc.red](https://lrc.red) → [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) の順に探し、**単語（音節）単位**の同期歌詞を表示（LyricsDB が行単位なら行単位）（取得元は固定で、設定では選べません。詳しくは下記「歌詞の取得元」）。歌っている単語が順に光るカラオケ風表示、デュエットの右寄せ、バックコーラス、現在行の強調とほかの行のぼかし、自動スクロール、間奏の「•••」、行タップでジャンプ、タイミング補正（0.0 秒では Sonos の再生位置どおりに表示します） |
 | 歌詞の翻訳 | 時間同期の歌詞を Google の [Gemini API](https://ai.google.dev) で訳し、各行の下に表示。翻訳先は端末の設定言語が既定で、設定で選べる（日本語・英語・韓国語・中国語など）。曲全体を読み解いてから各行を訳し、人称や口調を揃える。訳は行の番号で対応付け、抜けや訳し漏れのある行だけ訳し直す。次に流れる曲は先に訳しておき、結果は端末に 90 日保存。歌詞に翻訳先の言語の翻訳が付いている曲や、翻訳先の言語で書かれた曲は訳さない。lrc.red の歌詞に付いている翻訳（多くは英訳）は、翻訳先の言語と同じときだけ表示し、違うときは表示せずに Gemini で訳す。API キーは [Google AI Studio](https://aistudio.google.com/apikey) で取得して設定画面で入力（キーチェーンに保存）。曲名・アーティスト名と歌詞の本文が Google に送られます |
 | 音源品質の表示 | 純正Sonosアプリと同じく、シークバーの下に「Lossless」「Hi-Res Lossless」「Dolby Atmos」「Dolby Digital」などのバッジ。タップで詳細と情報源を表示 |
 | サウンド設定 | スピーカーごとに EQ（低音・高音 -10〜+10、ラウドネス）、ステレオバランス、スピーチエンハンスメント・ナイトサウンド（サウンドバーなどホームシアター機）、ハイトオーディオ（Arc / Arc Ultra / Era 300 / Beam 第2世代）。対応していない項目は表示しません。設定 > スピーカーとサウンド、スピーカー選択画面、再生画面の「…」メニューから開けます |
@@ -49,12 +49,12 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 | --- | --- | --- |
 | 1 | [LyricsDB](https://lyricsdb.kollod.dev) | 再生中の録音と確かめた ISRC（録音ごとの番号）で引き、登録が無ければ Apple Music の曲 ID で引いて、TTML（単語・音節単位、歌い手、バックコーラス付き）を取得 |
 | 2 | [lrc.red](https://lrc.red/api) | 同じ ISRC の TTML（単語・音節単位、歌い手、バックコーラス、翻訳付き）を取得 |
-| 3 | [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) | 多くの配信サービスの歌詞をまとめて探す API。LyricsDB にも lrc.red にも単語単位の歌詞が無いときだけ問い合わせます。使うのは Apple Music → Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の歌詞です |
+| 3 | [LiriQo](https://github.com/AlFarrizi-Studio/LiriQo) | 多くの配信サービスの歌詞をまとめて探す API。LyricsDB に時刻付きの歌詞が無く、lrc.red にも単語単位の歌詞が無いときだけ問い合わせます。使うのは Apple Music → Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の歌詞です |
 
 LyricsDB・lrc.red と、時刻を確かめるための [LRCLIB](https://lrclib.net) には同時に問い合わせ、次の順に選びます。
 
-1. **単語単位の歌詞**: LyricsDB → lrc.red → Apple Music（LiriQo 経由）
-2. **行単位の歌詞**: 1 が無ければ、同じ順で行単位の歌詞
+1. **LyricsDB の時刻付きの歌詞**: あれば、行単位でも必ず使います
+2. **lrc.red → Apple Music（LiriQo 経由）の時刻付きの歌詞**: 1 が無ければ、この順で単語単位の歌詞。どちらも行単位なら、同じ順で行単位の歌詞
 3. **LiriQo のほかの取得元の時刻付きの歌詞**: それも無ければ Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music。KuGou は、曲の頭のクレジット行（「编曲：…」「Lyrics by：…」など）と見出し行を取り除いてから使います
 4. **時刻なしの歌詞**: どこにも時刻付きの歌詞が無ければ LyricsDB → lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞。どれも無ければ「見つからない」になります
 

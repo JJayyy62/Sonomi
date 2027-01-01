@@ -70,6 +70,9 @@ struct LyricsOrderChange: Sendable {
         LyricsOrderChange(date: Date(timeIntervalSince1970: 1_798_029_858),
                           lowered: [.liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind],
                           includesUntimed: true),
+        // LyricsDB に時刻付きの歌詞があれば、行単位でも、単語単位のほかの歌詞より優先するようにした（2027-01-01）。
+        // 日時は、新しい版を入れるまでに保存した分も探し直すように、翌日の 00:00 JST にしてある
+        LyricsOrderChange(date: Date(timeIntervalSince1970: 1_798_815_600), lowered: [.lrcRed, .liriqoAppleMusic]),
     ]
 
     /// 保存した歌詞を探し直すか

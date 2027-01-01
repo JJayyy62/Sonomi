@@ -54,9 +54,15 @@ struct LyricsSourceOrderTests {
         #expect(source(db: nil, red: nil) == .liriqoAppleMusic)
     }
 
-    /// 行単位の歌詞より、単語単位の歌詞を使う
-    @Test func wordSyncedLrcRedBeatsLineSyncedLyricsDB() {
-        #expect(LiriQoClient.select(lyricsDB: lines(words: false), lrcRed: lines(words: true), tracks: [],
+    /// LyricsDB に時刻付きの歌詞があれば、ほかに単語単位の歌詞があっても、行単位のまま使う
+    @Test func lineSyncedLyricsDBBeatsWordSyncedLrcRed() {
+        #expect(LiriQoClient.select(lyricsDB: lines(words: false), lrcRed: lines(words: true),
+                                    tracks: [track(LiriQoClient.appleMusic)], duration: 200)?.1 == .lyricsDB)
+    }
+
+    /// LyricsDB の歌詞に時刻が無い（または再生中の版の時刻と確かめられない）ときは、時刻付きの lrc.red を使う
+    @Test func timedLrcRedBeatsUntimedLyricsDB() {
+        #expect(LiriQoClient.select(lyricsDBPlain: text, lrcRed: lines(words: false), tracks: [],
                                     duration: 200)?.1 == .lrcRed)
     }
 
@@ -69,11 +75,12 @@ struct LyricsSourceOrderTests {
         #expect(source([track(LiriQoClient.kugou)]) == .liriqoKuGou)
     }
 
-    /// 単語単位の歌詞が LyricsDB か lrc.red にあれば、10 秒以上かかる LiriQo には問い合わせない
-    @Test func liriqoIsAskedOnlyWithoutWordSyncedLyrics() {
+    /// LyricsDB の時刻付きの歌詞か、lrc.red の単語単位の歌詞があれば、10 秒以上かかる LiriQo には問い合わせない
+    @Test func liriqoIsAskedOnlyWhenItCouldBeUsed() {
         #expect(!LyricsService.needsLiriQo(lyricsDB: .synced(lines(words: true)), lrcRed: .notFound))
         #expect(!LyricsService.needsLiriQo(lyricsDB: .failed, lrcRed: .synced(lines(words: true))))
-        #expect(LyricsService.needsLiriQo(lyricsDB: .synced(lines(words: false)), lrcRed: .notFound))
+        #expect(!LyricsService.needsLiriQo(lyricsDB: .synced(lines(words: false)), lrcRed: .notFound))
+        #expect(LyricsService.needsLiriQo(lyricsDB: .plain(text), lrcRed: .synced(lines(words: false))))
         #expect(LyricsService.needsLiriQo(lyricsDB: .notFound, lrcRed: .plain(text)))
     }
 
@@ -136,14 +143,16 @@ struct LyricsSourceOrderTests {
         func outdated(_ source: LyricsSource?, untimed: Bool = false, at seconds: TimeInterval) -> Bool {
             LyricsOrderChange.isOutdated(source: source, isUntimed: untimed, savedAt: Date(timeIntervalSince1970: seconds))
         }
-        #expect(outdated(.liriqoAppleMusic, at: 1_797_001_199))
-        #expect(!outdated(.liriqoAppleMusic, at: 1_797_001_200))
-        #expect(!outdated(.lrcRed, at: 1_797_001_199))
+        for source in [LyricsSource.lrcRed, .liriqoAppleMusic] {
+            #expect(outdated(source, at: 1_798_815_599))
+            #expect(!outdated(source, at: 1_798_815_600))
+        }
+        #expect(!outdated(.lyricsDB, at: 1_798_815_599))
         for source in [LyricsSource.liriqoKuGou, .liriqoLRCLIB, .liriqoYouTubeMusic, .liriqoLyricFind] {
             #expect(outdated(source, at: 1_798_029_857))
             #expect(!outdated(source, at: 1_798_029_858))
         }
-        for source in [LyricsSource.liriqoUnison, .liriqoPetitLyrics, .lrcRed, .lrclib, nil] {
+        for source in [LyricsSource.liriqoUnison, .liriqoPetitLyrics, .lyricsDB, .lrclib, nil] {
             #expect(!outdated(source, at: 1_798_029_857))
             #expect(outdated(source, untimed: true, at: 1_798_029_857))
             #expect(!outdated(source, untimed: true, at: 1_798_029_858))
