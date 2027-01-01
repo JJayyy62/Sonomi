@@ -203,11 +203,14 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         return answer
     }
 
+    /// 空白だけの単語を除いた単語（LyricsDB には、行の終わりに空白だけの単語が付いている曲がある）
+    private var sungWords: [LyricWord] { words.filter { !$0.text.allSatisfy(\.isWhitespace) } }
+
     /// 単語の時刻が、行の時刻を均等に割っただけのものか。均等なら、実際の歌い方とは合わない。
     /// 割り方は、単語ごとに同じ長さ、文字数に比例（空白は数えない・数える）のどれか。
     /// 2 語以下の行は、たまたま同じ長さになりやすいので調べない（nil）
     private var hasEvenlySplitWords: Bool? {
-        let sung = words.filter { !$0.text.allSatisfy(\.isWhitespace) }
+        let sung = sungWords
         guard sung.count >= 3 else { return nil }
         let total = sung.reduce(0) { $0 + $1.end - $1.start }
         guard total > 0 else { return nil }
@@ -220,12 +223,29 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
         }
     }
 
+    /// 均等に割った時刻でも、歌い方とのずれが目立たないほど行が短いか。長い行ほど重く数えた平均の長さで決める
+    /// （短い行が多い曲に長い行が混ざっていると、ただの平均や中央値では見落とすため）。
+    /// LyricsDB の均等に割った 12 曲を、ほかの取得元の単語単位の歌詞と比べると、0.3 秒以内に収まった文字は、
+    /// 平均が 2.5 秒以下の 3 曲で 82〜87%、3.7 秒の「サクラキミワタシ」で 64%、7 秒を超える曲で 31〜59% だった（2027-01-01）
+    private static func hasShortLines(_ lines: [LyricLine]) -> Bool {
+        let lengths = lines.compactMap { line -> Double? in
+            let sung = line.sungWords
+            guard let first = sung.first, let last = sung.last else { return nil }
+            return last.end - first.start
+        }
+        let total = lengths.reduce(0, +)
+        guard total > 0 else { return false }
+        return lengths.reduce(0) { $0 + $1 * $1 } / total <= 2.5
+    }
+
     /// 行の時刻を均等に割っただけの「単語単位」の歌詞を、行単位の歌詞にする。
     /// 取得元は本物の単語単位と区別せずに返すので、単語の長さで見分ける。LyricsDB の 24 曲で、均等な行の割合は、
     /// 割っただけの曲（「芽吹くとき」「晩餐歌（弾き語りver）」）ではすべて、ほかの曲では多くて 7% だった（2026-12-31）
-    private static func removingEvenlySplitWords(_ lines: [LyricLine]) -> [LyricLine] {
-        let verdicts = lines.compactMap(\.hasEvenlySplitWords)
-        guard verdicts.count >= 5, verdicts.count(where: { $0 }) * 2 > verdicts.count else { return lines }
+    /// - Parameter keepingShortLines: 行の短い曲（`hasShortLines`）なら、均等に割った単語のまま使うか
+    private static func removingEvenlySplitWords(_ lines: [LyricLine], keepingShortLines: Bool) -> [LyricLine] {
+        let judged = lines.filter { $0.hasEvenlySplitWords != nil }
+        guard judged.count >= 5, judged.count(where: { $0.hasEvenlySplitWords == true }) * 2 > judged.count,
+              !(keepingShortLines && hasShortLines(judged)) else { return lines }
         return lines.map { line in
             var line = line
             // 行の終わりにはバックコーラスの分も入っているので、本編の終わりにしておく
@@ -238,7 +258,8 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
 
     /// 時刻順に並べ、前奏と長い間奏に「•••」の行を入れて、IDを振り直す。
     /// 見せかけの単語単位の歌詞は、行単位にする（`removingEvenlySplitWords`）
-    static func finalize(_ input: [LyricLine]) -> [LyricLine] {
+    /// - Parameter keepingShortEvenSplits: 見せかけでも、行の短い曲なら単語単位のまま使うか（確かめた LyricsDB だけ）
+    static func finalize(_ input: [LyricLine], keepingShortEvenSplits: Bool = false) -> [LyricLine] {
         let sorted = input.map { $0.separatingInlineTranslation() }.sorted { $0.time < $1.time }
         var result: [LyricLine] = []
         if let first = sorted.first, first.time > 4, !first.isInterlude {
@@ -251,7 +272,7 @@ struct LyricLine: Identifiable, Equatable, Sendable, Codable {
                 result.append(LyricLine(id: 0, time: end, text: ""))
             }
         }
-        return removingEvenlySplitWords(result).enumerated().map { offset, line in
+        return removingEvenlySplitWords(result, keepingShortLines: keepingShortEvenSplits).enumerated().map { offset, line in
             LyricLine(id: offset, time: line.time, text: line.text, endTime: line.endTime, words: line.words,
                       background: line.background, backgroundText: line.backgroundText, side: line.side,
                       translation: line.translation, translationLanguage: line.translationLanguage)

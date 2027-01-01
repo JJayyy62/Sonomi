@@ -53,7 +53,7 @@ UIはダークモードの Apple Music に近い黒基調で、基本色にや�
 
 LyricsDB・lrc.red と、時刻を確かめるための [LRCLIB](https://lrclib.net) には同時に問い合わせ、次の順に選びます。
 
-1. **LyricsDB の時刻付きの歌詞**: あれば、行単位でも必ず使います
+1. **LyricsDB の時刻付きの歌詞**: あれば、行単位でも必ず使います。単語の時刻が行を均等に割っただけの曲は行単位で表示しますが、行が短い曲（長い行ほど重く数えた平均が 2.5 秒以下）は、ずれが目立たないのでカラオケ風に表示します
 2. **lrc.red → Apple Music（LiriQo 経由）の時刻付きの歌詞**: 1 が無ければ、この順で単語単位の歌詞。どちらも行単位なら、同じ順で行単位の歌詞
 3. **LiriQo のほかの取得元の時刻付きの歌詞**: それも無ければ Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music。KuGou は、曲の頭のクレジット行（「编曲：…」「Lyrics by：…」など）と見出し行を取り除いてから使います
 4. **時刻なしの歌詞**: どこにも時刻付きの歌詞が無ければ LyricsDB → lrc.red → Apple Music → LyricFind → Unison → PetitLyrics → KuGou → LRCLIB → YouTube Music の時刻なしの歌詞。どれも無ければ「見つからない」になります

@@ -30,6 +30,14 @@ actor LyricsDiskCache {
         /// 「見つからない」を、すべての取得元が答えた上で決めたか。
         /// これが無い「見つからない」は、取得元が落ちていても保存していたころのものなので使わない
         var checkedAll: Bool?
+        /// LyricsDB の均等に割った単語を、行の短い曲では残すようにしてから保存したか。
+        /// これが無い LyricsDB の行単位の歌詞は、単語を外しただけかもしれないので使わない
+        var keepsShortEvenSplits: Bool? = true
+
+        var mayHaveLostShortEvenSplits: Bool {
+            source == .lyricsDB && kind == .synced && keepsShortEvenSplits != true
+                && lines?.contains(where: \.isWordSynced) != true
+        }
     }
 
     private let directory: URL
@@ -58,6 +66,7 @@ actor LyricsDiskCache {
         let age = Date().timeIntervalSince(entry.savedAt)
         guard age < (entry.kind == .notFound ? Self.missLifetime : Self.keptLifetime),
               entry.kind != .notFound || entry.checkedAll == true,
+              !entry.mayHaveLostShortEvenSplits,
               // 取得元の優先順位を変える前に保存したものは、順番が変わった取得元なら探し直す
               !LyricsOrderChange.isOutdated(source: entry.source, isUntimed: entry.kind == .plain, savedAt: entry.savedAt)
         else {

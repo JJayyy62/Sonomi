@@ -107,4 +107,59 @@ struct EvenlySplitWordsTests {
                                        duration: nil, plain: nil, timed: timed)
         #expect(LiriQoClient.select(lyricsDB: database, lrcRed: nil, tracks: [apple], duration: 0)?.1 == .lyricsDB)
     }
+
+    // MARK: 行の短い曲
+
+    /// 行の長さ（秒）を並べて、どの行も 10 文字で均等に割った TTML を作る
+    private func ttml(_ lengths: [Double], trailing: [String] = []) -> String {
+        let syllables = ["君", "を", "泣", "か", "す", "か", "ら", "だ", "か", "ら"] + trailing
+        var start = 1.0
+        let lines = lengths.map { length in
+            let words = evenWords(syllables, from: start, unit: length / 10)
+            defer { start += length + 0.5 }
+            let spans = words.map { #"<span begin="\#($0.start)" end="\#($0.end)">\#($0.text)</span>"# }.joined()
+            return #"<p begin="\#(start)" end="\#(start + length)">\#(spans)</p>"#
+        }
+        return #"<tt xmlns="http://www.w3.org/ns/ttml"><body><div>\#(lines.joined())</div></body></tt>"#
+    }
+
+    private func lyricsDB(_ lengths: [Double], trailing: [String] = []) -> [LyricLine] {
+        guard case .synced(let lines) = LyricsDBClient.state(fromTTML: ttml(lengths, trailing: trailing)) else { return [] }
+        return lines
+    }
+
+    /// 実例：「where 2人」。行が短ければ、均等に割った時刻でも歌い方と大きくは違わない
+    @Test func lyricsDBKeepsEvenWordsWhenLinesAreShort() {
+        let lines = lyricsDB(Array(repeating: 2.4, count: 8))
+        #expect(lines.count == 8)
+        #expect(lines.allSatisfy { $0.words.count == 10 })
+    }
+
+    /// 実例：「where 2人」は、どの行の終わりにも空白だけの単語がある。歌っていないので、行の長さに数えない
+    @Test func aTrailingSpaceDoesNotMakeALineLonger() {
+        let lines = lyricsDB(Array(repeating: 2.4, count: 8), trailing: [" "])
+        #expect(lines.count == 8)
+        #expect(lines.allSatisfy { $0.isWordSynced })
+    }
+
+    /// 実例：「芽吹くとき」
+    @Test func lyricsDBDropsEvenWordsWhenLinesAreLong() {
+        let lines = lyricsDB(Array(repeating: 2.6, count: 8))
+        #expect(lines.count == 8)
+        #expect(lines.allSatisfy { !$0.isWordSynced })
+    }
+
+    /// 実例：「サクラキミワタシ」。短い行が多くても、長い行が混ざっていればずれが目立つ（ただの平均は 2.5 秒）
+    @Test func longLinesAmongShortOnesCountMore() {
+        let lines = lyricsDB([1.5, 1.5, 1.5, 1.5, 1.5, 1.5, 5.5, 5.5])
+        #expect(lines.count == 8)
+        #expect(lines.allSatisfy { !$0.isWordSynced })
+    }
+
+    /// 確かめたのは LyricsDB の歌詞だけなので、ほかの取得元では行が短くても行単位にする
+    @Test func otherSourcesDropEvenWordsEvenWhenLinesAreShort() {
+        let lines = TTMLParser.parse(ttml(Array(repeating: 1.5, count: 8)))
+        #expect(lines.count == 8)
+        #expect(lines.allSatisfy { !$0.isWordSynced })
+    }
 }

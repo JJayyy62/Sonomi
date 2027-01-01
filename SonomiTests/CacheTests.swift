@@ -200,6 +200,28 @@ struct ExpiredLyricsTests {
         #expect(await disk.load("a", allowingExpired: true) == nil)
     }
 
+    /// 均等に割った単語をすべて行単位にしていたころの LyricsDB の歌詞は、行の短い曲かもしれないので探し直す。
+    /// 単語単位の歌詞と、ほかの取得元の歌詞は、変わらないので使い続ける
+    @Test func lineTimedLyricsDBFromBeforeShortEvenSplitsIsLookedUpAgain() async throws {
+        let words = LyricsStore.State.synced([LyricLine(id: 0, time: 1, text: "a", words: [LyricWord(start: 1, end: 2, text: "a")])])
+        func loads(_ state: LyricsStore.State, _ source: LyricsSource, savedBefore: Bool) async throws -> Bool {
+            let folder = temporaryFolder()
+            let disk = LyricsDiskCache(directory: folder)
+            await disk.save("a", state: state, source: source)
+            if savedBefore {
+                let file = try #require(try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil).first)
+                var entry = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+                entry["keepsShortEvenSplits"] = nil
+                try JSONSerialization.data(withJSONObject: entry).write(to: file)
+            }
+            return await disk.load("a") != nil
+        }
+        #expect(try await !loads(old, .lyricsDB, savedBefore: true))
+        #expect(try await loads(old, .lyricsDB, savedBefore: false))
+        #expect(try await loads(words, .lyricsDB, savedBefore: true))
+        #expect(try await loads(old, .lrclib, savedBefore: true))
+    }
+
     /// アプリを開いたままでも、「見つからない」は 1 日たてば探し直す（メモリに覚えたままにしない）
     @Test func aMissIsLookedUpAgainWithoutRestarting() async throws {
         let calls = Calls<String>()

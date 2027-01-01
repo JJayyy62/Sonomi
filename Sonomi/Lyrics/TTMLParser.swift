@@ -13,7 +13,8 @@ import Foundation
 /// ```
 /// 単語ごとの `span` が無い場合は行単位の歌詞として扱う。
 final class TTMLParser: NSObject, XMLParserDelegate {
-    static func parse(_ xml: String) -> [LyricLine] {
+    /// - Parameter keepingShortEvenSplits: `LyricLine.finalize` に渡す
+    static func parse(_ xml: String, keepingShortEvenSplits: Bool = false) -> [LyricLine] {
         let normalized = bindUndeclaredPrefixes(xml.replacingOccurrences(of: "\\\"", with: "\""))
         let parser = XMLParser(data: Data(normalized.utf8))
         let delegate = TTMLParser()
@@ -21,7 +22,7 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         parser.shouldProcessNamespaces = false
         parser.shouldResolveExternalEntities = false
         _ = parser.parse()
-        return delegate.makeLines()
+        return delegate.makeLines(keepingShortEvenSplits: keepingShortEvenSplits)
     }
 
     /// 宣言されていない名前空間の接頭辞（ttm: / itunes: など）を <tt> に補う。
@@ -251,7 +252,7 @@ final class TTMLParser: NSObject, XMLParserDelegate {
         }
     }
 
-    private func makeLines() -> [LyricLine] {
+    private func makeLines(keepingShortEvenSplits: Bool) -> [LyricLine] {
         // 2人以上の歌い手がいるときは、2人目以降を交互に右寄せ（Apple Musicのデュエット表示）
         var order = personAgents
         for pending in lines {
@@ -284,6 +285,6 @@ final class TTMLParser: NSObject, XMLParserDelegate {
                              translation: inline.isEmpty ? pending.key.flatMap { translated[$0] } : inline,
                              translationLanguage: inline.isEmpty ? headLanguage : pending.translationLanguage)
         }
-        return LyricLine.finalize(result)
+        return LyricLine.finalize(result, keepingShortEvenSplits: keepingShortEvenSplits)
     }
 }

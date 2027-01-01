@@ -138,7 +138,7 @@ enum LyricsDBClient {
     /// TTML を歌詞にする。字下げの改行と空白は取り除く（単語の間の空白は、単語の中に入っている）
     static func state(fromTTML xml: String) -> LyricsStore.State {
         let compact = xml.replacing(/>\s*\n\s*</, with: "><")
-        let lines = TTMLParser.parse(compact)
+        let lines = TTMLParser.parse(compact, keepingShortEvenSplits: true)
         if lines.contains(where: { !$0.isInterlude }) { return .synced(lines) }
         let text = LrcRedClient.untimedLines(compact)
         return text.isEmpty ? .notFound : .plain(text)
