@@ -43,6 +43,17 @@ struct AppleMusicAPITests {
 }
 
 struct AppleMusicCatalogTests {
+    /// トップソングは Apple の人気順のまま、100 位まで取る
+    @Test func topSongsKeepTheRanking() async throws {
+        let catalog = AppleMusicCatalog(api: AppleMusicAPI(retryDelays: []) { request in
+            #expect(request.url!.path().hasSuffix("/artists/9/view/top-songs"))
+            #expect(request.url!.query()!.contains("limit=100"))
+            let items = [3, 1, 2].map { #"{"id":"\#($0)","type":"songs","attributes":{"name":"n","artistName":"a"}}"# }
+            return (Data("{\"data\":[\(items.joined(separator: ","))]}".utf8), 200)
+        })
+        #expect(try await catalog.topSongs("9").map(\.serviceID) == ["3", "1", "2"])
+    }
+
     /// アルバムの曲目は最後のページまで読み、ミュージックビデオは除く
     @Test func albumTracksAreReadToTheEnd() async throws {
         let catalog = AppleMusicCatalog(api: AppleMusicAPI(retryDelays: []) { request in

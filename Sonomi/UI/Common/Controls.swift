@@ -271,6 +271,8 @@ struct TrackRow: View {
     var subtitle: String?
     var artworkURL: URL?
     var leadingNumber: Int?
+    /// ランキングの順位。ジャケットと曲名の間に出す
+    var rank: Int?
     var trailing: String?
     /// Explicit（E マーク）を曲名の横に出す
     var explicit = false
@@ -291,6 +293,14 @@ struct TrackRow: View {
             } else {
                 ArtworkView(url: artworkURL, cornerRadius: isDense ? 6 : 10, seed: title)
                     .frame(width: 48, height: 48)
+            }
+            if let rank {
+                Text("\(rank)")
+                    .font(.subheadline.weight(.semibold).monospacedDigit())
+                    .lineLimit(1)
+                    .fixedSize()
+                    .frame(minWidth: 26)
+                    .accessibilityLabel("\(rank)位")
             }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {

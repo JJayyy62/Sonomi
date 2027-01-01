@@ -186,10 +186,12 @@ struct AppleMusicCatalog: Sendable {
         return albums.compactMap(\.collection)
     }
 
-    /// 人気の曲
+    /// 人気の曲を、人気の順に 100 位まで。順番は Apple が決めたもの（資料では「その国のストアでの人気」）で、並べ替えずに使う。
+    /// 2027-01-01 に 3 組のアーティストで Spotify の 1 日の再生回数と比べ、上位の顔ぶれがほぼ同じだった。
+    /// 再生回数そのものは、API では分からない
     func topSongs(_ artistID: String) async throws -> [CatalogTrack] {
         try await api.get(Page<Song>.self, "catalog/\(Self.storefront)/artists/\(artistID)/view/top-songs",
-                          ["l": Self.language, "limit": "15"]).data.compactMap { $0.track() }
+                          ["l": Self.language, "limit": "100"]).data.compactMap { $0.track() }
     }
 
     /// 曲が入っているアルバム

@@ -125,7 +125,7 @@ struct ArtistPage: View {
                 songsTitle
                 VStack(spacing: 8) {
                     ForEach(Array(songs.prefix(5).enumerated()), id: \.element.id) { index, song in
-                        songRow(song, separated: index < min(songs.count, 5) - 1)
+                        songRow(song, rank: index + 1, separated: index < min(songs.count, 5) - 1)
                     }
                 }
             }
@@ -168,14 +168,16 @@ struct ArtistPage: View {
         .padding(.trailing, 20)
     }
 
+    /// iPad の Apple Music と同じく、ここでは順位を付けない（見出しから開く一覧には付ける）
     private var wideTopSongs: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        let shelf = songs.prefix(15)
+        return VStack(alignment: .leading, spacing: 12) {
             songsTitle.padding(.leading, latest == nil ? sizes.pageMargin : 12)
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHGrid(rows: Array(repeating: GridItem(.fixed(48), spacing: 8), count: 3), spacing: 20) {
-                    ForEach(Array(songs.enumerated()), id: \.element.id) { index, song in
+                    ForEach(Array(shelf.enumerated()), id: \.element.id) { index, song in
                         // 列のいちばん下の曲には線を引かない
-                        songRow(song, separated: index % 3 < 2 && index < songs.count - 1).frame(width: 317)
+                        songRow(song, separated: index % 3 < 2 && index < shelf.count - 1).frame(width: 317)
                     }
                 }
                 .padding(.leading, latest == nil ? sizes.pageMargin : 12)
@@ -212,8 +214,8 @@ struct ArtistPage: View {
         .contentShape(Rectangle())
     }
 
-    private func songRow(_ song: CatalogTrack, separated: Bool) -> some View {
-        TopSongRow(song: song)
+    private func songRow(_ song: CatalogTrack, rank: Int? = nil, separated: Bool) -> some View {
+        TopSongRow(song: song, rank: rank)
             .overlay(alignment: .bottom) {
                 if separated {
                     Rectangle().fill(.white.opacity(0.2)).frame(height: 0.5).padding(.leading, 60).offset(y: 4)
@@ -271,7 +273,9 @@ struct TopSongsView: View {
     let songs: [CatalogTrack]
 
     var body: some View {
-        List(songs) { TopSongRow(song: $0).trackListRow(numbered: false) }
+        List(Array(songs.enumerated()), id: \.element.id) { index, song in
+            TopSongRow(song: song, rank: index + 1).trackListRow(numbered: false)
+        }
             .listStyle(.plain)
             .inkBackground()
             .navigationTitle("トップソング")
@@ -283,12 +287,13 @@ struct TopSongsView: View {
 private struct TopSongRow: View {
     @Environment(SonosStore.self) private var store
     let song: CatalogTrack
+    let rank: Int?
 
     var body: some View {
         Button { store.play(song.content) } label: {
             TrackRow(title: song.title,
                      subtitle: [song.album, song.releaseDate?.releaseYearText].compactMap { $0 }.joined(separator: " · "),
-                     artworkURL: song.artworkURL, explicit: song.explicit, dense: true)
+                     artworkURL: song.artworkURL, rank: rank, explicit: song.explicit, dense: true)
         }
         .buttonStyle(.plain)
         .rowMenu {
