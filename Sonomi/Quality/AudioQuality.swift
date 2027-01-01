@@ -172,6 +172,15 @@ enum AudioQualityDetector {
         return AudioQuality(badge: nil, title: "AAC", formatDetail: "AAC 256kbps", source: .appleMusicCatalog, notes: notes)
     }
 
+    /// アルバムの対応音質のうち、ページに出すもの
+    static func badges(traits: [String]) -> [AudioQuality.Badge] {
+        var badges: [AudioQuality.Badge] = []
+        if traits.contains("atmos") || traits.contains("dolby-atmos") { badges.append(.dolbyAtmos) }
+        if traits.contains("hi-res-lossless") { badges.append(.hiResLossless) }
+        else if traits.contains("lossless") { badges.append(.lossless) }
+        return badges
+    }
+
     // MARK: Helpers
 
     private static func mimeType(_ protocolInfo: String?) -> String {

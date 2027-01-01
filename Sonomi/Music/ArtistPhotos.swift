@@ -2,10 +2,7 @@ import Foundation
 
 /// アーティストの写真の URL を調べる。
 ///
-/// Apple の公開検索 API はアーティストの写真を返さないので、Apple Music の Web のアーティストページ（ログイン不要）の
-/// 画像を使う。写真が登録されていないアーティストでは、Apple が代表のジャケットを入れている。
-///
-/// ページは 1 人分で約 840KB あるので、調べた URL を端末（Library/Caches/ArtistPhotos.json）に保存し、開き直しても読み直さない。
+/// Apple Music API で調べた URL を端末（Library/Caches/ArtistPhotos.json）に保存し、開き直しても調べ直さない。
 /// - 見つかった写真は 30 日、「画像がない」は 1 日で調べ直す。調べ直せなければ、期限の切れた写真を使う
 /// - 新しいものから 1000 人分まで残す
 actor ArtistPhotos {
@@ -66,9 +63,8 @@ actor ArtistPhotos {
 
     /// 外側の nil は「調べられなかった」、内側の nil は「画像がない」
     @Sendable private static func load(_ id: String) async -> URL?? {
-        let region = (Locale.current.region?.identifier ?? "JP").lowercased()
-        guard let page = URL(string: "https://music.apple.com/\(region)/artist/\(id)"),
-              let html = await HTTP.page(page) else { return nil }
-        return .some(AppleMusicPage.squareArtwork(in: html))
+        do { return .some(try await AppleMusicCatalog.shared.artistPhoto(id)) }
+        catch AppleMusicAPI.Failure.notFound { return .some(nil) }
+        catch { return nil }
     }
 }

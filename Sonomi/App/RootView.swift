@@ -103,6 +103,7 @@ struct RootView: View {
         .sensoryFeedback(.selection, trigger: navigator.section)
         // メニューはどの画面からでも出せて、結果が届くころには閉じていることもあるので、ここでまとめて返す
         .sensoryFeedback(.success, trigger: store.queueAdditions)
+        .task(id: music.isAuthorized) { await music.updateStorefront() }
         // 「Apple Musicと連携」の項目は、つなぐと消える
         .onChange(of: music.isAuthorized) { _, authorized in
             if authorized, navigator.section == .connect { navigator.section = .applePlaylists }

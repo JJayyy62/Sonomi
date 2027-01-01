@@ -2,7 +2,8 @@ import Foundation
 
 /// アプリとロック画面の表示（ウィジェット）で共有するフォルダ（App Group）に置く、ジャケット画像
 enum SharedArtwork {
-    static let groupID = "group.app.aria.sonos.9sf7tps2d8"
+    /// App Group の ID。Config/Identifiers.xcconfig の値が、アプリとウィジェットの Info.plist に入る
+    static let groupID = Bundle.main.object(forInfoDictionaryKey: "SonomiAppGroup") as? String ?? ""
 
     private static var folder: URL? {
         FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: groupID)?

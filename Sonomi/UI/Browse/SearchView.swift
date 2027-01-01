@@ -31,7 +31,15 @@ struct SearchView: View {
     @State private var searching = false
     /// 最後まで探し終えた検索（入力の途中で「見つかりません」を出さないため）
     @State private var finishedSearch: String?
-    private var searchKey: String { "\(scope.rawValue)|\(query)" }
+    private var searchKey: String { "\(scope.rawValue)|\(query)|\(unconnected == nil)" }
+    /// 探すのに連携やログインがいるのに、まだしていないサービス
+    private var unconnected: StreamingService? {
+        switch scope {
+        case .appleMusic: music.isAuthorized ? nil : .appleMusic
+        case .spotify: spotify.isConnected ? nil : .spotify
+        case .library: nil
+        }
+    }
 
     var body: some View {
         List {
@@ -41,8 +49,8 @@ struct SearchView: View {
                 .listRowSeparator(.hidden)
                 .listRowBackground(Color.clear)
 
-            if scope == .spotify, !spotify.isConnected {
-                ServiceConnectCard(service: .spotify)
+            if let service = unconnected {
+                ServiceConnectCard(service: service)
                     .listRowSeparator(.hidden)
                     .listRowBackground(Color.clear)
             } else if !term.isEmpty {
@@ -87,11 +95,8 @@ struct SearchView: View {
                 ProgressView()
             } else if showsStart {
                 startView
-            } else if finishedSearch == searchKey, searchError == nil, hits.list(filter).isEmpty, scope != .spotify || spotify.isConnected {
-                if filter == .playlists, hits.lacksPlaylists {
-                    ContentUnavailableView("プレイリストは検索できません", systemImage: "music.note.list",
-                                           description: Text("理由は 設定 > 音楽サービス > Apple Music で確認できます。"))
-                } else if filter == .top || hits.isEmpty {
+            } else if finishedSearch == searchKey, searchError == nil, hits.list(filter).isEmpty, unconnected == nil {
+                if filter == .top || hits.isEmpty {
                     ContentUnavailableView.search(text: term)
                 } else {
                     ContentUnavailableView("\(filter.title)は見つかりませんでした", systemImage: "magnifyingglass",
@@ -141,12 +146,8 @@ struct SearchView: View {
     private func search(_ term: String) async throws -> SearchHits? {
         switch scope {
         case .appleMusic:
-            // 開発者トークンが取れないなどで MusicKit が使えなければ、公開検索 API で探す
-            if !music.usesFallbackSearch, let found = try? await music.search(term) { return found }
-            guard !Task.isCancelled else { return nil }
-            var found = SearchHits(try await ITunesCatalog.search(term), term: term)
-            found.lacksPlaylists = true
-            return found
+            guard music.isAuthorized else { return nil }
+            return try await music.search(term)
         case .spotify:
             guard spotify.isConnected else { return nil }
             return SearchHits(try await spotify.search(term), term: term)
@@ -161,14 +162,14 @@ struct SearchView: View {
     private var showsHistory: Bool {
         term.isEmpty
             && !history.items.isEmpty
-            && (scope != .spotify || spotify.isConnected)
+            && unconnected == nil
     }
 
     /// 検索欄も履歴も空のとき
     private var showsStart: Bool {
         term.isEmpty
             && history.items.isEmpty
-            && (scope != .spotify || spotify.isConnected)
+            && unconnected == nil
     }
 
     private var startView: some View {
@@ -455,6 +456,13 @@ extension CatalogCollection {
                   detail: album.releaseDate.map { "\(Calendar.current.component(.year, from: $0))年" },
                   releaseDate: album.releaseDate.map { $0.formatted(.iso8601.year().month().day()) },
                   trackCount: album.trackCount)
+    }
+}
+
+extension CatalogCollection {
+    init(_ playlist: Playlist) {
+        self.init(service: .appleMusic, kind: .playlist, serviceID: playlist.id.rawValue, title: playlist.name,
+                  subtitle: playlist.curatorName ?? "Apple Music", artworkURL: playlist.artwork?.url(width: 500, height: 500))
     }
 }
 

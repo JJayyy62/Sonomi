@@ -230,16 +230,12 @@ private struct QueueRow: View {
     let isPlaying: Bool
     let isPast: Bool
 
-    /// 日本語表記（Sonos がローマ字で返す Apple Music の曲）。見えている行だけ調べる
-    @State private var names: TrackNames?
-    /// Apple のカタログで見つけた曲のアートワーク（再生画面と同じ画像を使うため）
-    @State private var catalogArtwork: URL?
-    /// Explicit（E マーク）の曲か（Apple のカタログで照合できた曲だけ分かる）
-    @State private var explicit = false
+    /// カタログで調べた日本語表記・アートワーク（再生画面と同じ画像）・Explicit。見えている行だけ調べる
+    @State private var details: SonosItemDetails?
 
     var body: some View {
         HStack(spacing: 12) {
-            ArtworkView(url: catalogArtwork ?? item.artworkURL(host: host), cornerRadius: 8, seed: item.title)
+            ArtworkView(url: details?.artworkURL ?? item.artworkURL(host: host), cornerRadius: 8, seed: item.title)
                 .frame(width: 46, height: 46)
                 .overlay {
                     if isCurrent {
@@ -250,10 +246,10 @@ private struct QueueRow: View {
                 }
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 5) {
-                    Text(names?.title ?? item.title).lineLimit(1)
-                    if explicit { ExplicitBadge(color: Theme.playerSecondary) }
+                    Text(details?.names?.title ?? item.title).lineLimit(1)
+                    if details?.explicit == true { ExplicitBadge(color: Theme.playerSecondary) }
                 }
-                Text(names?.artist ?? item.artist ?? "")
+                Text(details?.names?.artist ?? item.artist ?? "")
                     .font(.subheadline)
                     .foregroundStyle(Theme.playerSecondary)
                     .lineLimit(1)
@@ -274,21 +270,6 @@ private struct QueueRow: View {
         .foregroundStyle(.white)
         .opacity(isPast ? 0.65 : 1)
         .contentShape(Rectangle())
-        .task(id: item.resURI) { await lookUpCatalog() }
-    }
-
-    /// Apple のカタログで曲を照合して、日本語表記・アートワーク・Explicit かどうかを得る（再生画面と同じ照合）
-    private func lookUpCatalog() async {
-        let uri = item.resURI ?? ""
-        guard let service = StreamingService.detect(in: uri) else { return }
-        let query = item.songQuery
-        // 表記を置き換えるのは、Sonos がローマ字で返す Apple Music の曲だけ
-        let localizesNames = service.adapter.hasRomanizedNames && TrackNameLocalizer.needsLookup(query)
-        // 調べ直すのは、行が見えている間だけ
-        guard let match = await TrackNameLocalizer.shared.matchRetrying(query, while: { !Task.isCancelled }) else { return }
-        // 曲名の表記と一緒に、再生画面と同じ高解像度のアートワークも得る
-        if localizesNames, let localized = match.names(replacing: query) { names = localized }
-        catalogArtwork = match.artworkURL
-        explicit = match.explicit == true
+        .task(id: item.resURI) { details = await SonosItemDetails.find(for: item) }
     }
 }

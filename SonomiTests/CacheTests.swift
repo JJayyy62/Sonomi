@@ -84,33 +84,46 @@ struct TrackNameCacheTests {
     private let query = SongQuery(title: "Arukuaround", artist: "sakanaction", album: nil, duration: 0,
                                   catalogSongID: "1")
 
-    private func savedFile(age: TimeInterval) throws -> URL {
+    private func savedFile(age: TimeInterval, english: TrackNames? = TrackNames(title: "Arukuaround", artist: "sakanaction")) throws -> URL {
         let file = temporaryFolder().appendingPathComponent("names.json")
         try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
         let match = TrackNameLocalizer.CatalogMatch(title: "アルクアラウンド", artist: "サカナクション", explicit: false,
-                                                    songURL: URL(string: "https://example.com"), duration: 260)
+                                                    songURL: URL(string: "https://example.com"), duration: 260,
+                                                    english: english)
         let entry = TrackNameDiskCache.Entry(match: match, savedAt: Date() - age)
         try JSONEncoder().encode([TrackNameLocalizer.cacheKey(query): entry]).write(to: file)
         return file
     }
 
+    private func catalog(_ calls: Calls<URL>, _ response: String = "", status: Int = 200) -> AppleMusicCatalog {
+        AppleMusicCatalog(api: AppleMusicAPI(retryDelays: []) { calls.add($0.url!); return (Data(response.utf8), status) })
+    }
+
     @Test func anExpiredNameIsUsedWhenTheCatalogDoesNotAnswer() async throws {
         let calls = Calls<URL>()
-        let localizer = TrackNameLocalizer(file: try savedFile(age: 40 * day), fetch: { calls.add($0); return nil })
+        let localizer = TrackNameLocalizer(file: try savedFile(age: 40 * day), catalog: catalog(calls, status: 503))
         #expect(await localizer.match(query)?.title == "アルクアラウンド")
         // 古い結果をそのまま使い続けず、カタログには聞き直している
-        #expect(calls.all.count == 1)
+        #expect(!calls.all.isEmpty)
     }
 
     @Test func anExpiredNameIsReplacedWhenTheCatalogAnswers() async throws {
-        let response = Data(#"{"results":[{"kind":"song","trackId":1,"trackName":"新しい曲名","artistName":"B"}]}"#.utf8)
-        let localizer = TrackNameLocalizer(file: try savedFile(age: 40 * day), fetch: { _ in response })
+        let response = #"{"data":[{"id":"1","type":"songs","attributes":{"name":"新しい曲名","artistName":"B"}}]}"#
+        let localizer = TrackNameLocalizer(file: try savedFile(age: 40 * day), catalog: catalog(Calls(), response))
         #expect(await localizer.match(query)?.title == "新しい曲名")
+    }
+
+    /// 以前の版で保存した（英語表記の無い）結果は調べ直し、調べ直せない間はそのまま使う
+    @Test func aNameFromAnOlderVersionIsLookedUpAgain() async throws {
+        let calls = Calls<URL>()
+        let localizer = TrackNameLocalizer(file: try savedFile(age: day, english: nil), catalog: catalog(calls, status: 503))
+        #expect(await localizer.match(query)?.title == "アルクアラウンド")
+        #expect(!calls.all.isEmpty)
     }
 
     @Test func aFreshNameNeedsNoRequest() async throws {
         let calls = Calls<URL>()
-        let localizer = TrackNameLocalizer(file: try savedFile(age: 10 * day), fetch: { calls.add($0); return nil })
+        let localizer = TrackNameLocalizer(file: try savedFile(age: 10 * day), catalog: catalog(calls, status: 503))
         #expect(await localizer.match(query)?.title == "アルクアラウンド")
         #expect(calls.all.isEmpty)
     }

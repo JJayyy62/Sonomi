@@ -309,7 +309,7 @@ enum LyricsService {
     /// 歌詞を探す。別の版（リマスター・再録・ライブなど）や同じ名前の別の曲の歌詞を使わないよう、
     /// 再生中の録音のものと確かめられた歌詞だけを時刻付きで使う（選び方は `RecordingMatch`・`LiriQoClient.verified`）
     /// 1. 再生中の録音を特定する：カタログから、曲名の別の表記（日本語表記・英語表記）・アルバム・ミリ秒までの長さを得る
-    /// 2. Deezer と lrc.red で曲を探し、同じ録音と確かめられた ISRC だけを残す（`ISRCResolver`）
+    /// 2. Apple Music のカタログと lrc.red で曲を探し、同じ録音と確かめられた ISRC だけを残す（`ISRCResolver`）
     /// 3. LyricsDB と lrc.red の歌詞を ISRC で取り、同時に LRCLIB に直接問い合わせる（時刻を確かめるため）。
     ///    LyricsDB に時刻付きの歌詞があるか、lrc.red に単語単位の歌詞があれば、それで決まり（`needsLiriQo`）
     /// 4. 無ければ、ISRC を付けて LiriQo（Apple Music・Unison・PetitLyrics・KuGou・LRCLIB・YouTube Music）に
@@ -354,7 +354,7 @@ enum LyricsService {
         let primary = TrackNameVariant(title: title, artist: artist)
         // 別の表記を調べている間に、再生元の名前での曲探しを始めておく
         ISRCResolver.prewarm(primary)
-        // nil：回数制限などで別の表記を調べられなかった
+        // nil：通信エラーなどで別の表記を調べられなかった
         async let alternates = within(alternateNamesWait) {
             await TrackNameLocalizer.shared.alternateNames(query)
         }

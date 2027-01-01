@@ -55,7 +55,6 @@ struct ServiceSettingsView: View {
                     Button("Apple Musicへのアクセスを許可") { Task { await music.requestAuthorization() } }
                 }
                 LabeledContent("Apple Music API", value: apiStatus)
-                LabeledContent("検索", value: music.usesFallbackSearch ? "簡易検索（曲・アルバム・アーティスト）" : "Apple Music API")
                 if let problem = music.apiProblem ?? music.libraryProblem {
                     Text(problem).font(.footnote).foregroundStyle(.orange)
                 }
@@ -68,7 +67,7 @@ struct ServiceSettingsView: View {
             } header: {
                 Text("検索・ライブラリ・おすすめ")
             } footer: {
-                Text("ライブラリ（自分のプレイリスト・アルバム）、おすすめ、音質情報、プレイリストの検索には Apple Music API を使います。Apple Music API が使えないときも、曲・アルバム・アーティストは簡易検索（iTunes Search API）で探せます。")
+                Text("検索、アルバムやアーティストのページ、曲名の日本語表記、ライブラリ（自分のプレイリスト・アルバム）、おすすめ、音質情報に Apple Music API を使います。使えないときも、Sonosのお気に入りの再生と操作はできます。")
             }
         case .spotify:
             Section {

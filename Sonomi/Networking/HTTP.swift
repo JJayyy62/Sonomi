@@ -18,7 +18,7 @@ enum HTTP {
 
     /// 問い合わせの項目を、いつも同じ順に並べたもの。
     /// 辞書の順番は作るたびに変わる。そのまま並べると同じ問い合わせでも URL が変わり、サーバーが
-    /// 「しばらく使い回してよい」と言っている返事（iTunes Search API は 24 時間）を、`URLCache` から見つけられない
+    /// 「しばらく使い回してよい」と言っている返事を、`URLCache` から見つけられない
     static func queryItems(_ query: [String: String]) -> [URLQueryItem] {
         query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
     }

@@ -53,6 +53,8 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         // ライブラリに追加したアルバム（ID が l. で始まる）
         if let album = uri.serviceID(after: "libraryalbum:") { return (.album, album) }
         if let album = uri.serviceID(after: "album:"), album.allSatisfy(\.isNumber) { return (.album, album) }
+        // カタログのプレイリスト。ライブラリのもの（libraryplaylist:）は上で返している
+        if let playlist = uri.serviceID(after: "playlist:"), playlist.hasPrefix("pl.") { return (.playlist, playlist) }
         return nil
     }
 
@@ -79,59 +81,60 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
     }
 
     func preview(of link: URL) async -> LinkPreview? {
-        guard let html = await HTTP.page(link), let title = AppleMusicPage.title(in: html) else { return nil }
-        return LinkPreview(title: title, artworkURL: AppleMusicPage.squareArtwork(in: html))
+        guard let content = ServiceLink.parse(link.absoluteString), let found = await summary(of: content, link: link)
+        else { return nil }
+        return LinkPreview(title: found.title, artworkURL: found.artworkURL)
     }
 
-    /// iTunes Search API の lookup の trackExplicitness / collectionExplicitness で調べる
     func isExplicit(_ content: ServiceContent, link: URL) async -> Bool {
-        // 共有リンクの国（music.apple.com/jp/... の jp）のストアで引く
-        let storefront = link.pathComponents.dropFirst().first.flatMap { $0.count == 2 ? $0 : nil }
-        var components = URLComponents(string: "https://itunes.apple.com/lookup")!
-        components.queryItems = [URLQueryItem(name: "id", value: content.id),
-                                 URLQueryItem(name: "country", value: storefront ?? Locale.current.region?.identifier ?? "us")]
-        struct Response: Decodable {
-            struct Item: Decodable { let wrapperType: String?; let trackExplicitness: String?; let collectionExplicitness: String? }
-            let results: [Item]
-        }
-        guard let endpoint = components.url, let data = await HTTP.data(from: endpoint),
-              let item = (try? JSONDecoder().decode(Response.self, from: data))?.results.first else { return false }
-        let rating = item.wrapperType == "collection" ? item.collectionExplicitness : item.trackExplicitness
-        return rating == "explicit"
+        await summary(of: content, link: link)?.explicit == true
+    }
+
+    /// 共有リンクの国（music.apple.com/jp/... の jp）のストアで引く
+    private func summary(of content: ServiceContent, link: URL) async -> (title: String, artworkURL: URL?, explicit: Bool)? {
+        let country = link.pathComponents.dropFirst().first.flatMap { $0.count == 2 ? $0 : nil }
+        return try? await AppleMusicCatalog.shared.summary(of: content, storefront: country ?? AppleMusicCatalog.storefront)
     }
 
     // MARK: カタログ
 
     @MainActor var isConnected: Bool { AppleMusicService.shared.isAuthorized }
     @MainActor var connectionStatus: String { isConnected ? "連携済み" : "未連携" }
-    /// 公開検索 API（`ITunesCatalog`）で調べるので、連携していなくても使える
-    let catalogNeedsConnection = false
-
     /// 自分のライブラリにだけあるアルバムには、アーティストのページがない
     func hasArtistPage(albumID: String) -> Bool { AppleMusicSonos.isCatalogAlbumID(albumID) }
+
+    @MainActor func details(of collection: CatalogCollection) async -> CollectionDetails? {
+        let id = collection.serviceID
+        switch collection.kind {
+        case .album where id.hasPrefix("l."), .playlist where id.hasPrefix("p."):
+            return await AppleMusicService.shared.libraryDetails(of: collection).map { CollectionDetails(collection: $0) }
+        case .album: return try? await AppleMusicCatalog.shared.albumDetails(id)
+        case .playlist: return try? await AppleMusicCatalog.shared.playlistDetails(id)
+        default: return nil
+        }
+    }
 
     @MainActor func tracks(of collection: CatalogCollection) async throws -> [CatalogTrack] {
         let id = collection.serviceID
         switch collection.kind {
         case .album where id.hasPrefix("l."):
-            // ライブラリのアルバムは、端末のミュージックライブラリから読む
+            if let tracks = try? await AppleMusicService.shared.libraryTracks(of: collection), !tracks.isEmpty { return tracks }
             return try await AppleMusicService.shared.deviceLibraryAlbumTracks(id: id, name: collection.title)
         case .album:
-            return try await ITunesCatalog.albumTracks(id)
+            return try await AppleMusicCatalog.shared.albumTracks(id)
         case .playlist where id.hasPrefix("p."):
-            // Apple Music API（開発者トークンが必要）が使えなければ、端末のライブラリから読む
-            if AppleMusicService.shared.apiAvailable != false,
-               let tracks = try? await AppleMusicService.shared.libraryPlaylistTracks(id), !tracks.isEmpty {
-                return tracks
-            }
+            // Apple Music API が使えなければ、端末のライブラリから読む
+            if let tracks = try? await AppleMusicService.shared.libraryTracks(of: collection), !tracks.isEmpty { return tracks }
             return try await AppleMusicService.shared.deviceLibraryPlaylistTracks(id: id, name: collection.title)
+        case .playlist:
+            return try await AppleMusicCatalog.shared.playlistTracks(id)
         default:
             return []
         }
     }
 
     @MainActor func album(ofSong songID: String) async throws -> CatalogCollection {
-        try await ITunesCatalog.album(ofSong: songID)
+        try await AppleMusicCatalog.shared.album(ofSong: songID)
     }
 
     /// ID が分からない曲（自分のライブラリの曲）のアルバム。
@@ -140,54 +143,25 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         let match = await TrackNameLocalizer.shared.match(
             SongQuery(title: track.title, artist: track.artist, album: track.album, duration: track.duration ?? 0))
         guard let wanted = track.album, let match, let song = match.catalogSong else { throw URLError(.resourceUnavailable) }
-        if match.album.map({ RecordingMatch.isSameAlbum($0, wanted) }) != true {
-            // Sonos は英語表記（ローマ字）で返すので、米国のストアでのアルバム名とも比べる
-            let english = try await ITunesCatalog.albumName(ofSong: song.id, country: "us")
-            guard let english, RecordingMatch.isSameAlbum(english, wanted) else { throw URLError(.resourceUnavailable) }
-        }
+        // Sonos は英語表記（ローマ字）で返すので、英語表記のアルバム名とも比べる
+        guard [match.album, match.english?.album].compactMap({ $0 }).contains(where: { RecordingMatch.isSameAlbum($0, wanted) })
+        else { throw URLError(.resourceUnavailable) }
         return try await album(ofSong: song.id)
     }
 
     @MainActor func artist(ofSong songID: String) async throws -> CatalogArtist {
-        try await ITunesCatalog.artist(ofSongOrAlbum: songID)
+        try await AppleMusicCatalog.shared.artist(ofSong: songID)
     }
 
     @MainActor func artist(ofAlbum albumID: String) async throws -> CatalogArtist {
-        try await ITunesCatalog.artist(ofSongOrAlbum: albumID)
+        try await AppleMusicCatalog.shared.artist(ofAlbum: albumID)
     }
 
     @MainActor func albums(of artist: CatalogArtist) async throws -> [CatalogCollection] {
-        try await ITunesCatalog.artistAlbums(artist.serviceID)
+        try await AppleMusicCatalog.shared.artistAlbums(artist.serviceID)
     }
 
     @MainActor func topTracks(of artist: CatalogArtist) async -> [CatalogTrack] {
-        await ITunesCatalog.artistSongs(artist.serviceID)
-    }
-}
-
-/// Apple Music の Web ページ（ログイン不要）の meta タグに入っている名前と画像
-enum AppleMusicPage {
-    static func title(in html: String) -> String? { meta(in: html, attribute: "name", key: "apple:title") }
-
-    /// ページの代表画像（og:image）を、正方形に切り抜いたもの。og:image は横長に切り抜かれているので、
-    /// Apple の画像サーバーの指定を正方形（600×600 の中央切り抜き）に変える
-    static func squareArtwork(in html: String) -> URL? {
-        meta(in: html, attribute: "property", key: "og:image").flatMap { image -> URL? in
-            // 例: …/xxx.jpg/1200x630wp-60.jpg → …/xxx.jpg/600x600cc.jpg
-            let base = image.components(separatedBy: "?")[0]
-            guard let slash = base.range(of: "/", options: .backwards) else { return URL(string: image) }
-            return URL(string: base[..<slash.lowerBound] + "/600x600cc.jpg")
-        }
-    }
-
-    private static func meta(in html: String, attribute: String, key: String) -> String? {
-        guard let start = html.range(of: "<meta \(attribute)=\"\(key)\" content=\"") else { return nil }
-        let rest = html[start.upperBound...]
-        guard let end = rest.firstIndex(of: "\"") else { return nil }
-        let value = String(rest[..<end])
-            .replacingOccurrences(of: "&quot;", with: "\"").replacingOccurrences(of: "&#39;", with: "'")
-            .replacingOccurrences(of: "&lt;", with: "<").replacingOccurrences(of: "&gt;", with: ">")
-            .replacingOccurrences(of: "&amp;", with: "&")
-        return value.isEmpty ? nil : value
+        (try? await AppleMusicCatalog.shared.topSongs(artist.serviceID)) ?? []
     }
 }

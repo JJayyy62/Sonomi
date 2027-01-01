@@ -15,7 +15,7 @@ struct SongQueryTests {
     }
 
     @Test func nameKeysStayTheSame() {
-        let country = (Locale.current.region?.identifier ?? "JP").lowercased()
+        let country = AppleMusicCatalog.storefront
         #expect(TrackNameLocalizer.cacheKey(SongQuery(title: "Lemon", artist: "K", album: "B", duration: 1, catalogSongID: "12"))
                 == "\(country)|id:12")
         #expect(TrackNameLocalizer.cacheKey(SongQuery(title: "Lemon", artist: "K", album: "BOOTLEG", duration: 255.9))
@@ -34,6 +34,17 @@ struct SongQueryTests {
         #expect(DIDLItem(id: "1", title: "曲", creator: "人", album: "盤", resURI: uri, duration: "0:03:20").songQuery
                 == expected)
         #expect(DIDLItem(id: "1", title: "曲").songQuery == SongQuery(title: "曲"))
+    }
+
+    /// スピーカーから直接届く曲のうち、カタログで日本語表記を調べるのは、ローマ字で届く Apple Music の曲だけ
+    @Test(.enabled(if: TrackNameLocalizer.prefersJapanese)) func looksUpOnlyRomanizedNames() {
+        func lookup(_ name: String, service: String?) -> SongQuery? {
+            SonosLiveConnection.Track(name: name, artist: "人", objectID: "song:123", serviceID: service).localizationQuery
+        }
+        #expect(lookup("Arukuaround", service: "204")?.catalogSongID == "123")
+        #expect(lookup("アルクアラウンド", service: "204") == nil)
+        #expect(lookup("Arukuaround", service: "12") == nil)
+        #expect(lookup("Arukuaround", service: nil) == nil)
     }
 
     /// 表記が変わるときだけ、置き換える名前を返す

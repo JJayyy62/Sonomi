@@ -3,7 +3,8 @@ import Testing
 @testable import Sonomi
 
 /// 「次に再生」「最後に追加」が成功したときだけ、感触を返す合図（`queueAdditions`）が出ること
-@MainActor
+/// 同じ `SonosStore.shared` の数を見比べるので、1 つずつ順に動かす
+@Suite(.serialized) @MainActor
 struct QueueAdditionTests {
     private let store = SonosStore.shared
     private let candidates = [(uri: "a", metadata: ""), (uri: "b", metadata: "")]

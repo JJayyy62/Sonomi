@@ -1,6 +1,6 @@
 import Foundation
 
-/// 曲の長さ（秒）。秒未満を切り捨てた値しか分からないとき（Sonos の再生時間、Deezer）は、幅を持たせて比べる
+/// 曲の長さ（秒）。秒未満を切り捨てた値しか分からないとき（Sonos の再生時間）は、幅を持たせて比べる
 struct TrackLength: Sendable, Equatable {
     let low: Double
     let high: Double
@@ -33,6 +33,8 @@ struct PlayingRecording: Sendable {
     var length: TrackLength?
     /// Apple Music のカタログの曲 ID。同じ録音のものと分かっているときだけ入れる
     var catalogID: String?
+    /// Apple Music のカタログにある、この録音の ISRC。`catalogID` と同じく、同じ録音と分かっているときだけ入れる
+    var isrc: String?
 
     /// 決定的な版の印。言語によって片方にしか付いていないことがあるので、すべての表記の分を合わせる
     /// （「リライト (2016 Version)」の英語表記は「Rewrite (2016 Rerecorded)」）
@@ -57,6 +59,7 @@ struct PlayingRecording: Sendable {
             names.append(TrackNameVariant(title: match.title, artist: match.artist))
             if let name = match.album { albums.append(name) }
             if let seconds = match.duration { length = .exact(seconds) }
+            isrc = match.isrc
             catalogID = catalogID ?? match.songURL.flatMap(AppleMusicAdapter().songID(inCatalogPage:))
         }
         for other in others {
@@ -140,7 +143,7 @@ enum RecordingMatch {
     /// どの版のものか分からない歌詞が、別の版のものでありうるかを確かめるのに使う（`LiriQoClient.verified`）。
     ///
     /// - `catalog`：カタログをその曲名で探した結果。再生中の録音が入っていなければ、ほかの版も見落としているかもしれないので nil
-    /// - `also`：Deezer と lrc.red で見つかった録音
+    /// - `also`：カタログと lrc.red で見つかった録音
     static func otherLengths(catalog: [RecordingDescription], also: [RecordingDescription],
                              _ playing: PlayingRecording) -> [TrackLength]? {
         guard catalog.contains(where: { evidence($0, playing) != nil }) else { return nil }
@@ -269,7 +272,7 @@ enum RecordingMatch {
     /// 同じアルバムか。「(Deluxe Edition)」のような売り方の違いは無視し、
     /// 「(Taylor's Version)」「(2021 Mix)」のような録音の違いは区別する。
     /// 同じ名前のシングルと EP も、音源が違うことがあるので区別する（「芽吹くとき」はシングルが 219.200 秒、EP が 219.294 秒）。
-    /// ただし、どちらなのかを書かない取得元（Deezer など）があるので、両方に書いてあるときだけ比べる
+    /// ただし、どちらなのかを書かない取得元があるので、両方に書いてあるときだけ比べる
     static func isSameAlbum(_ a: String, _ b: String) -> Bool {
         if let x = releaseKind(of: a), let y = releaseKind(of: b), x != y { return false }
         // かっこの有無だけの違い（「Made in Abyss (Original Soundtrack 4)」と「MADE IN ABYSS ORIGINAL SOUNDTRACK 4」）

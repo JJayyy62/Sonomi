@@ -1,0 +1,13 @@
+// 署名するチームとアプリの ID。Bundle ID を変えるときは、2 つの .entitlements の App Group も
+// 「group.（Bundle ID）」に書き換える（自動署名は、.entitlements の中の変数を読めない）
+// （Xcode の Signing & Capabilities で変えると、ターゲットごとの設定が書き込まれて、このファイルより優先される）
+//
+// 有料の Apple Developer Program のチームに切り替える手順は README の「Apple Music API を使い始める」。
+// 新しい ID は、登録が済むまで書かないこと（無料のチームに登録されると、有料のチームで使えなくなることがある）
+
+SONOMI_TEAM_ID = 9SF7TPS2D8
+SONOMI_BUNDLE_ID = com.jjayyy62.sonomi
+
+// ここから下は、上の 2 つから決まる
+DEVELOPMENT_TEAM = $(SONOMI_TEAM_ID)
+SONOMI_APP_GROUP = group.$(SONOMI_BUNDLE_ID)

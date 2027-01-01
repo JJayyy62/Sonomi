@@ -34,6 +34,8 @@ actor SonosLocalAPI {
         var nextName: String?
         var nextArtist: String?
         var nextImageURL: URL?
+        /// 日本語表記をカタログで調べるときの手がかり（`SonosLiveConnection.Track`）
+        var localizationQuery: SongQuery?
 
         /// Spotify が次の曲を決める再生か（Sonos のキューは使われない）
         var isSpotifyConnect: Bool { containerType?.contains("spotify") == true }
@@ -65,6 +67,7 @@ actor SonosLocalAPI {
         result.album = (track["album"] as? [String: Any])?["name"] as? String
         result.durationMillis = track["durationMillis"] as? Int
         result.imageURL = (track["imageUrl"] as? String).flatMap(URL.init(string:))
+        result.localizationQuery = SonosLiveConnection.parseTrack(item)?.localizationQuery
         if let container = json["container"] as? [String: Any] {
             result.containerType = container["type"] as? String
             result.containerName = container["name"] as? String

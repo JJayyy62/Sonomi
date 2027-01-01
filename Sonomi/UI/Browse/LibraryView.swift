@@ -174,12 +174,7 @@ struct BrowseView: View {
                             let trackIndex = tracks.firstIndex(of: item) ?? 0
                             store.play(item, in: container?.resURI != nil ? container : nil, index: trackIndex)
                         } label: {
-                            TrackRow(
-                                title: item.title,
-                                subtitle: showsAlbumHeader ? nil : [item.artist, item.serviceDescription].compactMap { $0 }.joined(separator: " · "),
-                                artworkURL: showsAlbumHeader ? nil : item.artworkURL(host: store.artworkHost),
-                                leadingNumber: showsAlbumHeader ? (item.trackNumber ?? index + 1) : nil,
-                                trailing: item.durationSeconds.map(TimeFormat.display))
+                            SonosItemRow(item: item, number: showsAlbumHeader ? (item.trackNumber ?? index + 1) : nil)
                         }
                         .buttonStyle(.plain)
                         .rowMenu(showsButton: sizes.isWide || showsAlbumHeader) { menu(for: item) }
@@ -232,6 +227,26 @@ struct BrowseView: View {
             failed = items.isEmpty
         }
         loading = false
+    }
+}
+
+/// Sonos の一覧の曲。見えている行だけカタログで調べ、日本語表記と E マークを出す
+private struct SonosItemRow: View {
+    @Environment(SonosStore.self) private var store
+    let item: DIDLItem
+    /// アルバムの中の曲順。nil ならジャケットを出す
+    let number: Int?
+    @State private var details: SonosItemDetails?
+
+    var body: some View {
+        TrackRow(title: details?.names?.title ?? item.title,
+                 subtitle: number != nil ? nil
+                    : [details?.names?.artist ?? item.artist, item.serviceDescription].compactMap { $0 }.joined(separator: " · "),
+                 artworkURL: number != nil ? nil : item.artworkURL(host: store.artworkHost) ?? details?.artworkURL,
+                 leadingNumber: number,
+                 trailing: item.durationSeconds.map(TimeFormat.display),
+                 explicit: details?.explicit == true)
+            .task(id: item.resURI) { details = await SonosItemDetails.find(for: item) }
     }
 }
 

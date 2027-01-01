@@ -1,4 +1,3 @@
-import MusicKit
 import SwiftUI
 
 /// タブの中に積むページ。
@@ -15,9 +14,6 @@ enum AppRoute: Hashable {
     case albumArtist(service: StreamingService, albumID: String)
     case collection(CatalogCollection)
     case catalogArtist(CatalogArtist)
-    case appleAlbum(Album)
-    case applePlaylist(Playlist)
-    case appleArtist(Artist)
     /// Sonos のフォルダ（お気に入り・Sonos プレイリスト・ミュージックライブラリ）
     case browse(title: String, id: String, container: DIDLItem? = nil)
     /// Apple Music の自分のライブラリ
@@ -33,10 +29,10 @@ enum AppRoute: Hashable {
 }
 
 extension AppRoute {
-    /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、ログインしないと調べられないサービス（Spotify）でログインしていない曲は nil
+    /// 一覧の曲が入っているアルバム。調べる手がかりがない曲と、つないでいないサービスの曲は nil
     static func album(ofTrack track: CatalogTrack, isConnected: Bool) -> AppRoute? {
+        guard !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
         if !track.serviceID.isEmpty {
-            guard !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
             return .album(of: CatalogSong(service: track.service, id: track.serviceID))
         }
         guard track.service == .appleMusic, !track.title.isEmpty, track.album?.isEmpty == false else { return nil }
@@ -65,19 +61,13 @@ struct AppRouteView: View {
             CatalogCollectionView(collection: collection)
         case .catalogArtist(let artist):
             CatalogArtistView(artist: artist)
-        case .appleAlbum(let album):
-            AppleMusicAlbumView(album: album)
-        case .applePlaylist(let playlist):
-            AppleMusicPlaylistView(playlist: playlist)
-        case .appleArtist(let artist):
-            AppleMusicArtistView(artist: artist)
         case let .browse(title, id, container):
             BrowseView(title: title, objectID: id, container: container)
         case .libraryPlaylists:
-            CatalogListView(title: "プレイリスト", load: { await music.libraryPlaylists() },
+            CatalogListView(title: "プレイリスト", load: { await music.libraryPlaylists(all: true) },
                             problem: { music.apiProblem ?? music.libraryProblem })
         case .libraryAlbums:
-            CatalogListView(title: "アルバム", load: { await music.libraryAlbums() },
+            CatalogListView(title: "アルバム", load: { await music.libraryAlbums(all: true) },
                             problem: { music.apiProblem ?? music.libraryProblem })
         case .connectServices:
             ConnectServicesView()

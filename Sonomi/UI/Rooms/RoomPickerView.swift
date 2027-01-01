@@ -167,8 +167,25 @@ private struct OtherGroupRow: View {
 /// グループの再生状態と再生中の曲（「⏸ 曲名 — アーティスト」）
 private struct GroupPlaybackLine: View {
     let playback: SonosStore.GroupPlayback?
+    /// カタログで見つけた日本語表記と、それがどの曲のものか
+    @State private var localized: (query: SongQuery, names: TrackNames)?
 
     var body: some View {
+        line.task(id: playback?.localizationQuery) {
+            guard let query = playback?.localizationQuery,
+                  let names = await TrackNameLocalizer.shared.matchRetrying(query, while: { !Task.isCancelled })?.names(replacing: query)
+            else { return }
+            localized = (query, names)
+        }
+    }
+
+    /// 曲が替わったら、前の曲の表記は使わない
+    private var names: TrackNames? {
+        localized.flatMap { $0.query == playback?.localizationQuery ? $0.names : nil }
+    }
+
+    @ViewBuilder
+    private var line: some View {
         if let playback, let text = description(playback) {
             HStack(spacing: 4) {
                 if let symbol = symbol(playback.state) {
@@ -191,7 +208,7 @@ private struct GroupPlaybackLine: View {
 
     private func description(_ playback: SonosStore.GroupPlayback) -> String? {
         if let title = playback.title, !title.isEmpty {
-            return [title, playback.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
+            return [names?.title ?? title, names?.artist ?? playback.artist].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " — ")
         }
         return stateText(playback.state)
     }

@@ -31,4 +31,15 @@ extension SonosLiveConnection.Track {
         SongQuery(title: name, artist: artist ?? "", album: album, duration: Double(durationMillis ?? 0) / 1000,
                   catalogSongID: appleMusicSongID)
     }
+
+    /// どの音楽サービスの曲か。ラジオや自分の音楽ファイルなどは nil
+    var service: StreamingService? {
+        StreamingService.allCases.first { String($0.sonosServiceID) == serviceID }
+    }
+
+    /// 日本語表記をカタログで調べるときの手がかり。届いた表記のままでよい曲は nil
+    var localizationQuery: SongQuery? {
+        let query = songQuery
+        return service?.adapter.hasRomanizedNames == true && TrackNameLocalizer.needsLookup(query) ? query : nil
+    }
 }

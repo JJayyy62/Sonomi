@@ -75,8 +75,8 @@ LyricsDB・lrc.red と、時刻を確かめるための [LRCLIB](https://lrclib.
 
 1. `Sonomi.xcodeproj` を Xcode で開く
    - 開けない場合は [XcodeGen](https://github.com/yonaskolb/XcodeGen) で `xcodegen generate` を実行してプロジェクトを作り直してください（`project.yml` 同梱）
-2. ターゲット **Sonomi** の *Signing & Capabilities* で自分の Team を選び、Bundle Identifier を自分のものに変更（`project.yml` と `Sonomi.xcodeproj` には作者の Team と Bundle Identifier〈`app.aria.sonos.9sf7tps2d8`〉が入っています）。ウィジェット拡張 **SonomiWidgets**（ロック画面の表示）も同じ Team にし、Bundle Identifier はアプリの後ろに `.widgets` を付けたものにしてください
-3. **Apple Musicを使う場合**: [Apple Developer の Identifiers](https://developer.apple.com/account/resources/identifiers/list) で上記の Bundle ID を選び、*App Services* タブの **MusicKit** にチェックを入れて保存
+2. `Config/Identifiers.xcconfig` の `SONOMI_TEAM_ID` を自分のチーム ID に、`SONOMI_BUNDLE_ID` を自分の Bundle Identifier に書き換える（作者の値が入っています）。`Config/Sonomi.entitlements` と `Config/SonomiWidgets.entitlements` の App Group も `group.（Bundle Identifier）` に書き換えます（自動署名は変数を読めないため）。ウィジェット拡張とテストの ID は自動で決まります。Xcode の *Signing & Capabilities* で Team を選び直すと、このファイルより優先されるので使わないでください
+3. **Apple Musicを使う場合**: 下の「[Apple Music API を使い始める](#apple-music-api-を使い始める)」の手順で MusicKit を有効にする
    （これがないと検索・おすすめ・カタログの音質情報が取得できません。Sonosのお気に入り・プレイリスト・キュー操作は MusicKit なしで使えます）
 4. 実機を選んで Run
 5. 初回起動時に「ローカルネットワーク」へのアクセスを**許可**してください（スピーカーの検出に必要です）
@@ -89,7 +89,7 @@ LyricsDB・lrc.red と、時刻を確かめるための [LRCLIB](https://lrclib.
 
 | サービス | 検索・ホームの棚 | 再生 |
 | --- | --- | --- |
-| Apple Music | MusicKit（上記の MusicKit の有効化が必要）。使えない場合も曲・アルバム・アーティストは簡易検索で探せます | 検索結果・ライブラリ・お気に入り・リンク |
+| Apple Music | Apple Music API（上記の MusicKit の有効化と、アプリでの Apple Music へのアクセスの許可が必要） | 検索結果・ライブラリ・お気に入り・リンク |
 | Spotify | Spotify Web API（下記の Client ID の設定が必要） | 検索結果・お気に入り・リンク |
 
 ### Spotify の設定
@@ -110,13 +110,36 @@ Sonos は、つないでいるアカウントごとに番号（`sn=`）とアカ
 
 | 機能 | 必要なもの |
 | --- | --- |
-| 曲・アルバム・アーティストの検索 | なし（MusicKit が使えないときは Apple の公開検索API〈iTunes Search API〉で検索します） |
-| プレイリストの検索、おすすめ、最近再生した項目、音質情報 | Apple Music API（開発者トークン） |
+| 検索、アルバム・アーティストのページ、曲名の日本語表記（再生中・キュー・お気に入り・Sonos プレイリスト）、高解像度のジャケット、共有リンクの曲名と画像、音質情報、歌詞を探すための録音番号（ISRC） | Apple Music API（開発者トークン） |
+| おすすめ、最近再生した項目 | Apple Music API（開発者トークン）＋ iPhone で Apple Music にサインイン |
 | 自分のライブラリのプレイリスト・アルバム（ホームとライブラリ画面に表示） | Apple Music API（開発者トークン）＋ iPhone で Apple Music にサインインし「ライブラリを同期」がオン |
 
-Apple Music API の開発者トークンは、**自分のチーム（Apple Developer Program）で署名し、その Bundle ID で MusicKit を有効にしたアプリ**にだけ自動で発行されます（上記「ビルド方法」の 2〜3）。チームを選ばずにビルドした場合や、MusicKit を有効にしていない場合は「開発者トークンを取得できません」と表示されます。シミュレータでは Apple Music にサインインできないため、ライブラリは実機でのみ読み込めます。状態は 設定 > 音楽サービス > Apple Music で確認できます。
+Apple Music API の開発者トークンは、**自分のチーム（Apple Developer Program）で署名し、その Bundle ID で MusicKit を有効にしたアプリ**にだけ自動で発行されます（手順は下の「Apple Music API を使い始める」）。チームを選ばずにビルドした場合や、MusicKit を有効にしていない場合は「開発者トークンを取得できません」と表示されます。シミュレータでは Apple Music にサインインできないため、ライブラリは実機でのみ読み込めます。状態は 設定 > 音楽サービス > Apple Music で確認できます。
 
-**Apple Developer Program に加入しない場合**も、曲・アルバム・アーティストの簡易検索と再生、Sonos のお気に入りからの再生は使えます。自分のプレイリストは、純正の Sonos アプリで「お気に入り」に追加すると、ホームの「お気に入り」とライブラリの「Sonosお気に入り」から再生できます（ライブラリのプレイリストも再生できます）。無料の Apple ID でも Xcode から自分の iPhone にインストールできますが、7日ごとに入れ直しが必要です。
+### Apple Music API を使い始める
+
+有料の Apple Developer Program に登録したあとの手順です。秘密鍵（.p8）の作成は要りません。MusicKit を有効にすると、開発者トークンは[自動で発行されます](https://developer.apple.com/documentation/musickit/using-automatic-token-generation-for-apple-music-api)。
+
+> **登録が済むまで、新しい ID を `Config/Identifiers.xcconfig` に書いてビルドしないでください。** 無料のチーム（Personal Team）に登録された ID は自分では消せず、有料のチームで使えなくなることがあります。Apple の技術担当者も、[有料に移るときは Bundle ID と App Group の両方を新しくする](https://developer.apple.com/forums/thread/855896)よう勧めています。
+
+1. [Apple Developer Program に登録](https://developer.apple.com/programs/enroll/)し、有効になるのを待つ
+2. [Apple Developer のアカウントページ](https://developer.apple.com/account)のメンバーシップの詳細で、**チーム ID** を確認する（無料のチームのときと同じこともあります）
+3. Xcode の *Settings* の Apple Account の画面に、登録したアカウントがあることを確認する（有料になっても、しばらく「Personal Team」と表示されることがあります）
+4. [Identifiers](https://developer.apple.com/account/resources/identifiers/list) で App ID を新しく作る。Bundle ID は *Explicit* で新しいもの（例: `com.example.sonomi`）にし、*App Services* タブの **MusicKit** にチェックを入れて登録する
+5. `Config/Identifiers.xcconfig` の 2 行を書き換える
+   ```
+   SONOMI_TEAM_ID = （手順 2 のチーム ID）
+   SONOMI_BUNDLE_ID = （手順 4 の Bundle ID）
+   ```
+   続けて、`Config/Sonomi.entitlements` と `Config/SonomiWidgets.entitlements` の App Group を `group.（手順 4 の Bundle ID）` に書き換える
+6. 実機を選んで Run。ウィジェットの App ID と App Group は、Xcode の自動署名が作ります
+7. アプリで Apple Music へのアクセスを許可し、ホームに「最近再生した項目」やおすすめが出ることを確認する。問題があれば 設定 > 音楽サービス > Apple Music に理由が出ます
+
+Bundle ID が変わると iPhone では別のアプリになります。設定（Spotify の Client ID とログイン、スピーカー、翻訳の共有フォルダなど）はやり直し、確認できたら古いほうのアプリを消してください。
+
+### Apple Developer Program に加入しない場合
+
+加入しなくても、Sonos のお気に入り・プレイリスト・キューからの再生と操作、歌詞は使えます。Apple Music の検索、アルバムやアーティストのページ、曲名の日本語表記は使えません。自分のプレイリストは、純正の Sonos アプリで「お気に入り」に追加すると、ホームの「お気に入り」とライブラリの「Sonosお気に入り」から再生できます（ライブラリのプレイリストも再生できます）。無料の Apple ID でも Xcode から自分の iPhone にインストールできますが、7日ごとに入れ直しが必要です。
 
 ## Apple Music の再生について
 
@@ -124,7 +147,7 @@ Apple Music の曲・アルバム・プレイリストは、**Sonos に登録さ
 
 再生時に「アクセスを拒否」と表示される場合は、Sonos 上のアカウント番号が自動検出できていない可能性があります。設定 > 音楽サービス > Apple Music の「手動指定」で 1〜5 を順に試してください。Sonosのお気に入りに Apple Music の曲を1つ登録しておくと、自動検出されやすくなります。
 
-カタログ上のアルバム・プレイリストに加えて、自分のライブラリのプレイリスト（ID が `p.` で始まるもの）も再生できます。ライブラリにだけあるアルバム（ID が `l.` で始まるもの）は再生できません。
+カタログ上のアルバム・プレイリストに加えて、自分のライブラリのプレイリスト（ID が `p.` で始まるもの）とアルバム（ID が `l.` で始まるもの）も再生できます。
 
 ## 仕組み
 

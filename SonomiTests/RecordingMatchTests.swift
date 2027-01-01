@@ -83,7 +83,7 @@ struct RecordingMatchTests {
         #expect(!RecordingMatch.isSameAlbum("芽吹くとき - Single", "芽吹くとき - EP"))
         #expect(!RecordingMatch.isSameAlbum("Blooming With you - EP", "Blooming With you - Single"))
         #expect(RecordingMatch.isSameAlbum("芽吹くとき - EP", "芽吹くとき - EP"))
-        // Deezer などはシングルか EP かを書かないので、どちらとも決められない
+        // 取得元によってはシングルか EP かを書かないので、どちらとも決められない
         #expect(RecordingMatch.isSameAlbum("芽吹くとき - EP", "芽吹くとき"))
         #expect(RecordingMatch.isSameAlbum("1989", "1989 (Deluxe)"))
     }

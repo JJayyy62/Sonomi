@@ -27,6 +27,12 @@ struct CatalogCollection: Identifiable, Hashable, Codable, Sendable {
     }
 }
 
+/// アルバム・プレイリストのページの上に出す、サービスに聞いた正しい名前・画像・音質
+struct CollectionDetails: Sendable {
+    var collection: CatalogCollection
+    var badges: [AudioQuality.Badge] = []
+}
+
 extension [CatalogCollection] {
     /// いちばん新しいアルバム。発売日が分からないものは数えない
     var latestRelease: CatalogCollection? {
@@ -98,7 +104,8 @@ struct CatalogArtist: Identifiable, Hashable, Codable, Sendable {
 }
 
 struct CatalogShelf: Identifiable, Sendable {
-    var id: String { "\(service.rawValue)-\(title)" }
+    /// おすすめには、同じ名前の棚が並ぶことがある
+    var id: String { "\(service.rawValue)-\(title)-\(items.first?.id ?? "")" }
     var service: StreamingService
     var title: String
     var items: [CatalogCollection]

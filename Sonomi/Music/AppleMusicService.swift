@@ -2,58 +2,11 @@ import Foundation
 import MusicKit
 import Observation
 
-enum AppleMusicItem: Identifiable, Hashable {
-    case album(Album)
-    case playlist(Playlist)
-
-    var id: String {
-        switch self {
-        case .album(let album): return "album-\(album.id.rawValue)"
-        case .playlist(let playlist): return "playlist-\(playlist.id.rawValue)"
-        }
-    }
-
-    var title: String {
-        switch self {
-        case .album(let album): return album.title
-        case .playlist(let playlist): return playlist.name
-        }
-    }
-
-    var subtitle: String {
-        switch self {
-        case .album(let album): return album.artistName
-        case .playlist(let playlist): return playlist.curatorName ?? "Apple Music"
-        }
-    }
-
-    func artworkURL(_ size: Int) -> URL? {
-        switch self {
-        case .album(let album): return album.artwork?.url(width: size, height: size)
-        case .playlist(let playlist): return playlist.artwork?.url(width: size, height: size)
-        }
-    }
-
-    /// Sonos から再生できるカタログアイテムか
-    var isPlayableOnSonos: Bool {
-        switch self {
-        case .album(let album): return AppleMusicSonos.isCatalogAlbumID(album.id.rawValue)
-        case .playlist(let playlist): return AppleMusicSonos.isCatalogPlaylistID(playlist.id.rawValue)
-        }
-    }
-}
-
-struct AppleMusicShelf: Identifiable {
-    let id = UUID()
-    let title: String
-    let items: [AppleMusicItem]
-}
-
 @Observable @MainActor
 final class AppleMusicService {
     static let shared = AppleMusicService()
 
-    private(set) var status: MusicAuthorization.Status = MusicAuthorization.currentStatus
+    private(set) var status: MusicAuthorization.Status
     var isAuthorized: Bool { status == .authorized }
 
     /// Apple Music API（開発者トークンが必要）が使えるか。nil はまだ試していない
@@ -63,24 +16,41 @@ final class AppleMusicService {
     /// ライブラリ（自分のプレイリスト・アルバム）を読めなかった理由
     private(set) var libraryProblem: String?
 
-    /// MusicKit のカタログ検索が使えないときは公開検索APIに切り替える
-    var usesFallbackSearch: Bool { !isAuthorized || apiAvailable == false }
-
     @ObservationIgnored private var traitsCache: [String: [String]] = [:]
-    @ObservationIgnored private var storefront: String?
+    /// テストで差し替える
+    @ObservationIgnored private let api: AppleMusicAPI
+
+    init(status: MusicAuthorization.Status = MusicAuthorization.currentStatus, api: AppleMusicAPI = .shared) {
+        self.status = status
+        self.api = api
+    }
 
     func requestAuthorization() async {
         status = await MusicAuthorization.request()
     }
 
-    /// 開発者トークンの取得に失敗したことを記録する
+    /// カタログを引く国を、Apple Music のアカウントの国に合わせる
+    func updateStorefront() async {
+        guard isAuthorized, let code = try? await MusicDataRequest.currentCountryCode, code.count == 2 else { return }
+        UserDefaults.standard.set(code.lowercased(), forKey: AppleMusicCatalog.storefrontKey)
+    }
+
+    /// Apple Music API が使えたことを記録する。前に使えなかったときの説明も消す
+    private func noteAPISuccess() {
+        apiAvailable = true
+        apiProblem = nil
+    }
+
+    /// 開発者トークンやユーザートークンの取得に失敗したことを記録する
     private func noteAPIFailure(_ error: Error) {
+        if case AppleMusicAPI.Failure.notAuthorized = error { status = MusicAuthorization.currentStatus }
         let text = String(describing: error)
         if text.contains("developerToken") || text.contains("DeveloperToken") {
             apiAvailable = false
-            apiProblem = "おすすめ・ライブラリの同期・音質情報には Apple Music API が必要です。Apple Music API は、有料の Apple Developer Program のアカウントで署名し、MusicKit を有効にしたアプリでのみ使えます。"
-        } else if text.contains("userToken") || text.contains("UserToken") || text.contains("privacyAcknowledgement") {
-            apiAvailable = true
+            apiProblem = "検索・おすすめ・ライブラリ・音質情報に必要な Apple Music API を使えませんでした。有料の Apple Developer Program のアカウントで署名し、MusicKit を有効にしたアプリでのみ使えます。設定が済んでいるときは、インターネットの接続を確かめて、もう一度お試しください。"
+        } else if text.contains("userToken") || text.contains("UserToken") || text.contains("privacyAcknowledgement")
+                    || text.contains("userNotSignedIn") {
+            noteAPISuccess()
             libraryProblem = "Apple Musicのアカウントにアクセスできません。このiPhoneでApple Musicにサインインし、ミュージックアプリで「ライブラリを同期」をオンにしてください（シミュレータではサインインできません）。"
         }
     }
@@ -92,11 +62,11 @@ final class AppleMusicService {
         request.includeTopResults = true
         let response: MusicCatalogSearchResponse
         do {
-            response = try await request.response()
-            apiAvailable = true
-        } catch {
+            response = try await Self.retrying { try await request.response() }
+            noteAPISuccess()
+        } catch let error as MusicTokenRequestError {
             noteAPIFailure(error)
-            throw error
+            throw AppleMusicAPI.Failure.token(error)
         }
         return SearchHits(songs: response.songs.map { SearchHit($0) },
                           artists: response.artists.map { SearchHit($0) },
@@ -114,84 +84,86 @@ final class AppleMusicService {
                           term: term)
     }
 
-    enum CatalogType: String { case songs, albums }
+    /// MusicKit の型付きの問い合わせも、サーバーがときどき答えないことがあるので（`AppleMusicAPI`）、少し待って試し直す
+    private static func retrying<Value>(_ ask: () async throws -> Value) async throws -> Value {
+        for delay in [0.3, 0.8, 1.5] {
+            do { return try await ask() } catch {
+                // トークンが取れない・つながらないときは、試し直してもすぐには変わらない
+                if error is MusicTokenRequestError || LoadFailure(error) == .offline || Task.isCancelled { throw error }
+            }
+            try await Task.sleep(for: .seconds(delay))
+        }
+        return try await ask()
+    }
 
-    /// Apple Music API の audioTraits / audioVariants（"lossless", "atmos" など）
-    func audioTraits(type: CatalogType, id: String) async -> [String] {
-        let key = "\(type.rawValue)/\(id)"
-        if let cached = traitsCache[key] { return cached }
+    /// 曲の対応音質（"lossless", "atmos" など）
+    func audioTraits(ofSong id: String) async -> [String] {
+        if let cached = traitsCache[id] { return cached }
         guard isAuthorized else { return [] }
         do {
-            let storefront = try await currentStorefront()
-            guard let url = URL(string: "https://api.music.apple.com/v1/catalog/\(storefront)/\(type.rawValue)/\(id)?extend=audioVariants") else { return [] }
-            let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
-            apiAvailable = true
-            let json = try JSONSerialization.jsonObject(with: response.data) as? [String: Any]
+            let data = try await api.data("catalog/\(AppleMusicCatalog.storefront)/songs/\(id)", ["extend": "audioVariants"])
+            noteAPISuccess()
+            let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
             let attributes = ((json?["data"] as? [[String: Any]])?.first)?["attributes"] as? [String: Any]
-            var traits = Set<String>()
-            (attributes?["audioTraits"] as? [String])?.forEach { traits.insert($0) }
-            (attributes?["audioVariants"] as? [String])?.forEach { traits.insert($0) }
-            let result = Array(traits)
-            traitsCache[key] = result
-            return result
+            let traits = Set(["audioTraits", "audioVariants"].flatMap { attributes?[$0] as? [String] ?? [] })
+            traitsCache[id] = Array(traits)
+            return Array(traits)
         } catch {
             noteAPIFailure(error)
             return []
         }
     }
 
-    private func currentStorefront() async throws -> String {
-        if let storefront { return storefront }
-        let code = try await MusicDataRequest.currentCountryCode
-        storefront = code
-        return code
-    }
-
     /// ホーム画面の棚（最近再生した項目＋おすすめ）
-    func homeShelves() async -> [AppleMusicShelf] {
+    func homeShelves() async -> [CatalogShelf] {
         guard isAuthorized, apiAvailable != false else { return [] }
-        var shelves: [AppleMusicShelf] = []
+        var shelves: [CatalogShelf] = []
 
         let recent: MusicRecentlyPlayedContainerResponse?
         do {
-            recent = try await MusicRecentlyPlayedContainerRequest().response()
-            apiAvailable = true
+            recent = try await Self.retrying { try await MusicRecentlyPlayedContainerRequest().response() }
+            noteAPISuccess()
         } catch {
             noteAPIFailure(error)
             recent = nil
         }
         if apiAvailable == false { return [] }
         if let recent {
-            let items = recent.items.compactMap { (item) -> AppleMusicItem? in
+            let items = recent.items.compactMap { item -> CatalogCollection? in
                 switch item {
-                case .album(let album): return .album(album)
-                case .playlist(let playlist): return .playlist(playlist)
-                default: return nil
+                case .album(let album): CatalogCollection(album)
+                case .playlist(let playlist): CatalogCollection(playlist)
+                default: nil
                 }
-            }.filter(\.isPlayableOnSonos)
-            if !items.isEmpty { shelves.append(AppleMusicShelf(title: "最近再生した項目", items: items)) }
+            }.filter(Self.isPlayableOnSonos)
+            if !items.isEmpty { shelves.append(CatalogShelf(service: .appleMusic, title: "最近再生した項目", items: items)) }
         }
 
-        if let response = try? await MusicPersonalRecommendationsRequest().response() {
+        if let response = try? await Self.retrying({ try await MusicPersonalRecommendationsRequest().response() }) {
             for recommendation in response.recommendations {
-                let items = (recommendation.albums.map { AppleMusicItem.album($0) }
-                             + recommendation.playlists.map { AppleMusicItem.playlist($0) })
-                    .filter(\.isPlayableOnSonos)
+                let items = (recommendation.albums.map { CatalogCollection($0) }
+                             + recommendation.playlists.map { CatalogCollection($0) }).filter(Self.isPlayableOnSonos)
                 if !items.isEmpty {
-                    shelves.append(AppleMusicShelf(title: recommendation.title ?? "おすすめ", items: items))
+                    shelves.append(CatalogShelf(service: .appleMusic, title: recommendation.title ?? "おすすめ", items: items))
                 }
             }
         }
         return shelves
     }
 
+    private static func isPlayableOnSonos(_ collection: CatalogCollection) -> Bool {
+        collection.kind == .album ? AppleMusicSonos.isCatalogAlbumID(collection.serviceID) || collection.serviceID.hasPrefix("l.")
+            : AppleMusicSonos.isCatalogPlaylistID(collection.serviceID)
+    }
+
     // MARK: - Library（自分のプレイリスト・アルバム）
 
-    /// ライブラリのプレイリスト（ID が p. で始まり、Sonos で再生できる）
-    func libraryPlaylists() async -> [CatalogCollection] {
-        guard isAuthorized, apiAvailable != false else { return [] }
-        guard let json = await libraryJSON("me/library/playlists?limit=100") else { return [] }
-        return (json["data"] as? [[String: Any]] ?? []).compactMap { item in
+    // この 2 つは、前に API が使えなかったときも試し直す（「もう一度確認」や、引っ張って更新したときに呼ばれるため）
+
+    /// ライブラリのプレイリスト（ID が p. で始まり、Sonos で再生できる）。`all` でなければ、最初の 100 件だけ
+    func libraryPlaylists(all: Bool = false) async -> [CatalogCollection] {
+        guard isAuthorized else { return [] }
+        return await libraryItems("me/library/playlists", all: all).compactMap { item in
             guard let id = item["id"] as? String, let attributes = item["attributes"] as? [String: Any],
                   let name = attributes["name"] as? String else { return nil }
             return CatalogCollection(service: .appleMusic, kind: .playlist, serviceID: id, title: name,
@@ -199,16 +171,16 @@ final class AppleMusicService {
         }
     }
 
-    /// ライブラリのアルバム。Sonos はライブラリID（l.）を再生できないので、対応するカタログIDに置き換える
-    func libraryAlbums() async -> [CatalogCollection] {
-        guard isAuthorized, apiAvailable != false else { return [] }
-        guard let json = await libraryJSON("me/library/albums?limit=100&include=catalog") else { return [] }
-        return (json["data"] as? [[String: Any]] ?? []).compactMap { item in
-            guard let attributes = item["attributes"] as? [String: Any],
-                  let name = attributes["name"] as? String,
-                  let catalog = ((item["relationships"] as? [String: Any])?["catalog"] as? [String: Any])?["data"] as? [[String: Any]],
-                  let catalogID = catalog.first?["id"] as? String else { return nil }
-            return CatalogCollection(service: .appleMusic, kind: .album, serviceID: catalogID, title: name,
+    /// ライブラリのアルバム。カタログにもあるアルバムは、アーティストのページなども開けるようカタログの ID にし、
+    /// カタログにないもの（自分で取り込んだ CD など）はライブラリの ID（l. で始まり、Sonos で再生できる）のまま出す。
+    /// `all` でなければ、最初の 100 件だけ
+    func libraryAlbums(all: Bool = false) async -> [CatalogCollection] {
+        guard isAuthorized else { return [] }
+        return await libraryItems("me/library/albums", query: ["include": "catalog"], all: all).compactMap { item in
+            guard let libraryID = item["id"] as? String, let attributes = item["attributes"] as? [String: Any],
+                  let name = attributes["name"] as? String else { return nil }
+            let catalog = ((item["relationships"] as? [String: Any])?["catalog"] as? [String: Any])?["data"] as? [[String: Any]]
+            return CatalogCollection(service: .appleMusic, kind: .album, serviceID: catalog?.first?["id"] as? String ?? libraryID, title: name,
                                      subtitle: attributes["artistName"] as? String ?? "",
                                      artworkURL: Self.artworkURL(attributes["artwork"]))
         }
@@ -268,12 +240,32 @@ final class AppleMusicService {
         }
     }
 
-    /// ライブラリのプレイリストの曲（カタログIDのある曲だけ）
-    func libraryPlaylistTracks(_ id: String) async throws -> [CatalogTrack] {
-        guard let url = URL(string: "https://api.music.apple.com/v1/me/library/playlists/\(id)/tracks?limit=100") else { return [] }
-        let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
-        let json = try JSONSerialization.jsonObject(with: response.data) as? [String: Any]
-        return (json?["data"] as? [[String: Any]] ?? []).compactMap { item in
+    private static func libraryPath(_ collection: CatalogCollection) -> String {
+        "me/library/\(collection.kind == .album ? "albums" : "playlists")/\(collection.serviceID)"
+    }
+
+    /// ライブラリのアルバム・プレイリストの名前と画像。自分で設定した表紙も返る
+    func libraryDetails(of collection: CatalogCollection) async -> CatalogCollection? {
+        guard isAuthorized, let data = try? await api.data(Self.libraryPath(collection)),
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let attributes = (json["data"] as? [[String: Any]])?.first?["attributes"] as? [String: Any],
+              let name = attributes["name"] as? String else { return nil }
+        var found = collection
+        found.title = name
+        found.subtitle = attributes["artistName"] as? String ?? "ライブラリ"
+        found.artworkURL = Self.artworkURL(attributes["artwork"], side: 600) ?? collection.artworkURL
+        return found
+    }
+
+    /// ライブラリのアルバム・プレイリストの曲。カタログにない曲は ID が空になる
+    func libraryTracks(of collection: CatalogCollection) async throws -> [CatalogTrack] {
+        guard isAuthorized else { throw AppleMusicAPI.Failure.notAuthorized }
+        var items: [[String: Any]] = []
+        while let page = try await page("\(Self.libraryPath(collection))/tracks", offset: items.count) {
+            items += page.items
+            if !page.hasMore { break }
+        }
+        return items.compactMap { item in
             guard let attributes = item["attributes"] as? [String: Any],
                   let name = attributes["name"] as? String else { return nil }
             let catalogID = (attributes["playParams"] as? [String: Any])?["catalogId"] as? String
@@ -282,42 +274,56 @@ final class AppleMusicService {
                                 album: attributes["albumName"] as? String, albumID: nil,
                                 artworkURL: Self.artworkURL(attributes["artwork"]),
                                 duration: (attributes["durationInMillis"] as? Double).map { $0 / 1000 },
-                                number: nil)
+                                number: attributes["trackNumber"] as? Int,
+                                explicit: attributes["contentRating"] as? String == "explicit",
+                                releaseDate: attributes["releaseDate"] as? String)
         }
     }
 
-    private func libraryJSON(_ path: String) async -> [String: Any]? {
-        guard let url = URL(string: "https://api.music.apple.com/v1/\(path)") else { return nil }
+    /// ライブラリの項目。途中のページで失敗したら、そこまでの分を返す
+    private func libraryItems(_ path: String, query: [String: String] = [:], all: Bool) async -> [[String: Any]] {
+        var items: [[String: Any]] = []
         do {
-            let response = try await MusicDataRequest(urlRequest: URLRequest(url: url)).response()
-            apiAvailable = true
-            libraryProblem = nil
-            return try JSONSerialization.jsonObject(with: response.data) as? [String: Any]
+            while let page = try await page(path, query: query, offset: items.count) {
+                noteAPISuccess()
+                libraryProblem = nil
+                items += page.items
+                if !all || !page.hasMore { break }
+            }
         } catch {
+            // 画面を離れて止めただけなら、失敗として見せない
+            if Task.isCancelled { return items }
+            libraryProblem = nil
             noteAPIFailure(error)
             if libraryProblem == nil, apiAvailable != false {
                 libraryProblem = "Apple Musicのライブラリを読み込めませんでした（\(error.localizedDescription)）"
             }
-            return nil
         }
+        return items
+    }
+
+    /// Apple Music API の一覧の、`offset` 件目からの 1 ページ（1 回の上限は 100 件）。項目がなければ nil
+    private func page(_ path: String, query: [String: String] = [:], offset: Int) async throws -> (items: [[String: Any]], hasMore: Bool)? {
+        let data = try await api.data(path, query.merging(["limit": "100", "offset": "\(offset)"]) { a, _ in a })
+        let json = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        guard let items = json?["data"] as? [[String: Any]], !items.isEmpty else {
+            return offset == 0 ? ([], false) : nil
+        }
+        return (items, json?["next"] != nil)
     }
 
     /// Apple Music API の artwork（url に {w}x{h} が入っている）
-    private static func artworkURL(_ value: Any?) -> URL? {
+    private static func artworkURL(_ value: Any?, side: Int = 400) -> URL? {
         guard let artwork = value as? [String: Any], let template = artwork["url"] as? String else { return nil }
-        return URL(string: template.replacingOccurrences(of: "{w}", with: "400").replacingOccurrences(of: "{h}", with: "400"))
+        return URL(string: template.replacingOccurrences(of: "{w}", with: "\(side)").replacingOccurrences(of: "{h}", with: "\(side)"))
     }
 }
 
 private extension SearchHit {
     init(_ song: Song) { self.init(item: .song(CatalogTrack(song))) }
-    init(_ artist: Artist) { self.init(item: .artist(CatalogArtist(artist), .appleArtist(artist))) }
-    init(_ album: Album) { self.init(item: .album(CatalogCollection(album), .appleAlbum(album))) }
-
+    init(_ artist: Artist) { self.init(item: .artist(CatalogArtist(artist), .catalogArtist(CatalogArtist(artist)))) }
+    init(_ album: Album) { self.init(item: .album(CatalogCollection(album), .collection(CatalogCollection(album)))) }
     init(_ playlist: Playlist) {
-        let collection = CatalogCollection(service: .appleMusic, kind: .playlist, serviceID: playlist.id.rawValue,
-                                           title: playlist.name, subtitle: playlist.curatorName ?? "",
-                                           artworkURL: playlist.artwork?.url(width: 200, height: 200))
-        self.init(item: .playlist(collection, .applePlaylist(playlist)))
+        self.init(item: .playlist(CatalogCollection(playlist), .collection(CatalogCollection(playlist))))
     }
 }

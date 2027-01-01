@@ -5,7 +5,7 @@ struct HomeView: View {
     @Environment(AppleMusicService.self) private var music
     @Environment(SpotifyService.self) private var spotify
     @Environment(\.layoutSizes) private var sizes
-    @State private var appleShelves: [AppleMusicShelf] = []
+    @State private var appleShelves: [CatalogShelf] = []
     @State private var spotifyShelves: [CatalogShelf] = []
     @State private var appleLibraryShelves: [CatalogShelf] = []
     @Environment(AppNavigator.self) private var navigator
@@ -98,7 +98,7 @@ struct HomeView: View {
         // 続きを聴きやすいよう、最近再生した項目とおすすめを、自分のライブラリより先に出す
         ForEach(appleVisible) { shelf in
             Shelf(title: shelf.title, service: shelfService(.appleMusic)) {
-                ForEach(shelf.items) { item in AppleMusicTile(item: item) }
+                ForEach(shelf.items) { item in CatalogTile(collection: item) }
             }
         }
 
@@ -325,8 +325,26 @@ struct FavoriteTile: View {
     var fillsColumn = false
     /// 表紙を読めないプレイリストの、代わりの表紙
     @State private var fallbackCovers: [URL] = []
+    /// カタログで調べた日本語表記
+    @State private var names: TrackNames?
+    /// カタログで見つけた、大きい画像（読み込めたものだけ）
+    @State private var catalogArtwork: URL?
+
+    private var title: String { names?.title ?? favorite.title }
+    private var artworkURL: URL? { catalogArtwork ?? favorite.artworkURL(host: store.artworkHost) }
 
     var body: some View {
+        content.task(id: favorite.resURI) {
+            guard let details = await SonosItemDetails.find(for: favorite) else { return }
+            names = details.names
+            if let url = details.artworkURL?.appleArtwork(side: 800), await ImageLoader.shared.image(for: url) != nil {
+                catalogArtwork = url
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
         if let collection = openableCollection {
             NavigationLink(value: AppRoute.collection(collection)) { tile }
                 .buttonStyle(PressableStyle())
@@ -356,16 +374,16 @@ struct FavoriteTile: View {
     @ViewBuilder
     private var tile: some View {
         if sizes.isWide, !fillsColumn {
-            FeaturedCard(title: favorite.title, artworkURL: favorite.artworkURL(host: store.artworkHost),
+            FeaturedCard(title: title, artworkURL: artworkURL,
                          fallbackCovers: fallbackCovers, width: sizes.featuredTile) { caption }
                 .overlay(alignment: .topTrailing) { playingMark.padding(16) }
         } else {
             VStack(alignment: .leading, spacing: sizes.coverTextTop) {
-                CoverArtwork(url: favorite.artworkURL(host: store.artworkHost), fallbacks: fallbackCovers,
+                CoverArtwork(url: artworkURL, fallbacks: fallbackCovers,
                              cornerRadius: 10, seed: favorite.title)
                     .modifier(CoverSize(side: fillsColumn ? nil : sizes.featuredTile))
                     .overlay(alignment: .bottomTrailing) { playingMark }
-                TileText(text: favorite.title)
+                TileText(text: title)
                 caption
             }
             .frame(width: fillsColumn ? nil : sizes.featuredTile, alignment: .leading)
@@ -412,33 +430,6 @@ struct FavoriteTile: View {
     private var isCurrent: Bool {
         guard let title = store.track?.title, !title.isEmpty else { return false }
         return title == favorite.title || store.track?.stationName == favorite.title
-    }
-}
-
-struct AppleMusicTile: View {
-    @Environment(\.layoutSizes) private var sizes
-    let item: AppleMusicItem
-
-    private var route: AppRoute {
-        switch item {
-        case .album(let album): return .appleAlbum(album)
-        case .playlist(let playlist): return .applePlaylist(playlist)
-        }
-    }
-
-    var body: some View {
-        NavigationLink(value: route) {
-            VStack(alignment: .leading, spacing: sizes.coverTextTop) {
-                ArtworkView(url: item.artworkURL(400), cornerRadius: 10, seed: item.title)
-                    .frame(width: sizes.tile, height: sizes.tile)
-                VStack(alignment: .leading, spacing: sizes.coverTextSpacing) {
-                    TileText(text: item.title)
-                    TileText(text: item.subtitle, secondary: true)
-                }
-            }
-            .frame(width: sizes.tile, alignment: .leading)
-        }
-        .buttonStyle(PressableStyle())
     }
 }
 

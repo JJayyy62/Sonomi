@@ -20,13 +20,18 @@ enum TrackArtwork {
     /// プレイリストの表紙（`artworkURL`）が読めないときに、代わりに使う画像。読めるなら空。
     ///
     /// 自分で画像を設定したプレイリストでは、Sonos のお気に入りが持つ URL は 1 日で期限が切れる。
-    /// 端末のライブラリにある表紙を使い、それも読めなければ曲のジャケットを使う
+    /// サービスに聞き直した表紙、端末のライブラリにある表紙、曲のジャケットの順に試す
     ///
     /// `tracks` を渡さなければ、曲のジャケットが要るときにだけ曲の一覧を読み込む
     @MainActor
     static func fallbackCovers(for playlist: CatalogCollection, tracks: [CatalogTrack]? = nil) async -> [URL] {
         if let known = foundCovers[playlist] { return known }
         if let url = playlist.artworkURL, await ImageLoader.shared.image(for: url) != nil { return [] }
+        if let url = await playlist.service.adapter.details(of: playlist)?.collection.artworkURL, url != playlist.artworkURL,
+           await ImageLoader.shared.image(for: url) != nil {
+            foundCovers[playlist] = [url]
+            return [url]
+        }
         if playlist.service == .appleMusic, playlist.serviceID.hasPrefix("p."),
            let url = await AppleMusicService.shared.deviceLibraryPlaylistArtwork(id: playlist.serviceID, name: playlist.title),
            await ImageLoader.shared.image(for: url) != nil {

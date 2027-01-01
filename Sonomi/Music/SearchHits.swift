@@ -67,8 +67,6 @@ struct SearchHits {
 
     private var top: [SearchHit] = []
     private var byKind: [Kind: [SearchHit]] = [:]
-    /// プレイリストを探せない検索（公開検索 API）で得た結果か
-    var lacksPlaylists = false
 
     init() {}
 

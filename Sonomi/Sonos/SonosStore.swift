@@ -115,6 +115,8 @@ final class SonosStore {
         var title: String?
         var artist: String?
         var artworkURL: URL?
+        /// 日本語表記をカタログで調べるときの手がかり。届いた表記のままでよければ nil
+        var localizationQuery: SongQuery?
     }
     private(set) var favorites: [DIDLItem] = []
     private(set) var sleepTimerRemaining: Int?
@@ -699,6 +701,9 @@ final class SonosStore {
             ?? uri.split(separator: "?", maxSplits: 1).first.map(String.init) ?? uri
     }
 
+    /// Apple Music の曲は曲 ID なので、その曲が始まったときの URI の鍵と同じになる
+    private static func detailsKey(_ track: SonosLiveConnection.Track) -> String? { track.appleMusicSongID ?? track.objectID }
+
     /// キューで `number` 番目の曲から見た、次（+1）・前（−1）の曲とその番号。
     /// Sonos のシャッフルモード（順番が分からない）、1 曲リピートのときは nil
     private func queueNeighbor(of number: Int, offset: Int) -> (item: DIDLItem, number: Int)? {
@@ -728,19 +733,21 @@ final class SonosStore {
             try? await Task.sleep(for: .seconds(1))
             for item in items {
                 guard !Task.isCancelled else { return }
-                await self.prepareDetails(item)
+                guard let uri = item.resURI, let service = StreamingService.detect(in: uri) else { continue }
+                await self.prepareDetails(item.songQuery, service: service, key: Self.detailsKey(uri: uri))
             }
+            // キューの並びから次の曲が分からないとき（Sonos のシャッフルモードなど）は、知らされた次の曲を調べる
+            guard !Task.isCancelled, self.queueNeighbor(of: self.currentTrackNumber, offset: 1) == nil,
+                  let next = self.liveNextTrack, let service = next.service, let key = Self.detailsKey(next) else { return }
+            await self.prepareDetails(next.songQuery, service: service, key: key)
         }
     }
 
-    private func prepareDetails(_ item: DIDLItem) async {
-        guard let uri = item.resURI, let service = StreamingService.detect(in: uri) else { return }
-        let key = Self.detailsKey(uri: uri)
+    private func prepareDetails(_ query: SongQuery, service: StreamingService, key: String) async {
         if let known = preparedDetails[key] {
             if let url = known.artworkURL { _ = await ImageLoader.shared.image(for: url) }
             return
         }
-        let query = item.songQuery
         guard let match = await TrackNameLocalizer.shared.match(query) else { return }
         var details = PreparedDetails(isExplicit: match.explicit == true, songURL: match.songURL)
         if service.adapter.hasRomanizedNames, TrackNameLocalizer.needsLookup(query) {
@@ -766,7 +773,9 @@ final class SonosStore {
                                 artworkURL: details?.artworkURL ?? item.artworkURL(host: host),
                                 isExplicit: details?.isExplicit ?? false)
         } else if offset == 1, pendingTrack == nil, let live = liveNextTrack {
-            next = PendingTrack(title: live.name, artist: live.artist ?? "", artworkURL: live.imageURL)
+            let details = Self.detailsKey(live).flatMap { preparedDetails[$0] }
+            next = PendingTrack(title: details?.names?.title ?? live.name, artist: details?.names?.artist ?? live.artist ?? "",
+                                artworkURL: details?.artworkURL ?? live.imageURL, isExplicit: details?.isExplicit ?? false)
         } else {
             return
         }
@@ -1502,14 +1511,6 @@ final class SonosStore {
         enqueue(candidates: [(uri, DIDL.metadata(for: item))], mode: mode)
     }
 
-    func playAppleMusic(_ content: AppleMusicSonos.Content, startIndex: Int = 0, shuffle: Bool? = nil) {
-        play(content.serviceContent, startIndex: startIndex, shuffle: shuffle)
-    }
-
-    func enqueueAppleMusic(_ content: AppleMusicSonos.Content, mode: EnqueueMode) {
-        enqueue(content.serviceContent, mode: mode)
-    }
-
     /// Apple Music / Spotify の曲・アルバム・プレイリストを、Sonosに登録済みのアカウントで再生する
     func play(_ content: ServiceContent, startIndex: Int = 0, shuffle: Bool? = nil) {
         if let objectID = content.service.adapter.localAPIObjectID(of: content) {
@@ -1644,7 +1645,7 @@ final class SonosStore {
         let streamQuality = AudioQualityDetector.fromStream(track)
         if streamQuality?.badge != nil { return streamQuality }
         if let songID = AppleMusicSonos.catalogSongID(in: track.uri) {
-            let traits = await AppleMusicService.shared.audioTraits(type: .songs, id: songID)
+            let traits = await AppleMusicService.shared.audioTraits(ofSong: songID)
             let atmos = await supportsAtmos(group.coordinator)
             if let catalog = AudioQualityDetector.fromAppleMusic(traits: traits, speakerSupportsAtmos: atmos) {
                 return catalog
@@ -1703,6 +1704,7 @@ final class SonosStore {
                 playback.title = metadata.current?.name
                 playback.artist = metadata.current?.artist
                 playback.artworkURL = metadata.current?.imageURL
+                playback.localizationQuery = metadata.current?.localizationQuery
                 if groupPlayback[id] != playback { groupPlayback[id] = playback }
             }
             if currentChanged { Task { await self.pollImmediately() } }
@@ -1767,6 +1769,7 @@ final class SonosStore {
             playback.title = track?.name
             playback.artist = track?.artist
             playback.artworkURL = track?.imageURL
+            playback.localizationQuery = track?.localizationQuery
             result[group.coordinator.uuid] = playback
         }
         if result != groupPlayback { groupPlayback = result }

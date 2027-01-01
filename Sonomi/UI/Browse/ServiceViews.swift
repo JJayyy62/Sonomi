@@ -181,11 +181,13 @@ struct AlbumMenuItem: View {
 
 // MARK: - Detail screens
 
-/// Spotify・Apple Music（公開検索API／ライブラリ）のアルバム／プレイリスト
+/// Spotify・Apple Musicのアルバム／プレイリスト
 struct CatalogCollectionView: View {
     @Environment(SonosStore.self) private var store
     let collection: CatalogCollection
 
+    /// サービスに聞き直した名前・画像・音質（お気に入りから開いたときなど、持っている情報が足りないことがあるため）
+    @State private var details: CollectionDetails?
     @State private var tracks: [CatalogTrack] = []
     /// 調べたジャケット（鍵は曲の位置。ライブラリの曲には ID がないため）
     @State private var artworks: [Int: URL] = [:]
@@ -195,18 +197,21 @@ struct CatalogCollectionView: View {
     /// 「もう一度試す」を押すたびに増える
     @State private var attempt = 0
 
+    private var shown: CatalogCollection { details?.collection ?? collection }
+    private var artworkURL: URL? { shown.artworkURL ?? collection.artworkURL }
+
     var body: some View {
         List {
             Section {
                 AlbumHeader(
-                    artworkURL: collection.artworkURL,
+                    artworkURL: artworkURL,
                     fallbackCovers: fallbackCovers,
-                    title: collection.title,
-                    subtitle: collection.subtitle,
+                    title: shown.title,
+                    subtitle: shown.subtitle,
                     artist: collection.kind == .album
-                        ? .artist(ofAlbum: collection.serviceID, by: collection.subtitle, service: collection.service) : nil,
-                    detail: [collection.service.displayName, collection.detail].compactMap { $0 }.joined(separator: " · "),
-                    badges: [],
+                        ? .artist(ofAlbum: collection.serviceID, by: shown.subtitle, service: collection.service) : nil,
+                    detail: [collection.service.displayName, shown.detail].compactMap { $0 }.joined(separator: " · "),
+                    badges: details?.badges ?? [],
                     play: { store.play(collection.content, shuffle: false) },
                     shuffle: { store.play(collection.content, shuffle: true) })
             }
@@ -219,10 +224,10 @@ struct CatalogCollectionView: View {
                         store.play(collection.content, startIndex: index)
                     } label: {
                         TrackRow(title: track.title,
-                                 subtitle: collection.kind == .album && track.artist == collection.subtitle ? nil : track.artist,
+                                 subtitle: collection.kind == .album && track.artist == shown.subtitle ? nil : track.artist,
                                  artworkURL: collection.kind == .album ? nil : artworks[index],
                                  leadingNumber: collection.kind == .album ? (track.number ?? index + 1) : nil,
-                                 trailing: track.duration.map(TimeFormat.display), dense: true)
+                                 trailing: track.duration.map(TimeFormat.display), explicit: track.explicit, dense: true)
                     }
                     .buttonStyle(.plain)
                     .rowMenu {
@@ -245,7 +250,7 @@ struct CatalogCollectionView: View {
             }
         }
         .listStyle(.plain)
-        .inkBackground(artwork: fallbackCovers.first ?? collection.artworkURL)
+        .inkBackground(artwork: fallbackCovers.first ?? artworkURL)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -268,6 +273,10 @@ struct CatalogCollectionView: View {
             } catch {
                 phase.fail(error)
             }
+        }
+        .task {
+            guard details == nil else { return }
+            details = await collection.service.adapter.details(of: collection)
         }
         .task(id: tracks) {
             guard collection.kind == .playlist, !tracks.isEmpty, fallbackCovers.isEmpty else { return }
@@ -375,7 +384,7 @@ struct ServiceConnectCard: View {
     private var message: String {
         switch service {
         case .appleMusic:
-            return "おすすめや自分のライブラリ、曲ごとの音質が表示されます。再生には、Sonosに登録済みのアカウントを使います。"
+            return "検索や、おすすめ、自分のライブラリ、曲名の日本語表記が使えます。再生には、Sonosに登録済みのアカウントを使います。"
         case .spotify:
             return spotify.clientID.isEmpty
                 ? "検索やプレイリストの表示には、Client ID の登録が必要です。共有リンクからの再生は、登録なしで使えます（先にSonosアプリで、Spotifyの曲を1つお気に入りに追加してください）。"
