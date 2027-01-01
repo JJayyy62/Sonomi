@@ -351,7 +351,7 @@ struct LibraryArtistView: View {
 
 // MARK: - 最近追加した項目
 
-private let recentLimit = 30
+private let recentLimit = 100
 
 /// 最近追加したアルバムとプレイリスト（ライブラリの Apple Music の枠と、iPad のサイドバーから開く）
 struct LibraryRecentView: View {
