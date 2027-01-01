@@ -80,6 +80,16 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         return URL(string: "https://music.apple.com/\((region ?? "JP").lowercased())/song/\(songID)")
     }
 
+    func sharePage(of content: ServiceContent, region: String) -> URL? {
+        guard let item = CatalogItem(content) else { return nil }
+        let kind = switch item.kind {
+        case .track: "song"
+        case .album: "album"
+        case .playlist: "playlist"
+        }
+        return URL(string: "https://music.apple.com/\(region.lowercased())/\(kind)/\(item.id)")
+    }
+
     func preview(of link: URL) async -> LinkPreview? {
         guard let content = ServiceLink.parse(link.absoluteString), let found = await summary(of: content, link: link)
         else { return nil }

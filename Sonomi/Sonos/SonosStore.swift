@@ -126,6 +126,8 @@ final class SonosStore {
     /// Sonos に登録されていると分かったサービス（アカウント一覧・お気に入り・キューから推定）
     private(set) var linkedServices: Set<StreamingService> = []
     private(set) var toast: String?
+    /// 追加できたことの知らせに付けるアイコン（SF Symbols）。ほかの知らせでは nil
+    private(set) var toastSymbol: String?
     @ObservationIgnored private var toastTask: Task<Void, Never>?
     /// Sonos プレイリストを保存するたびに増える（開いている一覧を読み直すため）
     private(set) var sonosPlaylistsRevision = 0
@@ -161,6 +163,11 @@ final class SonosStore {
         let live = liveMetadata?.current
         return CatalogSong(uri: track.uri, liveObjectID: live?.name == track.title ? live?.objectID : nil,
                            catalogURL: catalogSongURL)
+    }
+
+    /// 今の曲を、ライブラリやプレイリストに足すときに使う形にしたもの
+    var catalogContent: ServiceContent? {
+        catalogSong.map { .song($0.service, id: $0.id, title: displayTitle ?? "") }
     }
 
     /// 画面に出す曲名・アーティスト名・アルバム名（日本語表記が見つかればそれを使う）
@@ -1783,8 +1790,9 @@ final class SonosStore {
         show(message: (error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
     }
 
-    func show(message: String) {
+    func show(message: String, symbol: String? = nil) {
         toast = message
+        toastSymbol = symbol
         AccessibilityNotification.Announcement(message).post()
         // 同じ知らせが続いたとき、前の知らせの時間切れで消さない
         toastTask?.cancel()

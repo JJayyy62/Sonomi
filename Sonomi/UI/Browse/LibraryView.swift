@@ -178,6 +178,7 @@ struct BrowseView: View {
                         }
                         .buttonStyle(.plain)
                         .rowMenu(showsButton: sizes.isWide || showsAlbumHeader) { menu(for: item) }
+                        .checksLibraryState(of: CatalogTrack(item)?.content)
                         .modifier(AlbumRowIfNeeded(isAlbum: showsAlbumHeader))
                         .swipeActions(edge: .leading) {
                             Button { store.enqueue(item, mode: .next) } label: {
@@ -201,13 +202,16 @@ struct BrowseView: View {
 
     @ViewBuilder
     private func menu(for item: DIDLItem) -> some View {
-        Button("再生", systemImage: "play.fill") { store.play(item) }
-        if let uri = item.resURI, !SonosStore.isStreamURI(uri) {
-            Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
-            Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
+        let track = CatalogTrack(item)
+        LibraryMenuItems(content: track?.content)
+        Section {
+            Button("再生", systemImage: "play.fill") { store.play(item) }
+            if let uri = item.resURI, !SonosStore.isStreamURI(uri) {
+                Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
+                Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
+            }
         }
-        // アルバムの画面では、もうそのアルバムを開いている
-        if container?.upnpClass.contains("album") != true { AlbumMenuItem(track: CatalogTrack(item)) }
+        PageMenuItems(track: track, current: container?.upnpClass.contains("album") == true ? .album : nil)
     }
 
     private func load() async {

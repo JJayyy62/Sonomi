@@ -39,6 +39,12 @@ extension AppRoute {
         return .albumMatching(track)
     }
 
+    /// 一覧の曲のアーティスト。曲の ID が分からない曲と、つないでいないサービスの曲は nil
+    static func artist(ofTrack track: CatalogTrack, isConnected: Bool) -> AppRoute? {
+        guard !track.serviceID.isEmpty, !track.service.adapter.catalogNeedsConnection || isConnected else { return nil }
+        return .artist(of: CatalogSong(service: track.service, id: track.serviceID))
+    }
+
     /// アルバムのアーティストのページ。ページがないもの（コンピレーション、自分のライブラリにだけあるアルバム）は nil
     static func artist(ofAlbum albumID: String, by name: String, service: StreamingService) -> AppRoute? {
         let compilations = ["", "various artists", "ヴァリアス・アーティスト"]
@@ -90,6 +96,8 @@ final class AppNavigator {
     /// 再生画面で最後に開いていた欄（歌詞・キュー）。最小化してもう一度開いたときにその画面を出す
     var panel: NowPlayingView.Panel = .none
     var showSettings = false
+    /// 「プレイリストに追加」のシートで足すもの
+    var playlistAddition: PlaylistAddition?
     /// 検索の画面が出たら、検索欄に入力できるようにする
     var wantsSearchFocus = false
 

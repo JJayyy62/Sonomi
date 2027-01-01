@@ -47,6 +47,8 @@ protocol StreamingServiceAdapter: Sendable {
     func webURL(for content: ServiceContent) -> URL?
     /// 再生中の曲を共有するリンク。引数の意味は `TrackShareLink.url` と同じ
     func shareURL(songID: String, uri: String, catalogURL: URL?, region: String?) -> URL?
+    /// メニューから共有するページ。`region` は Apple Music の国（"jp" など）。ほかの人が開けるページがなければ nil
+    func sharePage(of content: ServiceContent, region: String) -> URL?
     /// リンク先の名前と画像
     func preview(of link: URL) async -> LinkPreview?
     /// Explicit（E マーク）の曲・アルバムか（プレイリストでは呼ばない）
@@ -83,6 +85,7 @@ extension StreamingServiceAdapter {
     func songID(inCatalogPage url: URL) -> String? { nil }
     func content(inURI text: String) -> ServiceContent? { nil }
     func webURL(for content: ServiceContent) -> URL? { nil }
+    func sharePage(of content: ServiceContent, region: String) -> URL? { content.id.isEmpty ? nil : webURL(for: content) }
     func hasArtistPage(albumID: String) -> Bool { true }
     @MainActor func details(of collection: CatalogCollection) async -> CollectionDetails? { nil }
 

@@ -277,22 +277,19 @@ struct SearchView: View {
                              explicit: track.explicit)
                 }
                 .buttonStyle(.plain)
-                .rowMenu {
-                    EnqueueMenu(content: track.content, onPlay: remember)
-                    AlbumMenuItem(track: track)
-                }
+                .trackRowMenu(track, onPlay: remember)
             case .artist(let artist, let route):
                 openButton(route, remember: .artist(artist)) { hitLabel(hit, subtitle: [], artist: artist) }
             case .album(let album, let route):
                 openButton(route, remember: .album(album)) {
                     hitLabel(hit, subtitle: [album.subtitle], artworkURL: album.artworkURL)
                 }
-                .contextMenu { EnqueueMenu(content: album.content) { history.add(.album(album)) } }
+                .catalogMenu(album.content) { history.add(.album(album)) }
             case .playlist(let playlist, let route):
                 openButton(route, remember: nil) {
                     hitLabel(hit, subtitle: [playlist.subtitle], artworkURL: playlist.artworkURL)
                 }
-                .contextMenu { EnqueueMenu(content: playlist.content) }
+                .catalogMenu(playlist.content)
             case .library(let item, let kind):
                 let artworkURL = item.artworkURL(host: store.artworkHost)
                 if item.isBrowsable {
@@ -345,10 +342,10 @@ struct SearchView: View {
         let row = TrackRow(title: collection.title, subtitle: collection.subtitle, artworkURL: collection.artworkURL)
         if collection.kind == .album {
             openButton(.collection(collection), remember: .album(collection)) { row }
-                .contextMenu { EnqueueMenu(content: collection.content) { history.add(.album(collection)) } }
+                .catalogMenu(collection.content) { history.add(.album(collection)) }
         } else {
             NavigationLink(value: AppRoute.collection(collection)) { row }
-                .contextMenu { EnqueueMenu(content: collection.content) }
+                .catalogMenu(collection.content)
         }
     }
 
@@ -389,7 +386,7 @@ struct SearchView: View {
     private func libraryMenu(_ item: DIDLItem) -> some View {
         Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(item, mode: .next) }
         Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(item, mode: .end) }
-        AlbumMenuItem(track: CatalogTrack(item))
+        PageMenuItems(track: CatalogTrack(item))
     }
 
     private func searchLibrary(_ term: String) async -> SearchHits {

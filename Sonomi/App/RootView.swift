@@ -103,6 +103,7 @@ struct RootView: View {
         .sensoryFeedback(.selection, trigger: navigator.section)
         // メニューはどの画面からでも出せて、結果が届くころには閉じていることもあるので、ここでまとめて返す
         .sensoryFeedback(.success, trigger: store.queueAdditions)
+        .sensoryFeedback(.success, trigger: AppleMusicLibrary.shared.additions)
         .task(id: music.isAuthorized) { await music.updateStorefront() }
         // 「Apple Musicと連携」の項目は、つなぐと消える
         .onChange(of: music.isAuthorized) { _, authorized in
@@ -116,8 +117,10 @@ struct RootView: View {
                 // （再生画面は自分の背景で全体を塗っている）
                 .presentationBackground(.clear)
                 .sheet(isPresented: settingsSheet(overPlayer: true)) { SettingsView() }
+                .sheet(item: playlistSheet(overPlayer: true)) { AddToPlaylistView(addition: $0) }
         }
         .sheet(isPresented: settingsSheet(overPlayer: false)) { SettingsView() }
+        .sheet(item: playlistSheet(overPlayer: false)) { AddToPlaylistView(addition: $0) }
         // 覆い（再生画面）にも、タブの中の画面にも渡す
         .environment(navigator)
         .environment(\.layoutSizes, layoutSizes)
@@ -136,7 +139,8 @@ struct RootView: View {
             LinkPlaySheet(initialText: linkSheetText ?? "").presentationDetents([.large])
         }
         #endif
-        .sonosToast()
+        // 追加の知らせは、Apple Music と同じくミニプレイヤーのすぐ上に出す
+        .sonosToast(doneInset: layoutSizes.isWide ? 88 : 124)
         // ロック画面・ダイナミックアイランドの表示をタップして開かれたら、再生画面を出す
         .onOpenURL { url in
             if url == NowPlayingLink.url { navigator.showNowPlaying = true }
@@ -157,6 +161,12 @@ struct RootView: View {
     private func settingsSheet(overPlayer: Bool) -> Binding<Bool> {
         Binding(get: { navigator.showSettings && navigator.showNowPlaying == overPlayer },
                 set: { navigator.showSettings = $0 })
+    }
+
+    /// 「プレイリストに追加」のシート。再生画面が出ている間は、その上に出す
+    private func playlistSheet(overPlayer: Bool) -> Binding<PlaylistAddition?> {
+        Binding(get: { navigator.showNowPlaying == overPlayer ? navigator.playlistAddition : nil },
+                set: { navigator.playlistAddition = $0 })
     }
 
     /// タブの中身。積む画面は `AppNavigator` が持ち、再生画面からもページを開ける

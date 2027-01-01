@@ -144,6 +144,8 @@ private struct RowMenu<Items: View>: ViewModifier {
                         .frame(width: 30, height: 44)
                         .contentShape(Rectangle())
                 }
+                // 上に向かって開くときも、並びを逆さにしない
+                .menuOrder(.fixed)
                 .buttonStyle(.plain)
                 .accessibilityLabel("その他")
             }

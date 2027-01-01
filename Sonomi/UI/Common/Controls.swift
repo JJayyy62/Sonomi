@@ -199,9 +199,13 @@ struct ModeChip: View {
 
 struct ToastView: View {
     let text: String
+    var symbol: String?
 
     var body: some View {
-        Text(text)
+        HStack(spacing: 8) {
+            if let symbol { Image(systemName: symbol).accessibilityHidden(true) }
+            Text(text)
+        }
             .font(.subheadline.weight(.medium))
             .multilineTextAlignment(.center)
             .padding(.horizontal, 16)
@@ -231,24 +235,31 @@ final class ToastHosts {
 struct ToastOverlay: ViewModifier {
     @Environment(SonosStore.self) private var store
     @State private var id = UUID()
+    /// 追加できた知らせを下に出すときの、下からの距離。nil なら、ほかの知らせと同じく上に出す
+    let doneInset: CGFloat?
 
     func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
-            if let toast = store.toast, ToastHosts.shared.isFront(id) {
-                ToastView(text: toast)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .allowsHitTesting(false)
-            }
-        }
+        content
+            .overlay(alignment: .top) { toast(atBottom: false) }
+            .overlay(alignment: .bottom) { toast(atBottom: true).padding(.bottom, doneInset ?? 0) }
         .animation(.spring(response: 0.4, dampingFraction: 0.8), value: store.toast)
         .onAppear { ToastHosts.shared.appear(id) }
         .onDisappear { ToastHosts.shared.disappear(id) }
+    }
+
+    @ViewBuilder
+    private func toast(atBottom: Bool) -> some View {
+        if let text = store.toast, ToastHosts.shared.isFront(id), atBottom == (store.toastSymbol != nil && doneInset != nil) {
+            ToastView(text: text, symbol: store.toastSymbol)
+                .transition(atBottom ? .opacity : .move(edge: .top).combined(with: .opacity))
+                .allowsHitTesting(false)
+        }
     }
 }
 
 extension View {
     /// 短い知らせを出せるようにする。操作の結果を知らせるシートにも付ける
-    func sonosToast() -> some View { modifier(ToastOverlay()) }
+    func sonosToast(doneInset: CGFloat? = nil) -> some View { modifier(ToastOverlay(doneInset: doneInset)) }
 }
 
 /// Explicit（E マーク）。曲名の横に置く

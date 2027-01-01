@@ -115,7 +115,7 @@ struct ArtistPage: View {
                         .strokeBorder(.white.opacity(0.12), lineWidth: 0.5))
             }
             .buttonStyle(PressableStyle())
-            .contextMenu { EnqueueMenu(content: latest.album.content) }
+            .catalogMenu(latest.album.content)
             .accessibilityHint("最新リリース")
             .padding(.horizontal, sizes.pageMargin)
         }
@@ -162,7 +162,7 @@ struct ArtistPage: View {
                 releaseLabel(release.album, side: 160).frame(width: 304, alignment: .leading)
             }
             .buttonStyle(PressableStyle())
-            .contextMenu { EnqueueMenu(content: release.album.content) }
+            .catalogMenu(release.album.content)
         }
         .padding(.leading, sizes.pageMargin)
         .padding(.trailing, 20)
@@ -249,7 +249,7 @@ private struct ReleaseTile: View {
                        artworkURL: release.album.artworkURL, side: side)
         }
         .buttonStyle(PressableStyle())
-        .contextMenu { EnqueueMenu(content: release.album.content) }
+        .catalogMenu(release.album.content)
     }
 }
 
@@ -292,9 +292,6 @@ private struct TopSongRow: View {
                      artworkURL: song.artworkURL, explicit: song.explicit, dense: true)
         }
         .buttonStyle(.plain)
-        .rowMenu {
-            EnqueueMenu(content: song.content)
-            AlbumMenuItem(track: song)
-        }
+        .trackRowMenu(song, current: .artist)
     }
 }

@@ -265,6 +265,7 @@ struct NowPlayingView: View {
             // 右の Spacer と幅を分け合わず、ボタンの手前まで文字を見せる
             .layoutPriority(1)
             Spacer(minLength: 8)
+            FavoriteButton()
             PlayerMoreMenu(panel: $panel, openSound: { showSound = true }, saveQueue: { showSaveQueue = true })
         }
         .padding(.top, sizes.isWide ? 28 : 14)
@@ -343,6 +344,7 @@ struct PlayerControls: View {
             .modifier(SkipSwipeArea(swipe: skipSwipe, id: "title"))
             .layoutPriority(1)
             Spacer(minLength: 8)
+            FavoriteButton()
             PlayerMoreMenu(panel: $panel, openSound: { showSound = true }, saveQueue: { showSaveQueue = true })
         }
     }
@@ -493,6 +495,40 @@ private struct SongPageMenu: ViewModifier {
     }
 }
 
+/// 再生中の曲を Apple Music のお気に入りに入れる★。お気に入りにできない曲では出さない
+private struct FavoriteButton: View {
+    @Environment(SonosStore.self) private var store
+    @Environment(AppleMusicService.self) private var music
+
+    private var item: CatalogItem? {
+        guard music.isAuthorized, music.apiAvailable != false else { return nil }
+        return store.catalogContent.flatMap(CatalogItem.init)
+    }
+
+    var body: some View {
+        if let item {
+            let isFavorite = AppleMusicLibrary.shared.state(of: item).isFavorite == true
+            Button {
+                if isFavorite {
+                    // API に取り消す手段がない
+                    store.show(message: "お気に入りの取り消しは、ミュージックアプリでできます")
+                } else {
+                    LibraryActions.favorite(item)
+                }
+            } label: {
+                Image(systemName: isFavorite ? "star.fill" : "star")
+                    .font(.system(size: 20, weight: .semibold))
+                    .contentTransition(.symbolEffect(.replace))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isFavorite ? "お気に入りに追加済み" : "お気に入りに追加")
+            .checksLibraryState(of: store.catalogContent)
+        }
+    }
+}
+
 struct PlayerMoreMenu: View {
     @Environment(SonosStore.self) private var store
     @Environment(\.layoutSizes) private var sizes
@@ -510,11 +546,11 @@ struct PlayerMoreMenu: View {
 
     var body: some View {
         Menu {
-            if let url = store.shareURL {
-                ShareLink(item: url, preview: sharePreview) {
-                    Label("共有…", systemImage: "square.and.arrow.up")
-                }
+            LibraryMenuItems(content: store.catalogContent, shareURL: store.shareURL, sharePreview: sharePreview)
+            if let song = store.catalogSong, song.service.adapter.canBrowseCatalog {
+                PageMenuItems(song: song, albumName: store.displayAlbum, artistName: store.displayArtist)
             }
+            Divider()
             Button("サウンド設定（EQ・バランスなど）", systemImage: "slider.vertical.3", action: openSound)
             // 項目が多くメニューが長くなるので、時間の選択は 1 段下に折りたたむ
             Menu {
@@ -553,9 +589,12 @@ struct PlayerMoreMenu: View {
             .frame(width: 44, height: 44)
             .contentShape(Rectangle())
         }
+        // 上に向かって開くときも、並びを逆さにしない
+        .menuOrder(.fixed)
         // 丸の右端を、下のシークバーの右端にそろえる
         .padding(.trailing, -6)
         .accessibilityLabel("その他")
+        .checksLibraryState(of: store.catalogContent)
         // 消したキューは元に戻せないので、先に確かめる
         .alert("キューを消去しますか？", isPresented: $confirmClear) {
             Button("キャンセル", role: .cancel) {}

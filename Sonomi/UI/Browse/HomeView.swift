@@ -88,7 +88,7 @@ struct HomeView: View {
 
         if !favorites.isEmpty {
             // いちばんよく使う棚なので、ほかの棚より大きく見せる
-            Shelf(title: "お気に入り") {
+            Shelf(title: "Sonosお気に入り") {
                 ForEach(favorites) { favorite in
                     FavoriteTile(favorite: favorite)
                 }
@@ -334,7 +334,7 @@ struct FavoriteTile: View {
     private var artworkURL: URL? { catalogArtwork ?? favorite.artworkURL(host: store.artworkHost) }
 
     var body: some View {
-        content.task(id: favorite.resURI) {
+        content.checksLibraryState(of: content(of: favorite)).task(id: favorite.resURI) {
             guard let details = await SonosItemDetails.find(for: favorite) else { return }
             names = details.names
             if let url = details.artworkURL?.appleArtwork(side: 800), await ImageLoader.shared.image(for: url) != nil {
@@ -368,7 +368,7 @@ struct FavoriteTile: View {
               let service = StreamingService.detect(favorite), service.adapter.canBrowseCatalog,
               let found = service.adapter.collection(inFavorite: uri) else { return nil }
         return CatalogCollection(service: service, kind: found.kind, serviceID: found.id, title: favorite.title,
-                                 subtitle: "お気に入り", artworkURL: favorite.artworkURL(host: store.artworkHost))
+                                 subtitle: "Sonosお気に入り", artworkURL: favorite.artworkURL(host: store.artworkHost))
     }
 
     @ViewBuilder
@@ -415,6 +415,8 @@ struct FavoriteTile: View {
 
     @ViewBuilder
     private var menu: some View {
+        LibraryMenuItems(content: content(of: favorite))
+        Section {
             Button("再生", systemImage: "play.fill") { store.playFavorite(favorite) }
             if let uri = favorite.resURI, !SonosStore.isStreamURI(uri) {
                 Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") {
@@ -424,7 +426,13 @@ struct FavoriteTile: View {
                     store.enqueue(favorite, mode: .end)
                 }
             }
-            AlbumMenuItem(track: CatalogTrack(favorite))
+        }
+        PageMenuItems(track: CatalogTrack(favorite))
+    }
+
+    /// お気に入りが指す、音楽サービスの曲・アルバム・プレイリスト
+    private func content(of favorite: DIDLItem) -> ServiceContent? {
+        openableCollection?.content ?? CatalogTrack(favorite)?.content
     }
 
     private var isCurrent: Bool {

@@ -40,13 +40,29 @@ struct AppleMusicAPI: Sendable {
     }
 
     func data(_ path: String, _ query: [String: String] = [:]) async throws -> Data {
+        try await send(URLRequest(url: Self.url(path, query))) { $0 == 401 || $0 == 429 || $0 >= 500 }
+    }
+
+    /// 追加や作成。サーバー側の失敗（5xx）は、受け付けられたあとかもしれず、試し直すと同じ曲が 2 回入りうるので、
+    /// 受け付けられていないと分かるときだけ試し直す
+    func post(_ path: String, _ query: [String: String] = [:], body: (some Encodable)? = Data?.none) async throws {
         var request = URLRequest(url: Self.url(path, query))
+        request.httpMethod = "POST"
+        if let body {
+            request.httpBody = try JSONEncoder().encode(body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        }
+        _ = try await send(request) { $0 == 401 || $0 == 429 }
+    }
+
+    private func send(_ original: URLRequest, retryIf canRetry: (Int) -> Bool) async throws -> Data {
+        var request = original
         for delay in retryDelays.map(Optional.some) + [nil] {
             let (data, status) = try await load(request)
             switch status {
-            case 200: return data
+            case 200..<300: return data
             case 404: throw Failure.notFound
-            case 401, 429, 500...: break
+            case _ where canRetry(status): break
             default: throw Failure.status(status)
             }
             guard let delay else { throw Failure.status(status) }

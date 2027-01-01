@@ -122,6 +122,7 @@ struct CatalogTile: View {
             .frame(width: fillsColumn ? nil : sizes.tile, alignment: .leading)
         }
         .buttonStyle(PressableStyle())
+        .catalogMenu(collection.content)
     }
 }
 
@@ -144,38 +145,7 @@ struct CatalogTrackButton: View {
                      explicit: track.explicit)
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            EnqueueMenu(content: track.content, onPlay: onPlay)
-            AlbumMenuItem(track: track)
-        }
-    }
-}
-
-/// 「次に再生」「最後に追加」
-struct EnqueueMenu: View {
-    @Environment(SonosStore.self) private var store
-    let content: ServiceContent
-    var onPlay: () -> Void = {}
-
-    var body: some View {
-        Button("再生", systemImage: "play.fill") {
-            onPlay()
-            store.play(content)
-        }
-        Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(content, mode: .next) }
-        Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(content, mode: .end) }
-    }
-}
-
-/// 曲の長押しメニューの「アルバムへ移動」。アルバムを調べられない曲では何も出さない
-struct AlbumMenuItem: View {
-    @Environment(AppNavigator.self) private var navigator: AppNavigator?
-    let track: CatalogTrack?
-
-    var body: some View {
-        if let navigator, let track, let route = AppRoute.album(ofTrack: track, isConnected: track.service.adapter.isConnected) {
-            Button("アルバムへ移動", systemImage: "square.stack") { navigator.open(route) }
-        }
+        .catalogMenu(track.content, track: track, onPlay: onPlay)
     }
 }
 
@@ -230,11 +200,7 @@ struct CatalogCollectionView: View {
                                  trailing: track.duration.map(TimeFormat.display), explicit: track.explicit, dense: true)
                     }
                     .buttonStyle(.plain)
-                    .rowMenu {
-                        EnqueueMenu(content: track.content)
-                        // アルバムの画面では、もうそのアルバムを開いている
-                        if collection.kind != .album { AlbumMenuItem(track: track) }
-                    }
+                    .trackRowMenu(track, current: collection.kind == .album ? .album : nil)
                     .trackListRow(numbered: collection.kind == .album)
                     .task(id: track) {
                         guard collection.kind != .album, artworks[index] == nil else { return }
@@ -255,14 +221,14 @@ struct CatalogCollectionView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("次に再生", systemImage: "text.line.first.and.arrowtriangle.forward") { store.enqueue(collection.content, mode: .next) }
-                    Button("最後に追加", systemImage: "text.line.last.and.arrowtriangle.forward") { store.enqueue(collection.content, mode: .end) }
+                    CatalogMenu(content: collection.content, showsPlay: false)
                 } label: {
                     Label("その他", systemImage: "ellipsis")
                 }
                 .tint(.white)
             }
         }
+        .checksLibraryState(of: collection.content)
         .task(id: attempt) {
             // 上に積んだ画面から戻ったときにも呼ばれるので、読み込み終わっていれば何もしない
             guard phase != .loaded else { return }
@@ -609,7 +575,6 @@ struct CatalogListView: View {
                 CoverGrid {
                     ForEach(items) { item in
                         CatalogTile(collection: item, fillsColumn: true)
-                            .contextMenu { EnqueueMenu(content: item.content) }
                     }
                 }
             } else {
@@ -643,7 +608,7 @@ struct CatalogListView: View {
                 NavigationLink(value: AppRoute.collection(item)) {
                     TrackRow(title: item.title, subtitle: item.subtitle, artworkURL: item.artworkURL)
                 }
-                .contextMenu { EnqueueMenu(content: item.content) }
+                .catalogMenu(item.content)
             }
         }
         .listStyle(.plain)
