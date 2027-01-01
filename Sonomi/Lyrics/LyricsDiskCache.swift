@@ -10,7 +10,7 @@ import Foundation
 ///   予備のモデルで訳したものは 3 日
 /// - Caches フォルダなので、端末の空きが少ないときは iOS が消すことがある
 actor LyricsDiskCache {
-    static let shared = LyricsDiskCache(sharedTranslations: { TranslationSharing.folder })
+    static let shared = LyricsDiskCache(sharedTranslations: { await TranslationSharing.folder() })
 
     private static let foundLifetime: TimeInterval = 30 * 24 * 60 * 60
     private static let missLifetime: TimeInterval = 24 * 60 * 60
@@ -41,13 +41,13 @@ actor LyricsDiskCache {
     }
 
     private let directory: URL
-    /// ほかの端末と翻訳を共有するフォルダ。選んでいなければ nil
-    private let sharedTranslations: @Sendable () -> SharedTranslationFolder?
+    /// ほかの端末と翻訳を共有するフォルダ。iCloud を使えなければ nil
+    private let sharedTranslations: @Sendable () async -> SharedTranslationFolder?
 
     /// `directory`：保存する場所（テストで別の場所を使うため）
     init(directory: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("Lyrics", isDirectory: true),
-         sharedTranslations: @escaping @Sendable () -> SharedTranslationFolder? = { nil }) {
+         sharedTranslations: @escaping @Sendable () async -> SharedTranslationFolder? = { nil }) {
         self.directory = directory
         self.sharedTranslations = sharedTranslations
     }
@@ -117,7 +117,7 @@ actor LyricsDiskCache {
     // MARK: 翻訳
 
     /// 保存してある翻訳。なければ、または期限切れなら nil。
-    /// 共有フォルダを選んであれば、ほかの端末の訳も見て、どの端末でも同じ訳を選ぶ。
+    /// iCloud を使えれば、ほかの端末の訳も見て、どの端末でも同じ訳を選ぶ。
     /// 鍵（`LyricsTranslationEngine.cacheKey`）に頼み方の指紋が入っているので、以前の方式の訳は見つからない
     func loadTranslation(_ key: String) async -> LyricsTranslationEngine.Translation? {
         await settledTranslation(key)?.translation
@@ -141,9 +141,9 @@ actor LyricsDiskCache {
         (await settledTranslation(key)?.revision ?? 0) + 1
     }
 
-    /// この端末に保存してある訳を、すべて共有フォルダに入れる（共有を始めたとき）
+    /// この端末に保存してある訳のうち、まだどの端末も共有していないものを共有する（アプリを開いたとき）
     func shareSavedTranslations() async {
-        guard let folder = sharedTranslations() else { return }
+        guard let folder = await sharedTranslations() else { return }
         let urls = (try? FileManager.default.contentsOfDirectory(at: translationsDirectory, includingPropertiesForKeys: nil)) ?? []
         let saved = urls.compactMap { url -> (String, SavedTranslation)? in
             let id = url.deletingPathExtension().lastPathComponent
@@ -151,7 +151,8 @@ actor LyricsDiskCache {
         }
         _ = await folder.within(120) { folder -> Bool? in
             folder.removeExpired()
-            for (id, entry) in saved { folder.publish(entry, id: id) }
+            let shared = folder.sharedIDs()
+            for (id, entry) in saved where !shared.contains(id) { folder.publish(entry, id: id) }
             return true
         }
     }
@@ -159,7 +160,7 @@ actor LyricsDiskCache {
     /// この端末の訳とほかの端末の訳から使うものを決め、この端末の保存と共有フォルダの両方に反映する
     private func settledTranslation(_ key: String) async -> SavedTranslation? {
         let id = Self.translationID(key)
-        guard let folder = sharedTranslations() else { return localTranslation(id) }
+        guard let folder = await sharedTranslations() else { return localTranslation(id) }
         // もう訳があれば、通信が悪いときに待たせない。なければ、訳し直さずに済むよう少し長く待つ
         let shared = await folder.within(localTranslation(id) == nil ? 5 : 1) { $0.load(id) }
         // 待っている間に保存されたものも含めて選ぶ

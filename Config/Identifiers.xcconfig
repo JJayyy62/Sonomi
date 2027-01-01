@@ -1,5 +1,5 @@
 // 署名するチームとアプリの ID。Bundle ID を変えるときは、2 つの .entitlements の App Group も
-// 「group.（Bundle ID）」に書き換える（自動署名は、.entitlements の中の変数を読めない）
+// 「group.（Bundle ID）」に、Sonomi.entitlements の iCloud の 2 か所も「iCloud.（Bundle ID）」に書き換える（自動署名は、.entitlements の中の変数を読めない）
 // （Xcode の Signing & Capabilities で変えると、ターゲットごとの設定が書き込まれて、このファイルより優先される）
 //
 // 有料の Apple Developer Program のチームに切り替える手順は README の「Apple Music API を使い始める」。

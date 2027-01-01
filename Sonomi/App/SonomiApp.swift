@@ -14,6 +14,7 @@ struct SonomiApp: App {
         LyricsService.removeLegacySourceSettings()
         // ロック画面のボタンでアプリが裏で起動されたときにも受け取れるよう、起動してすぐ用意する
         LockScreenPlayback.shared.start()
+        TranslationSharing.start()
     }
 
     var body: some Scene {

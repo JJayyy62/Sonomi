@@ -2,15 +2,18 @@ import Foundation
 import Testing
 @testable import Sonomi
 
-/// 端末どうしの翻訳の共有。共有フォルダ 1 つと、端末ごとの保存場所で、2 台の端末を再現する
+/// 端末どうしの翻訳の共有。iCloud の代わりのフォルダ 1 つと、端末ごとの保存場所で、2 台の端末を再現する
 struct SharedTranslationTests {
     private typealias Translation = LyricsTranslationEngine.Translation
     private let day: TimeInterval = 24 * 60 * 60
 
     private let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
 
+    private var shared: URL { root.appendingPathComponent("iCloud") }
+    private var sharedFiles: [String] { ((try? FileManager.default.contentsOfDirectory(atPath: shared.path)) ?? []).sorted() }
+
     private func device(_ name: String, shares: Bool = true) -> LyricsDiskCache {
-        let folder = shares ? SharedTranslationFolder(chosen: root.appendingPathComponent("iCloud"), device: name) : nil
+        let folder = shares ? SharedTranslationFolder(directory: shared, device: name) : nil
         return LyricsDiskCache(directory: root.appendingPathComponent(name), sharedTranslations: { folder })
     }
 
@@ -23,7 +26,7 @@ struct SharedTranslationTests {
         await phone.saveTranslation("song", translation("訳A"))
         #expect(await pad.loadTranslation("song") == translation("訳A"))
         #expect(await pad.loadTranslation("other") == nil)
-        // 一度受け取った訳は、共有フォルダが使えないときにも出せる
+        // 一度受け取った訳は、iCloud が使えないときにも出せる
         #expect(await device("pad", shares: false).loadTranslation("song") == translation("訳A"))
     }
 
@@ -64,10 +67,24 @@ struct SharedTranslationTests {
         #expect(await device("pad").loadTranslation("song") == translation("前から"))
     }
 
-    /// 2 台目で、1 台目が作った中のフォルダのほうを選んでも、同じ場所を使う
-    @Test func choosingTheInnerFolderMeansTheSamePlace() {
-        let outer = SharedTranslationFolder(chosen: root, device: "a")
-        #expect(SharedTranslationFolder(chosen: outer.directory, device: "b").directory.path == outer.directory.path)
+    /// アプリを開くたびに共有し直すので、もう iCloud にある曲は書かない（受け取った訳を、自分の訳として増やさない）
+    @Test func sharingAgainWritesOnlyWhatIsMissing() async {
+        await device("phone").saveTranslation("song", translation("訳"))
+        _ = await device("pad").loadTranslation("song")
+        let before = sharedFiles
+        #expect(before.count == 1)
+        await device("pad").shareSavedTranslations()
+        #expect(sharedFiles == before)
+    }
+
+    /// まだダウンロードしていないファイルは「.名前.icloud」になっていることがある。それも、もうある曲として数える
+    @Test func filesNotYetDownloadedCountAsShared() async throws {
+        await device("phone").saveTranslation("song", translation("訳"))
+        _ = await device("pad").loadTranslation("song")
+        let name = try #require(sharedFiles.first)
+        try FileManager.default.moveItem(at: shared.appendingPathComponent(name), to: shared.appendingPathComponent(".\(name).icloud"))
+        await device("pad").shareSavedTranslations()
+        #expect(sharedFiles == [".\(name).icloud"])
     }
 
     /// 良いモデルの訳は 90 日使う。無料枠の回数を使って訳し直さないため
@@ -100,7 +117,7 @@ struct SharedTranslationTests {
 
     /// 壊れたファイルや期限切れの訳は使わない
     @Test func brokenAndExpiredFilesAreIgnored() async throws {
-        let folder = SharedTranslationFolder(chosen: root.appendingPathComponent("iCloud"), device: "phone")
+        let folder = SharedTranslationFolder(directory: shared, device: "phone")
         folder.publish(SavedTranslation(translation: translation("古い"), savedAt: Date() - 91 * day), id: "x")
         #expect(folder.load("x") == nil)
         try Data("壊れている".utf8).write(to: folder.directory.appendingPathComponent("y.phone.json"))

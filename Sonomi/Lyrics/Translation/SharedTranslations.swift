@@ -30,29 +30,26 @@ struct SavedTranslation: Codable, Equatable, Sendable {
     }
 }
 
-/// 端末どうしで翻訳を共有するフォルダ（利用者が選んだ iCloud Drive のフォルダ）。
+/// 端末どうしで翻訳を共有するフォルダ（iCloud の中の、このアプリ専用の場所）。
 ///
 /// 1 曲を「曲の鍵.端末.json」に分け、どの端末も自分のファイルだけを書く。
 /// 同じファイルを 2 台が書くと、iCloud が競合のコピーを作ってしまうため。
 /// 読み書きは iCloud からのダウンロードを待つことがあるので、`within` で時間を区切って呼ぶ
 struct SharedTranslationFolder: Sendable {
-    static let folderName = "Sonomi Translations"
-
     let directory: URL
+    /// ファイル名に付ける、この端末の番号
     let device: String
-
-    /// `chosen`：利用者が選んだフォルダ。2 台目で、中に作ったフォルダのほうを選んでも同じ場所になる
-    init(chosen: URL, device: String) {
-        directory = chosen.lastPathComponent == Self.folderName
-            ? chosen : chosen.appendingPathComponent(Self.folderName, isDirectory: true)
-        self.device = device
-    }
 
     /// すべての端末の訳のうち、使うもの
     func load(_ id: String) -> SavedTranslation? {
         files().filter { $0.lastPathComponent.hasPrefix(id + ".") }
             .compactMap(read).filter { !$0.isExpired }
             .reduce(nil) { SavedTranslation.winner($0, $1) }
+    }
+
+    /// どれかの端末の訳がもうある曲（まだダウンロードしていないものも含む）
+    func sharedIDs() -> Set<String> {
+        Set(files().compactMap { $0.lastPathComponent.split(separator: ".").first.map(String.init) })
     }
 
     func publish(_ entry: SavedTranslation, id: String) {
@@ -75,7 +72,14 @@ struct SharedTranslationFolder: Sendable {
 
     private func files() -> [URL] {
         ((try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? [])
-            .filter { $0.pathExtension == "json" }
+            .map(Self.downloaded).filter { $0.pathExtension == "json" }
+    }
+
+    /// まだダウンロードしていないファイルは「.名前.icloud」になっていることがある。そのときは、ダウンロードしたあとの場所
+    private static func downloaded(_ url: URL) -> URL {
+        let name = url.lastPathComponent
+        guard name.hasPrefix("."), name.hasSuffix(".icloud") else { return url }
+        return url.deletingLastPathComponent().appendingPathComponent(String(name.dropFirst().dropLast(".icloud".count)))
     }
 
     /// まだダウンロードしていないファイルは、ダウンロードしてから読む
@@ -89,9 +93,13 @@ struct SharedTranslationFolder: Sendable {
 
     /// 処理をほかのスレッドで行い、`seconds` 秒で終わらなければ nil を返す（通信が悪くても翻訳を待たせない）
     func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable (Self) -> T?) async -> T? {
+        await Self.within(seconds) { work(self) }
+    }
+
+    static func within<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () -> T?) async -> T? {
         let (results, continuation) = AsyncStream.makeStream(of: T?.self)
         DispatchQueue.global(qos: .userInitiated).async {
-            continuation.yield(work(self))
+            continuation.yield(work())
             continuation.finish()
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + seconds) { continuation.finish() }
@@ -100,37 +108,41 @@ struct SharedTranslationFolder: Sendable {
     }
 }
 
-/// 翻訳を共有するフォルダの設定
+/// 同じ Apple Account の端末どうしで、翻訳を自動で共有する。利用者が選ぶものはない。
+///
+/// iCloud にサインインしていない端末と、iCloud Drive か Sonomi の iCloud をオフにした端末では共有しない
 enum TranslationSharing {
-    private static let bookmarkKey = "sharedTranslations.bookmark"
-    static let nameKey = "sharedTranslations.name"
     private static let deviceKey = "sharedTranslations.device"
 
-    /// フォルダを選んであるか
-    static var isOn: Bool { UserDefaults.standard.data(forKey: bookmarkKey) != nil }
+    /// iCloud を使える端末か
+    static var isOn: Bool { FileManager.default.ubiquityIdentityToken != nil }
 
-    /// 選んだフォルダ。見つからない・開けないときは nil
-    static var folder: SharedTranslationFolder? { access.folder() }
-
-    /// - Returns: iCloud Drive の中のフォルダか
-    static func choose(_ url: URL) throws -> Bool {
-        let opened = url.startAccessingSecurityScopedResource()
-        defer { if opened { url.stopAccessingSecurityScopedResource() } }
-        let bookmark = try url.bookmarkData()
-        UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
-        // 一番上のフォルダは、ファイル名のままだと「com~apple~CloudDocs」のような内部の名前になる
-        let name = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName ?? url.lastPathComponent
-        UserDefaults.standard.set(name, forKey: nameKey)
-        access.reset()
-        return (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem ?? false
+    /// 共有する場所。iCloud を使えない・すぐに開けないときは nil
+    static func folder() async -> SharedTranslationFolder? {
+        guard isOn else { return nil }
+        let device = device
+        // 場所を調べるのは、はじめのうち時間がかかることがある
+        return await SharedTranslationFolder.within(3) {
+            FileManager.default.url(forUbiquityContainerIdentifier: nil).map {
+                SharedTranslationFolder(directory: $0.appendingPathComponent("Translations", isDirectory: true), device: device)
+            }
+        }
     }
 
-    /// 共有をやめる。フォルダの中の訳は消さない（ほかの端末が使っているため）
-    static func stop() {
-        UserDefaults.standard.removeObject(forKey: bookmarkKey)
-        UserDefaults.standard.removeObject(forKey: nameKey)
-        access.reset()
+    /// アプリを開いたときに呼ぶ。ほかの端末の訳を受け取り始め、この端末にだけある訳を共有する
+    @MainActor static func start() {
+        // 利用者が iCloud Drive のフォルダを選んでいたころの設定
+        for key in ["sharedTranslations.bookmark", "sharedTranslations.name"] { UserDefaults.standard.removeObject(forKey: key) }
+        guard isOn, query == nil else { return }
+        // iOS は、探している間だけ、ほかの端末が足したファイルをすぐに知らせてくる。結果は使わない
+        let query = NSMetadataQuery()
+        query.searchScopes = [NSMetadataQueryUbiquitousDataScope]
+        query.predicate = NSPredicate(format: "%K LIKE '*.json'", NSMetadataItemFSNameKey)
+        query.start()
+        self.query = query
+        Task { await LyricsDiskCache.shared.shareSavedTranslations() }
     }
+    @MainActor private static var query: NSMetadataQuery?
 
     /// ファイル名に付ける、この端末の番号（端末の名前は使わない）
     private static var device: String {
@@ -138,36 +150,5 @@ enum TranslationSharing {
         let new = UUID().uuidString
         UserDefaults.standard.set(new, forKey: deviceKey)
         return new
-    }
-
-    private static let access = Access()
-
-    /// 開いたフォルダを、使い終わるまで開いたままにしておく
-    private final class Access: @unchecked Sendable {
-        private let lock = NSLock()
-        private var opened: (url: URL, folder: SharedTranslationFolder)?
-
-        func folder() -> SharedTranslationFolder? {
-            lock.withLock {
-                if let opened { return opened.folder }
-                guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
-                var isStale = false
-                guard let url = try? URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &isStale),
-                      url.startAccessingSecurityScopedResource() else { return nil }
-                if isStale, let renewed = try? url.bookmarkData() {
-                    UserDefaults.standard.set(renewed, forKey: bookmarkKey)
-                }
-                let folder = SharedTranslationFolder(chosen: url, device: device)
-                opened = (url, folder)
-                return folder
-            }
-        }
-
-        func reset() {
-            lock.withLock {
-                opened?.url.stopAccessingSecurityScopedResource()
-                opened = nil
-            }
-        }
     }
 }
