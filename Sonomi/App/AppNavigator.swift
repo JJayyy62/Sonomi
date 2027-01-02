@@ -12,6 +12,9 @@ enum AppRoute: Hashable {
     case albumMatching(CatalogTrack)
     /// そのアルバムのアーティスト（アルバムの画面のアーティスト名から開く）
     case albumArtist(service: StreamingService, albumID: String)
+    /// 共有リンクのアルバム・プレイリストと、Apple Music のアーティスト。名前などは開いてから調べる
+    case linked(ServiceContent)
+    case linkedArtist(id: String)
     case collection(CatalogCollection)
     case catalogArtist(CatalogArtist)
     /// Sonos のフォルダ（お気に入り・Sonos プレイリスト・ミュージックライブラリ）
@@ -76,7 +79,7 @@ struct AppRouteView: View {
 
     var body: some View {
         switch route {
-        case .album, .artist, .albumMatching, .albumArtist:
+        case .album, .artist, .albumMatching, .albumArtist, .linked, .linkedArtist:
             SongPageView(route: route)
         case .collection(let collection):
             CatalogCollectionView(collection: collection)
@@ -174,6 +177,13 @@ final class AppNavigator {
         transaction.disablesAnimations = showNowPlaying
         withTransaction(transaction) { paths[section, default: []].append(route) }
         showNowPlaying = false
+    }
+
+    /// ほかのアプリから共有されたもののページを、見えるところに出す。今そのページなら、重ねない
+    func openLinked(_ route: AppRoute) {
+        showSettings = false
+        playlistAddition = nil
+        if paths[section]?.last == route { showNowPlaying = false } else { open(route) }
     }
 
     func path(for section: RootView.Section) -> Binding<[AppRoute]> {

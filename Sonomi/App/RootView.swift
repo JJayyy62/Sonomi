@@ -162,9 +162,15 @@ struct RootView: View {
         #endif
         // 追加の知らせは、Apple Music と同じくミニプレイヤーのすぐ上に出す
         .sonosToast(doneInset: layoutSizes.isWide ? 88 : 124)
-        // ロック画面・ダイナミックアイランドの表示をタップして開かれたら、再生画面を出す
+        // ロック画面・ダイナミックアイランドの表示をタップして開かれたら再生画面を、共有メニューから開かれたらそのページを出す
         .onOpenURL { url in
-            if url == NowPlayingLink.url { navigator.showNowPlaying = true }
+            if url == NowPlayingLink.url {
+                navigator.showNowPlaying = true
+            } else if let route = OpenLink.route(for: url) {
+                navigator.openLinked(route)
+            } else if OpenLink.isOpenLink(url) {
+                store.show(message: "このリンクはSonomiで開けません")
+            }
         }
         // つまみ（2本指の回転）で音量を変えている間は、指の下のボタンが押されないようにする
         .disabled(KnobState.shared.isTurning)

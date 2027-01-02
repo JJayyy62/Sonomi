@@ -249,6 +249,13 @@ struct AppleMusicCatalog: Sendable {
         return album
     }
 
+    func artist(_ artistID: String) async throws -> CatalogArtist {
+        let artist = try await api.get(Page<Artist>.self, "catalog/\(Self.storefront)/artists/\(artistID)", ["l": Self.language])
+            .data.first?.artist
+        guard let artist else { throw AppleMusicAPI.Failure.notFound }
+        return artist
+    }
+
     /// 曲のアーティスト（共演では、最初に書かれているアーティスト）
     func artist(ofSong songID: String) async throws -> CatalogArtist {
         let song = try await api.get(Page<Song>.self, "catalog/\(Self.storefront)/songs/\(songID)",

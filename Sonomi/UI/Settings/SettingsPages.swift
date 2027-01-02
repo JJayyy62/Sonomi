@@ -201,7 +201,9 @@ struct LyricsSettingsPage: View {
 
 /// 音楽サービスごとの設定への入り口
 struct ServicesSettingsPage: View {
+    @Environment(SonosStore.self) private var store
     @State private var showLink = false
+    @State private var addingShortcut = false
 
     var body: some View {
         Form {
@@ -221,6 +223,29 @@ struct ServicesSettingsPage: View {
                 Button("リンクから再生", systemImage: "link") { showLink = true }
             } footer: {
                 Text("再生には、Sonosに登録済みのアカウントを使います。")
+            }
+            Section {
+                Button {
+                    Task {
+                        addingShortcut = true
+                        if await !OpenLinkShortcut.add() { store.show(message: "ショートカットAppを開けませんでした") }
+                        addingShortcut = false
+                    }
+                } label: {
+                    HStack {
+                        Label("共有メニューに「Sonomiで開く」を追加", systemImage: "square.and.arrow.up")
+                        // ショートカット App が開くまで、数秒かかることがある
+                        if addingShortcut {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(addingShortcut)
+            } header: {
+                Text("Apple Musicから開く")
+            } footer: {
+                Text("次の画面で「ショートカットを追加」を押すと完了です。Apple Musicで曲やアルバムの「共有」から「Sonomiで開く」を選ぶと、Sonomiでそのページが開きます。初めて使うときに出る確認では、「許可」や「常に許可」を押してください。")
             }
         }
         .sheetBackground()

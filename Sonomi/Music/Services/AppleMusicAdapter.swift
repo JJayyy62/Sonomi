@@ -76,6 +76,14 @@ struct AppleMusicAdapter: StreamingServiceAdapter {
         return nil
     }
 
+    /// https://music.apple.com/jp/artist/{name}/{id}。Sonos ではアーティストを再生できないので、`content(in:)` とは分ける
+    func artistID(inLink link: String) -> String? {
+        guard let url = URL(string: link), let host = url.host()?.lowercased(), ownsLinks(on: host) else { return nil }
+        let path = ServiceLinkParts(url).path
+        guard path.contains("artist"), let id = path.last, id.allSatisfy(\.isNumber) else { return nil }
+        return id
+    }
+
     func shareURL(songID: String, uri: String, catalogURL: URL?, region: String?) -> URL? {
         // 照合した曲は、見つかった国のページをそのまま使う（端末の地域のストアにないこともあるため）
         if AppleMusicSonos.catalogSongID(in: uri) == nil { return catalogURL }
